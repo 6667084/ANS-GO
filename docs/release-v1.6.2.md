@@ -26,4 +26,4 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 ## 验证
 
 - 本机 Docker 容器实测：`docker exec -it <容器> ansgo-admin panel-pass` 重置后新密码可登录、旧密码被拒；`ansgo-admin restart panel` 正常；备份卷在 `--force-recreate` 后文件与 SHA256 保持一致。
-- 全部单元与脚本测试通过（Go 129 项、UI 28 项及 9 个脚本测试）。
+- 全部单元与脚本测试通过（Go 129 项、UI 28 项及 8 套其余脚本测试）。

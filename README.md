@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.6.2-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.6.2**，Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.6.2` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.0**，Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.0` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -77,8 +77,8 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh \
 ```
 
 ```bash
-# 交互安装后在菜单中选择 Docker
-bash <(curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh)
+# 交互安装 Docker 模式（须显式传入 --docker）
+bash <(curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh) --docker
 ```
 
 <details>
@@ -119,9 +119,12 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 <summary>指定版本、自动升级与升级说明</summary>
 
 ```bash
-# 已安装升级器：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.6.2
-/usr/local/bin/ansgo-upgrade --docker --yes --ver v1.6.2
+# 裸金属（已安装升级器）：指定部署形态或版本
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.0
+
+# Docker（宿主机）：指定部署形态或版本
+curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
+  | bash -s -- --docker --yes --ver v1.7.0
 
 # 仅裸金属：自动升级 timer 默认关闭
 systemctl enable --now ansgo-autoupgrade.timer
@@ -194,8 +197,9 @@ systemctl disable --now ansgo-autoupgrade.timer
 ## ✨ 核心特性
 
 - Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 可按需启用；未使用的协议不占监听端口和常驻内存。
-- 多落地服务为 SS 与 SOCKS5 分别保存远端草稿，切换当前生效协议不会丢失另一套配置。
-- 面板支持暗/亮主题、移动端抽屉、未保存提示、统一错误反馈、健康检查和系统维护。
+- 多落地服务为 SS 与 SOCKS5 分别保存远端草稿，并支持**落地故障自动转移**（A 节点故障零重启无痛切换至 B 节点或直连，恢复后平滑回切）。
+- 后台内置**消息提醒**（支持 Telegram Bot 与邮箱 SMTP），实时推送落地故障转移、服务异常、证书临期、登录锁定与系统升级结果。
+- 极简暗/亮双主题控制台，支持移动端抽屉、未保存提示、统一错误反馈、健康检查和系统维护。
 - 裸金属服务与 Docker 容器均有内存、进程数、日志和备份保留边界，适配低配主机。
 - ACME Dynu DNS-01 与已有证书 manual 模式二选一；升级采用“暂存校验 → 备份 → 切换验证 → 失败回滚”。
 
@@ -389,7 +393,7 @@ ANS-GO/
 │   ├── ansgo-genconf           # caddy / sing-box 配置生成与预检
 │   ├── docker-compose.yml      # Docker all-in-one 模板
 │   └── panel/                  # Go 面板与嵌入式 Web 前端
-├── docs/                       # 发布说明和 v1.6.0 契约
+├── docs/                       # 发布说明与运维指南
 └── scripts/                    # 安装、升级、清理与 UI 回归测试
 ```
 
@@ -397,6 +401,14 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.7.0
+
+- **落地服务故障自动转移**：主落地故障自动零重启无痛热切换至备节点（支持互备、级联及直连兜底），主节点恢复后平滑回切。
+- **后台消息提醒**：新增 Telegram Bot 与邮箱 SMTP 提醒渠道，覆盖落地故障转移/恢复、核心服务异常、证书临期、登录锁定与升级结果，支持即时测试与历史日志。
+- **极简 UI 升级与全栈加固**：控制台升级为极简高对比风格；全面修复后端、脚本、Docker 与 CI 安全事务问题；升级器新增 `--latest` 选项。
+
+详见 [v1.7.0 release notes](docs/release-v1.7.0.md)。
 
 ### v1.6.2
 

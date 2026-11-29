@@ -2,7 +2,7 @@
 
 这里是安装、升级、离线管理和 systemd / Docker 部署资源。服务器部署教程与完整命令表以仓库根目录 [README](../README.md) 为准；本文件只说明部署资源和两种形态的对应入口。
 
-当前发布版本为 **v1.6.2**。Release 包含面板、caddy-naive、sing-box 的 amd64 / arm64 资产和 `SHA256SUMS`；Docker 镜像为 `ghcr.io/6667084/ansgo:v1.6.2` 与 `latest`。
+当前发布版本为 **v1.7.0**。Release 包含面板、caddy-naive、sing-box 的 amd64 / arm64 资产和 `SHA256SUMS`；Docker 镜像为 `ghcr.io/6667084/ansgo:v1.7.0` 与 `latest`。
 
 ## 文件清单
 
@@ -13,9 +13,10 @@
 | `ansgo-admin` | SSH 或容器内离线管理、备份、清理、恢复与升级入口。 |
 | `ansgo-genconf` | 只读取源配置，生成并校验 caddy / sing-box 运行配置。 |
 | `ansgo-limits` | 资源、日志、备份保留和历史迁移共享实现。 |
-| `ansgo-cert-issue.sh`、`ansgo-cert-reload` | ACME 签发 / 续期和证书重载。 |
-| `docker-compose.yml`、`docker/entrypoint.sh` | Docker 一体化部署。 |
-| `systemd/` | caddy、sing-box、自动升级 timer unit。 |
+| `ansgo-cert-issue.sh`、`ansgo-cert-reload`、`ansgo-sync-manual-cert`、`dns_dynukey.sh` | ACME 签发（Dynu API Key 钩子）、证书重载与 Docker 手动证书同步。 |
+| `ansgo-landing.sh` | 独立 Shadowsocks 落地机安装脚本。 |
+| `Dockerfile.allinone`、`docker-compose.yml`、`docker/entrypoint.sh` | Docker 一体化镜像与部署入口。 |
+| `ansgo-panel.service`、`systemd/` | 面板、caddy、sing-box 与自动升级 timer unit。 |
 | `panel/` | Go 面板及嵌入式前端源码。 |
 
 ## 推荐部署
