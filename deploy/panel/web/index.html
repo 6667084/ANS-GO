@@ -147,6 +147,26 @@ svg {
 .sub-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .sub-title { font-size: 12px; font-weight: 600; color: var(--muted); }
 .dimmed { opacity: .48; transition: opacity .15s; }
+.failover-sec { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.failover-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.failover-head .actions button { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+.failover-list { display: flex; flex-direction: column; gap: 10px; }
+.failover-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+}
+.failover-item input { background: var(--surface); }
+.failover-item-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.failover-idx { font: 600 12px var(--mono); color: var(--muted); white-space: nowrap; }
+.failover-name { flex: 1; min-width: 120px; min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.failover-item .segment button { min-width: 74px; min-height: 24px; padding: 2px 8px; }
+.failover-item-ops { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.failover-item-ops button { min-height: 28px; padding: 3px 8px; font-size: 12px; }
 .failover-bar {
   display: flex;
   align-items: center;
@@ -1451,6 +1471,27 @@ async function refreshService(entry) {
   }
 }
 
+function normalizeFailoverRemoteUI(r = {}) {
+  const type = String(r.type || 'ss').toLowerCase() === 'socks' ? 'socks' : 'ss';
+  return {
+    id: String(r.id || ''),
+    name: String(r.name || ''),
+    type,
+    ss: {
+      host: type === 'ss' ? String(r.host || '') : '',
+      port: type === 'ss' ? (Number(r.port) || 0) : 0,
+      method: type === 'ss' && r.method ? String(r.method) : '2022-blake3-aes-128-gcm',
+      password: type === 'ss' ? String(r.password || '') : '',
+    },
+    socks: {
+      host: type === 'socks' ? String(r.host || '') : '',
+      port: type === 'socks' ? (Number(r.port) || 0) : 0,
+      user: type === 'socks' ? String(r.user || '') : '',
+      password: type === 'socks' ? String(r.password || '') : '',
+    },
+  };
+}
+
 function landingData(l) {
   const type = l.remote_type || 'ss';
   const legacy = { host: l.remote_host || '', port: l.remote_port || 0, password: l.remote_password || '' };
@@ -1459,11 +1500,145 @@ function landingData(l) {
     id: String(l.id),
     remote_type: type,
     failover_id: String(l.failover_id || ''),
+    failover_remotes: Array.isArray(l.failover_remotes) ? l.failover_remotes.map(normalizeFailoverRemoteUI) : [],
     failover_chain: Array.isArray(l.failover_chain) ? l.failover_chain : null,
     failover_state: l.failover_state || null,
     remote_ss: { host: '', port: 0, method: '2022-blake3-aes-128-gcm', password: '', ...(l.remote_ss || (type === 'ss' ? { ...legacy, method: l.remote_method || '2022-blake3-aes-128-gcm' } : {})) },
     remote_socks: { host: '', port: 0, user: '', password: '', ...(l.remote_socks || (type === 'socks' ? { ...legacy, user: l.remote_user || '' } : {})) },
   };
+}
+
+function serializeFailoverRemotes(entry) {
+  return (entry.failoverItems || []).map(item => {
+    const base = { id: item.id, name: item.inputs.name.value.trim(), type: item.type };
+    if (item.type === 'socks') {
+      return {
+        ...base,
+        host: item.inputs.socks_host.value.trim(),
+        port: Number(item.inputs.socks_port.value) || 0,
+        user: item.inputs.socks_user.value.trim(),
+        password: item.inputs.socks_password.value,
+      };
+    }
+    return {
+      ...base,
+      host: item.inputs.ss_host.value.trim(),
+      port: Number(item.inputs.ss_port.value) || 0,
+      method: item.inputs.ss_method.value.trim(),
+      password: item.inputs.ss_password.value,
+    };
+  });
+}
+
+function syncFailoverRemotes(entry, changed = true) {
+  const items = entry.failoverItems || [];
+  items.forEach((item, idx) => {
+    item.idxEl.textContent = '备 ' + (idx + 1);
+    item.upBtn.disabled = idx === 0;
+    item.downBtn.disabled = idx === items.length - 1;
+  });
+  entry.failoverList.hidden = !items.length;
+  entry.inputs.failover_remotes.value = JSON.stringify(serializeFailoverRemotes(entry));
+  if (changed && entry.form) entry.form.update();
+}
+
+function switchFailoverItemType(entry, item, type, changed = true) {
+  item.type = type;
+  item.ss.hidden = type !== 'ss';
+  item.socks.hidden = type !== 'socks';
+  for (const b of item.segment.querySelectorAll('button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.type === type));
+  }
+  syncFailoverRemotes(entry, changed);
+}
+
+function moveFailoverItem(entry, item, delta) {
+  const idx = entry.failoverItems.indexOf(item);
+  const nextIdx = idx + delta;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= entry.failoverItems.length) return;
+  entry.failoverItems.splice(idx, 1);
+  entry.failoverItems.splice(nextIdx, 0, item);
+  entry.failoverList.replaceChildren(...entry.failoverItems.map(x => x.root));
+  syncFailoverRemotes(entry, true);
+}
+
+function removeFailoverItem(entry, item) {
+  const idx = entry.failoverItems.indexOf(item);
+  if (idx < 0) return;
+  entry.failoverItems.splice(idx, 1);
+  item.root.remove();
+  syncFailoverRemotes(entry, true);
+}
+
+function plainButton(label, fn, cls = '', title = '') {
+  const b = el('button', cls, label);
+  b.type = 'button';
+  if (title) {
+    b.title = title;
+    b.setAttribute('aria-label', title);
+  }
+  b.addEventListener('click', () => fn(b));
+  return b;
+}
+
+function addFailoverRemoteItem(entry, raw = {}, changed = true) {
+  if (entry.failoverItems.length >= 16) {
+    toast('每个落地最多配置 16 个转移节点');
+    return null;
+  }
+  const d = raw.ss && raw.socks ? raw : normalizeFailoverRemoteUI(raw);
+  const root = el('div', 'failover-item');
+  const head = el('div', 'failover-item-head');
+  const idxEl = el('span', 'failover-idx', '');
+  const nameInput = el('input', 'failover-name');
+  nameInput.type = 'text';
+  nameInput.maxLength = 64;
+  nameInput.placeholder = '备节点名称（可选）';
+  nameInput.setAttribute('aria-label', '备节点名称');
+  nameInput.value = d.name;
+  const segment = el('div', 'segment');
+  segment.setAttribute('role', 'group');
+  segment.setAttribute('aria-label', '转移协议');
+  const ops = el('div', 'failover-item-ops');
+  const ss = el('div', 'grid');
+  const socks = el('div', 'grid');
+  const itemInputs = { name: nameInput };
+  function addField(parent, k, label, value, options = {}) {
+    const f = field(label, value, options);
+    itemInputs[k] = f.input;
+    parent.append(f.wrap);
+    return f;
+  }
+  addField(ss, 'ss_host', '远端地址', d.ss.host, { maxLength: 256, placeholder: 'your-domain.com' });
+  addField(ss, 'ss_port', '远端端口', d.ss.port || '', { type: 'number' });
+  addField(ss, 'ss_method', 'SS 加密方式', d.ss.method, { maxLength: 256 });
+  addField(ss, 'ss_password', 'SS 密钥', d.ss.password, { maxLength: 256 });
+  addField(socks, 'socks_host', '远端地址', d.socks.host, { maxLength: 256, placeholder: 'your-domain.com' });
+  addField(socks, 'socks_port', '远端端口', d.socks.port || '', { type: 'number' });
+  addField(socks, 'socks_user', 'SOCKS5 用户名', d.socks.user, { maxLength: 256 });
+  addField(socks, 'socks_password', 'SOCKS5 密码', d.socks.password, { maxLength: 256 });
+
+  const item = { id: d.id, type: d.type, root, idxEl, segment, ss, socks, inputs: itemInputs };
+  for (const [type, label] of [['ss', 'Shadowsocks'], ['socks', 'SOCKS5']]) {
+    const b = plainButton(label, () => switchFailoverItemType(entry, item, type, true));
+    b.dataset.type = type;
+    segment.append(b);
+  }
+  item.upBtn = plainButton('↑', () => moveFailoverItem(entry, item, -1), 'quiet', '上移');
+  item.downBtn = plainButton('↓', () => moveFailoverItem(entry, item, 1), 'quiet', '下移');
+  item.delBtn = plainButton('移除', () => removeFailoverItem(entry, item), 'danger', '移除转移节点');
+  ops.append(item.upBtn, item.downBtn, item.delBtn);
+  head.append(idxEl, nameInput, segment, ops);
+  root.append(head, ss, socks);
+
+  for (const inp of Object.values(itemInputs)) {
+    inp.addEventListener('input', () => syncFailoverRemotes(entry, true));
+    inp.addEventListener('change', () => syncFailoverRemotes(entry, true));
+  }
+  entry.failoverItems.push(item);
+  entry.failoverList.append(root);
+  switchFailoverItemType(entry, item, d.type, changed);
+  return item;
 }
 
 function landingPayload(entry) {
@@ -1477,13 +1652,14 @@ function landingPayload(entry) {
     remote_enabled: v.remote_enabled === 'true',
     remote_type: entry.type,
     failover_id: v.failover_id || '',
+    failover_remotes: serializeFailoverRemotes(entry),
     remote_ss: { host: v.ss_host, port: Number(v.ss_port) || 0, method: v.ss_method, password: v.ss_password },
     remote_socks: { host: v.socks_host, port: Number(v.socks_port) || 0, user: v.socks_user, password: v.socks_password },
   };
 }
 
 function failoverChoices(selfID, currentID = '') {
-  const out = [['', '关闭（不转移）']];
+  const out = [['', '关闭']];
   for (const item of state.landingList || []) {
     const id = String(item.id);
     if (id === String(selfID)) continue;
@@ -1517,7 +1693,8 @@ function landingExitBadge(l) {
   if (st?.all_down) return badge('出口异常', 'bad');
   if (st?.failed_over) return badge('已转移 → ' + (st.active_name || st.active_id), 'warning');
   const base = l.remote_type === 'socks' ? 'SOCKS5 远端' : 'SS 远端';
-  return badge(l.failover_id ? base + ' · 主备' : base, 'good');
+  const hasFailover = !!(l.failover_id || (Array.isArray(l.failover_remotes) && l.failover_remotes.length));
+  return badge(hasFailover ? base + ' · 主备' : base, 'good');
 }
 
 function renderFailoverBar(bar, entry, st) {
@@ -1632,21 +1809,35 @@ function renderLandingCard(raw) {
   segment.setAttribute('aria-label', '远端协议');
   const ss = el('div', 'grid');
   const socks = el('div', 'grid');
-  const failoverField = field('故障转移备节点', l.failover_id, {
+  const failoverSec = el('div', 'failover-sec');
+  const failoverHead = el('div', 'failover-head');
+  const failoverAddOps = el('div', 'actions');
+  const failoverList = el('div', 'failover-list');
+  failoverList.hidden = true;
+  const failoverField = field('兜底备节点', l.failover_id, {
     choices: failoverChoices(l.id, l.failover_id),
   });
   inputs.failover_id = failoverField.input;
+  const failoverRemotesInput = el('input');
+  failoverRemotesInput.value = '[]';
+  inputs.failover_remotes = failoverRemotesInput;
   const failoverBar = el('div', 'failover-bar');
   failoverBar.hidden = true;
-  const entry = { ...p, id: l.id, inputs, type: l.remote_type, raw: l, ss, socks, exitBadge, failoverBar };
+  const entry = { ...p, id: l.id, inputs, type: l.remote_type, raw: l, ss, socks, exitBadge, failoverBar, failoverList, failoverItems: [] };
   for (const [type, label] of [['ss', 'Shadowsocks'], ['socks', 'SOCKS5']]) {
     const b = button(label, () => switchRemote(entry, type));
     b.dataset.type = type;
     segment.append(b);
   }
   entry.segment = segment;
+  failoverAddOps.append(
+    plainButton('+ Shadowsocks', () => addFailoverRemoteItem(entry, { type: 'ss' }, true), 'secondary'),
+    plainButton('+ SOCKS5', () => addFailoverRemoteItem(entry, { type: 'socks' }, true), 'secondary')
+  );
+  failoverHead.append(el('span', 'sub-title', '故障转移'), failoverAddOps);
+  failoverSec.append(failoverHead, failoverList, failoverField.wrap, failoverBar);
   remoteTop.append(remoteToggle.wrap, segment);
-  remoteSec.append(remoteTop, ss, socks, failoverField.wrap, failoverBar);
+  remoteSec.append(remoteTop, ss, socks, failoverSec);
   p.body.append(remoteSec);
 
   for (const [type, parent, obj] of [['ss', ss, l.remote_ss], ['socks', socks, l.remote_socks]]) {
@@ -1656,12 +1847,14 @@ function renderLandingCard(raw) {
     else add(parent, 'socks_user', 'SOCKS5 用户名', obj.user, { maxLength: 256 });
     add(parent, type + '_password', type === 'ss' ? 'SS 密钥' : 'SOCKS5 密码', obj.password, { maxLength: 256 });
   }
+  for (const fr of l.failover_remotes) addFailoverRemoteItem(entry, fr, false);
+  syncFailoverRemotes(entry, false);
 
   const syncRemoteDim = () => {
     const off = inputs.remote_enabled.value !== 'true';
     ss.classList.toggle('dimmed', off);
     socks.classList.toggle('dimmed', off);
-    failoverField.wrap.classList.toggle('dimmed', off);
+    failoverSec.classList.toggle('dimmed', off);
   };
   inputs.remote_enabled.addEventListener('change', syncRemoteDim);
   syncRemoteDim();

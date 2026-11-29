@@ -262,7 +262,52 @@ finally:
         no_fo["landings"][1]["failover_id"] = ""
         sb_plain = generate(no_fo)
         assert "experimental" not in sb_plain
-        print("PASS failover: 落地故障转移 selector/clash_api、纯备节点、互备防环、端口冲突检测")
+
+        # 回归测试：单落地直接配置多个内联 Shadowsocks + SOCKS5 failover_remotes（无需第二个落地服务）
+        inline_cfg = {
+            "domain": "your-domain.com", "panel_port": 15608,
+            "svc_ss_enabled": "false", "svc_anytls_enabled": "false",
+            "svc_naive_enabled": "false", "caddy_enable": "false",
+            "landings_schema": 2, "singbox_api_port": 19092,
+            "landings": [{
+                "id": "1", "name": "SingleLanding", "port": 23001, "enabled": True,
+                "remote_type": "ss", "remote_enabled": True, "failover_id": "",
+                "remote_ss": {"host": "203.0.113.10", "port": 8388, "method": "2022-blake3-aes-128-gcm", "password": key},
+                "remote_socks": {},
+                "failover_remotes": [
+                    {"id": "2", "name": "SOCKS备1", "type": "socks", "host": "203.0.113.31", "port": 1081, "user": "u1", "password": "p1"},
+                    {"name": "SS备2", "type": "ss", "host": "203.0.113.32", "port": 8389, "method": "2022-blake3-aes-128-gcm", "password": key.rstrip("=")},
+                ],
+            }],
+        }
+        sb_inline = generate(inline_cfg)
+        assert sb_inline["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:19092"
+        by_tag = {o["tag"]: o for o in sb_inline["outbounds"]}
+        assert by_tag["landing-out-1-fb-2"]["type"] == "socks" and by_tag["landing-out-1-fb-2"]["username"] == "u1"
+        assert by_tag["landing-out-1-fb-1"]["type"] == "shadowsocks" and by_tag["landing-out-1-fb-1"]["password"] == key
+        sel = by_tag["landing-failover-1"]
+        assert sel["outbounds"] == ["landing-out-1", "landing-out-1-fb-2", "landing-out-1-fb-1"]
+        assert sel["default"] == "landing-out-1" and sel["interrupt_existing_connections"] is False
+        assert sb_inline["route"]["rules"] == [{"inbound": ["landing-in-1"], "outbound": "landing-failover-1"}]
+
+        # 内联转移节点 + direct 终极兜底
+        inline_direct = copy.deepcopy(inline_cfg)
+        inline_direct["landings"][0]["failover_id"] = "direct"
+        sb_inline_d = generate(inline_direct)
+        by_tag = {o["tag"]: o for o in sb_inline_d["outbounds"]}
+        assert by_tag["landing-failover-1"]["outbounds"] == ["landing-out-1", "landing-out-1-fb-2", "landing-out-1-fb-1", "direct"]
+
+        # 启用远端时非法内联转移节点必须拒绝
+        bad_inline = copy.deepcopy(inline_cfg)
+        bad_inline["landings"][0]["failover_remotes"][0]["password"] = ""
+        conf.write_text(json.dumps(bad_inline))
+        run(root, "sing-box", ok=False)
+
+        # 关闭 remote_enabled 时保留草稿不报错，且不生成 clash_api
+        bad_inline["landings"][0]["remote_enabled"] = False
+        sb_draft_off = generate(bad_inline)
+        assert "experimental" not in sb_draft_off and len(sb_draft_off["outbounds"]) == 1
+        print("PASS failover: 落地故障转移 selector/clash_api、多内联 SS/SOCKS 转移节点、纯备节点、互备防环、端口冲突检测")
     print("PASS: 新旧 SS/SOCKS、双草稿、显式禁用、源配置只读、临时校验、失败原子性、0600、validate 退出码、并发文件锁")
 
 

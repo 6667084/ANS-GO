@@ -59,6 +59,111 @@ func (l *LandingService) syncRemoteMirror() {
 	}
 }
 
+const maxFailoverRemotes = 16
+
+func isSafeFailoverRemoteID(id string) bool {
+	if len(id) == 0 || len(id) > 16 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeFailoverRemotes 按两遍扫描确定性分配唯一 ID，与 ansgo-genconf 算法完全一致。
+func normalizeFailoverRemotes(list []FailoverRemote) []FailoverRemote {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make([]FailoverRemote, len(list))
+	used := make(map[string]bool, len(list))
+	for i, r := range list {
+		r.ID = strings.TrimSpace(r.ID)
+		r.Name = strings.TrimSpace(r.Name)
+		r.Type = strings.ToLower(strings.TrimSpace(r.Type))
+		if r.Type == "" {
+			r.Type = "ss"
+		}
+		r.Host = strings.TrimSpace(r.Host)
+		r.Method = strings.TrimSpace(r.Method)
+		r.User = strings.TrimSpace(r.User)
+		if isSafeFailoverRemoteID(r.ID) && !used[r.ID] {
+			used[r.ID] = true
+		} else {
+			r.ID = ""
+		}
+		out[i] = r
+	}
+	next := 1
+	for i := range out {
+		if out[i].ID == "" {
+			for used[strconv.Itoa(next)] {
+				next++
+			}
+			out[i].ID = strconv.Itoa(next)
+			used[out[i].ID] = true
+			next++
+		}
+	}
+	return out
+}
+
+func validateFailoverRemote(fr *FailoverRemote, idx int, strict bool) string {
+	label := fmt.Sprintf("转移节点 #%d", idx+1)
+	if fr.Name != "" {
+		label = fmt.Sprintf("转移节点「%s」", fr.Name)
+	}
+	if fr.Type != "ss" && fr.Type != "socks" {
+		return label + " 协议必须为 ss 或 socks"
+	}
+	if utf8.RuneCountInString(fr.Name) > 64 || strings.ContainsAny(fr.Name, "\r\n") {
+		return label + " 名称不得超过 64 字符且不能包含换行"
+	}
+	for _, s := range []string{fr.Host, fr.Method, fr.User, fr.Password} {
+		if utf8.RuneCountInString(s) > 256 {
+			return label + " 每个字段不得超过 256 字符"
+		}
+	}
+	if !strict {
+		return ""
+	}
+	if fr.Host == "" || hasControlOrSpace(fr.Host) || !validPort(fr.Port) {
+		return label + " 需填写有效远端地址和 1-65535 的端口"
+	}
+	if fr.Type == "socks" {
+		if fr.User == "" || fr.Password == "" {
+			return label + "（SOCKS5）需填写用户名和密码"
+		}
+		for _, s := range []string{fr.User, fr.Password} {
+			if strings.Contains(s, ":") || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
+				return label + "（SOCKS5）用户名/密码不能包含冒号或空白字符"
+			}
+		}
+		fr.Method = ""
+	} else {
+		if fr.Method == "" {
+			fr.Method = "2022-blake3-aes-128-gcm"
+		}
+		if hasControlOrSpace(fr.Method) {
+			return label + "（Shadowsocks）加密方式不能包含空白字符"
+		}
+		if fr.Password == "" {
+			return label + "（Shadowsocks）需填写密钥"
+		}
+		key, msg := normalizeSS2022Key(fr.Method, fr.Password)
+		if msg != "" {
+			return label + "：" + msg
+		}
+		fr.Password = key
+		fr.User = ""
+	}
+	return ""
+}
+
 // 兼容旧 Go 调用方的字面量；规范化不会自动启用远端或删除另一套草稿。
 func normalizeLanding(l *LandingService) {
 	l.RemoteType = strings.ToLower(strings.TrimSpace(l.RemoteType))
@@ -72,6 +177,7 @@ func normalizeLanding(l *LandingService) {
 			l.RemoteSS = RemoteSS{l.RemoteHost, l.RemotePort, l.RemoteMethod, l.RemotePassword}
 		}
 	}
+	l.FailoverRemotes = normalizeFailoverRemotes(l.FailoverRemotes)
 	l.syncRemoteMirror()
 }
 
@@ -83,6 +189,14 @@ func validateLandingRemote(l *LandingService) string {
 	for _, s := range []string{l.RemoteSS.Host, l.RemoteSS.Method, l.RemoteSS.Password, l.RemoteSocks.Host, l.RemoteSocks.User, l.RemoteSocks.Password} {
 		if utf8.RuneCountInString(s) > 256 {
 			return "远端每个字段不得超过 256 字符"
+		}
+	}
+	if len(l.FailoverRemotes) > maxFailoverRemotes {
+		return fmt.Sprintf("每个落地最多配置 %d 个故障转移远端地址", maxFailoverRemotes)
+	}
+	for i := range l.FailoverRemotes {
+		if msg := validateFailoverRemote(&l.FailoverRemotes[i], i, l.RemoteEnabled); msg != "" {
+			return msg
 		}
 	}
 	if !l.RemoteEnabled {
@@ -158,21 +272,22 @@ type remoteSocksPatch struct {
 	Password *string `json:"password"`
 }
 type landingPatch struct {
-	ID             string            `json:"id"`
-	Name           *string           `json:"name"`
-	Port           *int              `json:"port"`
-	Enabled        *bool             `json:"enabled"`
-	Password       *string           `json:"password"`
-	RemoteEnabled  *bool             `json:"remote_enabled"`
-	RemoteType     *string           `json:"remote_type"`
-	FailoverID     *string           `json:"failover_id"`
-	SS             *remoteSSPatch    `json:"remote_ss"`
-	Socks          *remoteSocksPatch `json:"remote_socks"`
-	Host           *string           `json:"remote_host"`
-	RemotePort     *int              `json:"remote_port"`
-	Method         *string           `json:"remote_method"`
-	RemotePassword *string           `json:"remote_password"`
-	User           *string           `json:"remote_user"`
+	ID              string            `json:"id"`
+	Name            *string           `json:"name"`
+	Port            *int              `json:"port"`
+	Enabled         *bool             `json:"enabled"`
+	Password        *string           `json:"password"`
+	RemoteEnabled   *bool             `json:"remote_enabled"`
+	RemoteType      *string           `json:"remote_type"`
+	FailoverID      *string           `json:"failover_id"`
+	FailoverRemotes *[]FailoverRemote `json:"failover_remotes"`
+	SS              *remoteSSPatch    `json:"remote_ss"`
+	Socks           *remoteSocksPatch `json:"remote_socks"`
+	Host            *string           `json:"remote_host"`
+	RemotePort      *int              `json:"remote_port"`
+	Method          *string           `json:"remote_method"`
+	RemotePassword  *string           `json:"remote_password"`
+	User            *string           `json:"remote_user"`
 }
 
 func (p landingPatch) apply(l *LandingService) string {
@@ -194,6 +309,9 @@ func (p landingPatch) apply(l *LandingService) string {
 	}
 	if p.FailoverID != nil {
 		l.FailoverID = strings.TrimSpace(*p.FailoverID)
+	}
+	if p.FailoverRemotes != nil {
+		l.FailoverRemotes = normalizeFailoverRemotes(*p.FailoverRemotes)
 	}
 	if l.RemoteType != "ss" && l.RemoteType != "socks" {
 		return "remote_type 必须为 ss 或 socks"

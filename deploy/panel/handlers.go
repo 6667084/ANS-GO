@@ -431,17 +431,18 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		entry := map[string]any{
-			"id":          L.ID,
-			"name":        L.Name,
-			"uri":         uris["landing-"+L.ID],
-			"port":        L.Port,
-			"password":    pass,
-			"sni":         c.Domain,
-			"enabled":     L.Enabled,
-			"host":        connHost,
-			"via":         via,
-			"remote_type": L.RemoteType,
-			"failover_id": L.FailoverID,
+			"id":                     L.ID,
+			"name":                   L.Name,
+			"uri":                    uris["landing-"+L.ID],
+			"port":                   L.Port,
+			"password":               pass,
+			"sni":                    c.Domain,
+			"enabled":                L.Enabled,
+			"host":                   connHost,
+			"via":                    via,
+			"remote_type":            L.RemoteType,
+			"failover_id":            L.FailoverID,
+			"failover_remotes_count": len(L.FailoverRemotes),
 		}
 		if st := failoverMgr.Snapshot(c, L); st != nil {
 			entry["failover_state"] = st
@@ -821,7 +822,13 @@ func setLandingPassword(id, pass string) error {
 func cloneConfig(c Config) Config {
 	out := c
 	if c.Landings != nil {
-		out.Landings = append([]LandingService{}, c.Landings...)
+		out.Landings = make([]LandingService, len(c.Landings))
+		for i, l := range c.Landings {
+			if l.FailoverRemotes != nil {
+				l.FailoverRemotes = append([]FailoverRemote{}, l.FailoverRemotes...)
+			}
+			out.Landings[i] = l
+		}
 	}
 	return out
 }
@@ -3037,25 +3044,30 @@ func landingToMapForConfig(c Config, L LandingService) map[string]any {
 			remoteVia = "ss-landing"
 		}
 	}
+	failoverRemotes := L.FailoverRemotes
+	if failoverRemotes == nil {
+		failoverRemotes = []FailoverRemote{}
+	}
 	out := map[string]any{
-		"id":              L.ID,
-		"name":            L.Name,
-		"enabled":         L.Enabled,
-		"port":            L.Port,
-		"has_keys":        found,
-		"password":        pass,
-		"uuid":            uuid,
-		"remote_enabled":  L.RemoteEnabled,
-		"remote_type":     L.RemoteType,
-		"remote_ss":       L.RemoteSS,
-		"remote_socks":    L.RemoteSocks,
-		"remote_host":     L.RemoteHost,
-		"remote_port":     L.RemotePort,
-		"remote_method":   L.RemoteMethod,
-		"remote_password": L.RemotePassword,
-		"remote_user":     L.RemoteUser,
-		"remote_via":      remoteVia,
-		"failover_id":     L.FailoverID,
+		"id":               L.ID,
+		"name":             L.Name,
+		"enabled":          L.Enabled,
+		"port":             L.Port,
+		"has_keys":         found,
+		"password":         pass,
+		"uuid":             uuid,
+		"remote_enabled":   L.RemoteEnabled,
+		"remote_type":      L.RemoteType,
+		"remote_ss":        L.RemoteSS,
+		"remote_socks":     L.RemoteSocks,
+		"remote_host":      L.RemoteHost,
+		"remote_port":      L.RemotePort,
+		"remote_method":    L.RemoteMethod,
+		"remote_password":  L.RemotePassword,
+		"remote_user":      L.RemoteUser,
+		"remote_via":       remoteVia,
+		"failover_id":      L.FailoverID,
+		"failover_remotes": failoverRemotes,
 	}
 	if chain := resolveLandingFailoverChain(c, L); len(chain) >= 2 {
 		out["failover_chain"] = chain

@@ -408,6 +408,80 @@ await test('落地故障转移配置提交、状态条显示与手动切回主�
   await click(findButton(first.root, '保存修改'));
   assert.equal(b.posts.at(-1).body.failover_id, 'direct');
 });
+await test('落地支持直接新增多个 Shadowsocks/SOCKS5 故障转移远端、排序、移除与提交', async () => {
+  const b = await boot();
+  await b.tab('landing');
+  const first = b.get('state.landings.get("1")');
+  assert.equal(first.failoverList.hidden, true);
+  assert.equal(first.mark.hidden, true);
+
+  // 新增一个 SS 转移节点 + 一个 SOCKS5 转移节点
+  await click(findButton(first.root, '+ Shadowsocks'));
+  await click(findButton(first.root, '+ SOCKS5'));
+  assert.equal(first.failoverList.hidden, false);
+  assert.equal(first.failoverItems.length, 2);
+  assert.equal(first.mark.hidden, false);
+
+  const [itemSS, itemSocks] = first.failoverItems;
+  assert.equal(itemSS.type, 'ss');
+  assert.equal(itemSS.upBtn.disabled, true);
+  assert.equal(itemSS.downBtn.disabled, false);
+  assert.equal(itemSocks.type, 'socks');
+  assert.equal(itemSocks.upBtn.disabled, false);
+  assert.equal(itemSocks.downBtn.disabled, true);
+
+  input(itemSS.inputs.name, '日本 SS 备');
+  input(itemSS.inputs.ss_host, '203.0.113.30');
+  input(itemSS.inputs.ss_port, 8389);
+  input(itemSS.inputs.ss_password, 'AAAAAAAAAAAAAAAAAAAAAA==');
+
+  // 切换协议保留草稿
+  await click(itemSS.segment.children[1]);
+  assert.equal(itemSS.type, 'socks');
+  input(itemSS.inputs.socks_host, 'draft-socks.example.com');
+  await click(itemSS.segment.children[0]);
+  assert.equal(itemSS.type, 'ss');
+  assert.equal(itemSS.inputs.ss_host.value, '203.0.113.30');
+
+  input(itemSocks.inputs.name, '香港 SOCKS 备');
+  input(itemSocks.inputs.socks_host, '203.0.113.31');
+  input(itemSocks.inputs.socks_port, 1081);
+  input(itemSocks.inputs.socks_user, 'fbuser');
+  input(itemSocks.inputs.socks_password, 'fbpass');
+
+  // 将 SOCKS5 上移到第 1 位，验证边界禁用状态不被重置
+  await click(itemSocks.upBtn);
+  assert.equal(first.failoverItems[0], itemSocks);
+  assert.equal(first.failoverItems[1], itemSS);
+  assert.equal(itemSocks.idxEl.textContent, '备 1');
+  assert.equal(itemSS.idxEl.textContent, '备 2');
+  assert.equal(itemSocks.upBtn.disabled, true);
+  assert.equal(itemSocks.downBtn.disabled, false);
+  assert.equal(itemSS.upBtn.disabled, false);
+  assert.equal(itemSS.downBtn.disabled, true);
+
+  // 保存修改并验证请求体顺序和更新后的卡片状态
+  await click(findButton(first.root, '保存修改'));
+  const body = b.posts.at(-1).body;
+  assert.equal(body.failover_remotes.length, 2);
+  assert.deepEqual(body.failover_remotes[0], { id: '', name: '香港 SOCKS 备', type: 'socks', host: '203.0.113.31', port: 1081, user: 'fbuser', password: 'fbpass' });
+  assert.deepEqual(body.failover_remotes[1], { id: '', name: '日本 SS 备', type: 'ss', host: '203.0.113.30', port: 8389, method: '2022-blake3-aes-128-gcm', password: 'AAAAAAAAAAAAAAAAAAAAAA==' });
+
+  const saved = b.get('state.landings.get("1")');
+  assert.equal(saved.mark.hidden, true);
+  assert.equal(saved.failoverItems.length, 2);
+  assert.match(saved.summary.textContent, /SS 远端 · 主备/);
+  assert.equal(saved.failoverBar.hidden, false);
+  assert.match(saved.failoverBar.textContent, /香港 SOCKS 备.*日本 SS 备/);
+
+  // 移除一个转移节点并保存
+  await click(saved.failoverItems[0].delBtn);
+  assert.equal(saved.failoverItems.length, 1);
+  assert.equal(saved.mark.hidden, false);
+  await click(findButton(saved.root, '保存修改'));
+  assert.equal(b.posts.at(-1).body.failover_remotes.length, 1);
+  assert.equal(b.posts.at(-1).body.failover_remotes[0].name, '日本 SS 备');
+});
 await test('消息提醒页支持 Telegram/邮箱保存、留空保留密钥与测试发送', async () => {
   const b = await boot();
   await b.tab('notify');

@@ -50,6 +50,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: deploy/panel/go.mod
+          cache-dependency-path: deploy/panel/go.sum
 
       - uses: actions/setup-node@v4
         with:

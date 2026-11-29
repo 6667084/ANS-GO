@@ -102,6 +102,74 @@ def _ss_key(method, key):
             pass
     return None
 
+def _safe_fr_id(rid):
+    return 1 <= len(rid) <= 16 and all(c.isascii() and (c.isalnum() or c in "_-") for c in rid)
+
+def _normalize_failover_remotes(raw_list, strict):
+    if raw_list is None:
+        return []
+    if not isinstance(raw_list, list):
+        raise ValueError("failover_remotes 必须是数组")
+    if len(raw_list) > 16:
+        raise ValueError("每个落地最多配置 16 个故障转移远端地址")
+    items = []
+    used = set()
+    for raw in raw_list:
+        if not isinstance(raw, dict):
+            raise ValueError("故障转移远端项必须是对象")
+        rid = str(raw.get("id") or "").strip()
+        if _safe_fr_id(rid) and rid not in used:
+            used.add(rid)
+        else:
+            rid = ""
+        ftype = str(raw.get("type") or "ss").strip().lower()
+        if ftype not in ("ss", "socks"):
+            raise ValueError("故障转移远端协议必须为 ss 或 socks")
+        fname = str(raw.get("name") or "").strip()
+        if len(fname) > 64 or "\r" in fname or "\n" in fname:
+            raise ValueError("故障转移远端名称不得超过 64 字符且不能包含换行")
+        fhost = str(raw.get("host") or "").strip()
+        try:
+            fport = int(raw.get("port") or 0)
+        except (ValueError, TypeError):
+            fport = 0
+        fmethod = str(raw.get("method") or "2022-blake3-aes-128-gcm").strip()
+        fuser = str(raw.get("user") or "").strip()
+        fpass = str(raw.get("password") or "")
+        for v in (fhost, fmethod, fuser, fpass):
+            if len(v) > 256:
+                raise ValueError("故障转移远端每个字段不得超过 256 字符")
+        fnorm = _ss_key(fmethod, fpass) if ftype == "ss" else fpass
+        host_ok = bool(fhost) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in fhost)
+        if ftype == "socks":
+            fvalid = bool(host_ok and 1 <= fport <= 65535 and fuser and fpass and
+                          not any(c == ":" or c.isspace() for c in fuser + fpass))
+        else:
+            method_ok = bool(fmethod) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in fmethod)
+            fvalid = bool(host_ok and 1 <= fport <= 65535 and method_ok and fpass and fnorm)
+        if strict and not fvalid:
+            raise ValueError("启用的落地故障转移远端配置不完整或凭证无效")
+        items.append({
+            "id": rid,
+            "name": fname,
+            "type": ftype,
+            "host": fhost,
+            "port": fport,
+            "method": fmethod if ftype == "ss" else "",
+            "user": fuser if ftype == "socks" else "",
+            "password": fnorm if fnorm is not None else fpass,
+            "_valid": fvalid,
+        })
+    nxt = 1
+    for item in items:
+        if not item["id"]:
+            while str(nxt) in used:
+                nxt += 1
+            item["id"] = str(nxt)
+            used.add(item["id"])
+            nxt += 1
+    return items
+
 def normalize_landings(source):
     # 只读规范化；schema<2 的自动启用只在旧数据迁移语义中生效。
     lands = copy.deepcopy(source.get("landings") or [])
@@ -134,10 +202,12 @@ def normalize_landings(source):
             enabled = True
         if enabled and not valid:
             raise ValueError("启用的落地远端配置不完整或凭证无效")
+        fr_list = _normalize_failover_remotes(L.get("failover_remotes"), enabled)
         L.update(remote_type=rtype, remote_enabled=enabled, remote_host=host,
                  remote_port=port, remote_method=method, remote_user=user,
                  remote_password=norm if norm is not None else password,
-                 failover_id=str(L.get("failover_id") or "").strip())
+                 failover_id=str(L.get("failover_id") or "").strip(),
+                 failover_remotes=fr_list)
     return lands
 
 LANDINGS = normalize_landings(cfg)
@@ -156,19 +226,70 @@ def _landing_remote_ready(L):
         rport = 0
     return bool(rhost and 1 <= rport <= 65535)
 
+def _make_remote_outbound(tag, rtype, rhost, rport, rmethod, ruser, rpass):
+    if rtype == "socks":
+        return {
+            "type": "socks", "tag": tag,
+            "server": rhost, "server_port": rport,
+            "username": ruser, "password": rpass,
+        }
+    return {
+        "type": "shadowsocks", "tag": tag,
+        "server": rhost, "server_port": rport,
+        "method": rmethod or "2022-blake3-aes-128-gcm",
+        "password": rpass,
+    }
+
+OUTBOUND_SPECS = {}
+for _L in LANDINGS:
+    _lid = str(_L.get("id", ""))
+    if not _lid or not _landing_remote_ready(_L):
+        continue
+    OUTBOUND_SPECS[f"landing-out-{_lid}"] = _make_remote_outbound(
+        f"landing-out-{_lid}",
+        _L.get("remote_type", "ss") or "ss",
+        _L.get("remote_host", ""),
+        int(_L.get("remote_port", 0) or 0),
+        _L.get("remote_method", "2022-blake3-aes-128-gcm") or "2022-blake3-aes-128-gcm",
+        _L.get("remote_user", ""),
+        _L.get("remote_password", ""),
+    )
+    for _fr in _L.get("failover_remotes") or []:
+        if _fr.get("_valid"):
+            _ftag = f"landing-out-{_lid}-fb-{_fr['id']}"
+            OUTBOUND_SPECS[_ftag] = _make_remote_outbound(
+                _ftag, _fr["type"], _fr["host"], _fr["port"],
+                _fr["method"], _fr["user"], _fr["password"],
+            )
+
 def resolve_failover_chain(L):
     lid = str(L.get("id", ""))
     if not lid or not _landing_enabled(L) or not _landing_remote_ready(L):
         return []
-    fid = str(L.get("failover_id") or "").strip()
-    if not fid:
-        return []
-    chain = [f"landing-out-{lid}"]
+    primary_tag = f"landing-out-{lid}"
+    chain = [primary_tag]
+    seen_tags = {primary_tag}
+
+    def append_inline(owner):
+        oid = str(owner.get("id", ""))
+        for fr in owner.get("failover_remotes") or []:
+            if len(chain) >= 64:
+                break
+            if fr.get("_valid"):
+                ftag = f"landing-out-{oid}-fb-{fr['id']}"
+                if ftag not in seen_tags:
+                    seen_tags.add(ftag)
+                    chain.append(ftag)
+
+    append_inline(L)
+
     visited = {lid}
-    cur = fid
-    while cur and len(chain) < 33:
+    cur = str(L.get("failover_id") or "").strip()
+    while cur and len(chain) < 64:
         if cur == "direct":
-            chain.append("direct")
+            if "direct" not in seen_tags:
+                seen_tags.add("direct")
+                chain.append("direct")
             break
         if cur in visited:
             break
@@ -176,7 +297,11 @@ def resolve_failover_chain(L):
         if not target or not _landing_remote_ready(target):
             break
         visited.add(cur)
-        chain.append(f"landing-out-{cur}")
+        ttag = f"landing-out-{cur}"
+        if ttag not in seen_tags:
+            seen_tags.add(ttag)
+            chain.append(ttag)
+        append_inline(target)
         cur = str(target.get("failover_id") or "").strip()
     return chain if len(chain) >= 2 else []
 
@@ -399,30 +524,13 @@ def gen_singbox():
     rules = []
     failover_used = False
 
-    def ensure_remote_outbound(target_L):
-        tid = str(target_L.get("id", ""))
-        tag = f"landing-out-{tid}"
+    def ensure_outbound_by_tag(tag):
         if tag in added_outbounds:
             return tag
-        rtype = target_L.get("remote_type", "ss") or "ss"
-        rhost = target_L.get("remote_host", "")
-        rport = int(target_L.get("remote_port", 0) or 0)
-        rmethod = target_L.get("remote_method", "2022-blake3-aes-128-gcm") or "2022-blake3-aes-128-gcm"
-        rpass = target_L.get("remote_password", "")
-        if rtype == "socks":
-            outbounds.append({
-                "type": "socks", "tag": tag,
-                "server": rhost, "server_port": rport,
-                "username": target_L.get("remote_user", ""),
-                "password": rpass,
-            })
-        else:  # ss（默认）
-            outbounds.append({
-                "type": "shadowsocks", "tag": tag,
-                "server": rhost, "server_port": rport,
-                "method": rmethod, "password": rpass,
-            })
-        added_outbounds.add(tag)
+        spec = OUTBOUND_SPECS.get(tag)
+        if spec is not None:
+            outbounds.append(spec)
+            added_outbounds.add(tag)
         return tag
 
     for L in LANDINGS:
@@ -457,15 +565,11 @@ def gen_singbox():
         })
         # 远端出口（仅 remote_enabled 且配置完整时生成）
         if _landing_remote_ready(L):
-            out_tag = ensure_remote_outbound(L)
+            out_tag = ensure_outbound_by_tag(f"landing-out-{lid}")
             chain = resolve_failover_chain(L)
             if len(chain) >= 2:
                 for tag in chain[1:]:
-                    if tag.startswith("landing-out-"):
-                        tid = tag[len("landing-out-"):]
-                        target_L = LANDING_BY_ID.get(tid)
-                        if target_L and _landing_remote_ready(target_L):
-                            ensure_remote_outbound(target_L)
+                    ensure_outbound_by_tag(tag)
                 sel_tag = f"landing-failover-{lid}"
                 outbounds.append({
                     "type": "selector",

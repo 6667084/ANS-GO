@@ -12,7 +12,7 @@
 | 项目名称 | **ANS-GO**（低配 VPS 多协议代理与 Go Web 管理面板） |
 | 仓库与分支 | `https://github.com/6667084/ANS-GO`（公开仓库，默认分支 `main`） |
 | 容器镜像 | `ghcr.io/6667084/ansgo`（多架构 `linux/amd64` + `linux/arm64`，tag `:latest` 与 `:vX.Y.Z`） |
-| 当前已发布版本 | **v1.7.0**（Release 含 6 项二进制资产 + `SHA256SUMS`，共 7 个文件；双架构镜像齐全） |
+| 当前已发布版本 | **v1.7.1**（Release 含 6 项二进制资产 + `SHA256SUMS`，共 7 个文件；双架构镜像齐全） |
 | 技术栈 | Go（纯静态 `CGO_ENABLED=0`，`modernc.org/sqlite`，`//go:embed` 单文件原生 HTML/JS 前端）、Python 3（配置生成与迁移）、Bash（安装/升级/离线运维）、systemd、Docker Compose v2 |
 | 沟通语言 | 默认简体中文；代码标识、路径与命令保持英文 |
 
@@ -34,7 +34,7 @@
 
 ### 2.3 多落地双草稿模型（`landings_schema: 2`）与故障自动转移
 - **物理约束**：`caddy` 与 `sing-box` 进程隔离，**NaiveProxy 与主 SOCKS5 恒走 direct，不参与远端落地**。
-- **数据结构**：`panel.json` 保存 `landings_schema: 2`、`landing_next_id`（单调递增，删除不回收）与 `landings[]`（上限 32 条）。每条落地独立保存 `remote_ss` 与 `remote_socks` 两套草稿，`remote_type`（`"ss" | "socks"`）仅选择当前生效协议，切换不丢另一套草稿；`remote_enabled: false` 明确走 direct，不自动启用。可选字段 `failover_id`（`"" | "<landing_id>" | "direct"`）指定故障转移备节点，支持互备、级联展开（防环）与纯备用落地（入站关闭）。
+- **数据结构**：`panel.json` 保存 `landings_schema: 2`、`landing_next_id`（单调递增，删除不回收）与 `landings[]`（上限 32 条）。每条落地独立保存 `remote_ss` 与 `remote_socks` 两套草稿，`remote_type`（`"ss" | "socks"`）仅选择当前生效协议，切换不丢另一套草稿；`remote_enabled: false` 明确走 direct，不自动启用。故障转移支持两种可组合方式：每条落地可直接配置有序内联备节点列表 `failover_remotes[]`（上限 16 个，每项支持 Shadowsocks 或 SOCKS5 远端地址，支持排序/改名/移除，出站 tag `landing-out-<id>-fb-<rid>`），并可叠加可选终极兜底 `failover_id`（`"" | "<landing_id>" | "direct"`），支持多跳转移、互备、级联展开（防环）与纯备用落地（入站关闭）。
 - **无痛故障转移**：存在启用故障转移的落地时，`ansgo-genconf` 按需生成 `selector` 出站组（`landing-failover-<id>`，`interrupt_existing_connections: false`）与仅限回环的 `experimental.clash_api`（`127.0.0.1:<singbox_api_port>` + `SINGBOX_API_SECRET`，纳入端口冲突检查）。`deploy/panel/failover.go` 复用 `sing-box` 自身进程每 15s 探活，连续失败 2 次自动零重启热切备节点，连续恢复 3 次平滑回切。
 - **密钥与只读生成**：落地凭证为 `secrets.env` 中的 `LANDING_<id>_PASS` / `LANDING_<id>_UUID`（故障转移另按需生成 `SINGBOX_API_SECRET`）。`ansgo-genconf` 严格**只读源配置、不回写 `panel.json`**，在生成 `/etc/sing-box/config.json` 与 `/etc/caddy/Caddyfile` 后分别执行 `sing-box check` / `caddy validate`，校验通过后以 `0600` 原子替换，失败立即回滚。
 - **后台提醒（`deploy/panel/notify.go`）**：配置存于 `panel.json` 的 `notify` 字段（`0600`），支持 Telegram Bot 与邮箱 SMTP（465 SSL / 587 STARTTLS，PLAIN/LOGIN）；覆盖故障转移/恢复、核心服务异常、证书临期、登录锁定与升级结果。GET 接口仅返回 `has_tg_token` / `has_smtp_pass` 布尔，不回传明文；最近 50 条记录存于 SQLite `notify_logs` 表。
@@ -106,7 +106,7 @@ node scripts/panel-ui-fixture.mjs
 
 # 4. 静态交叉编译验证（与 CI 一致）
 cd deploy/panel && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags "-s -w -X main.version=1.7.0" -o /tmp/ansgo-panel-linux-amd64 .
+  go build -trimpath -ldflags "-s -w -X main.version=1.7.1" -o /tmp/ansgo-panel-linux-amd64 .
 ```
 
 **标准发版流程**：更新版本号与 Release Notes → 全量测试通过 → 提交并推送 `main` → `git tag vX.Y.Z && git push origin vX.Y.Z` → 等待 `.github/workflows/docker-publish.yml` 全绿 → 核验产物齐全：

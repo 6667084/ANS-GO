@@ -256,6 +256,209 @@ func TestFailoverEngineSwitchRecoverAndAllDown(t *testing.T) {
 	}
 }
 
+func TestLandingInlineFailoverRemotesMultiHopAndValidation(t *testing.T) {
+	landingFixture(t)
+	ssKeyRaw := "AAAAAAAAAAAAAAAAAAAAAA" // 无 padding，验证自动规范化
+	ssKeyPad := "AAAAAAAAAAAAAAAAAAAAAA=="
+
+	// 1. 校验拦截：坏协议、坏端口、SOCKS 缺凭证、SS 密钥无效、超 16 个、非法 host 空白
+	for _, bad := range []struct {
+		body string
+		want string
+	}{
+		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"vmess","host":"203.0.113.30","port":8388}]}`, "ss 或 socks"},
+		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"ss","host":"203.0.113.30","port":0,"password":"` + ssKeyPad + `"}]}`, "1-65535"},
+		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"ss","host":"bad host","port":8388,"password":"` + ssKeyPad + `"}]}`, "有效远端地址"},
+		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"socks","host":"203.0.113.30","port":1080,"user":"u","password":""}]}`, "用户名和密码"},
+		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"socks","host":"203.0.113.30","port":1080,"user":"u:bad","password":"p"}]}`, "冒号或空白"},
+		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"ss","host":"203.0.113.30","port":8388,"method":"2022-blake3-aes-128-gcm","password":"not-valid-base64!!!"}]}`, "base64"},
+	} {
+		w := landingRequest(landingUpdateHandler, bad.body)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), bad.want) {
+			t.Fatalf("应拦截非法 failover_remotes (%s): got %d %s", bad.want, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. 超出上限 16 个必须拦截
+	tooMany := make([]FailoverRemote, 17)
+	for i := range tooMany {
+		tooMany[i] = FailoverRemote{Type: "ss", Host: "203.0.113.30", Port: 8388 + i, Password: ssKeyPad}
+	}
+	rawTooMany, _ := json.Marshal(map[string]any{"id": "1", "remote_enabled": true, "failover_remotes": tooMany})
+	if w := landingRequest(landingUpdateHandler, string(rawTooMany)); w.Code != 400 || !strings.Contains(w.Body.String(), "16") {
+		t.Fatalf("超 16 个应拒绝: %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. 单个落地服务（failover_id=""）直接新增多个 SS + SOCKS5 转移节点 + direct 兜底
+	w := landingRequest(landingUpdateHandler, `{
+		"id":"1","remote_enabled":true,"failover_id":"direct",
+		"failover_remotes":[
+			{"name":"日本SS备","type":"ss","host":"203.0.113.30","port":8389,"password":"`+ssKeyRaw+`"},
+			{"name":"","type":"socks","host":"203.0.113.31","port":1081,"user":"fbuser","password":"fbpass"}
+		]
+	}`)
+	if w.Code != 200 {
+		t.Fatalf("保存多转移节点失败: %d %s", w.Code, w.Body.String())
+	}
+	c := configGet()
+	if c.SingBoxAPIPort <= 0 || readSingBoxAPISecret() == "" {
+		t.Fatalf("启用内联转移节点后未自动分配 API 端口与密钥")
+	}
+	if len(c.Landings[0].FailoverRemotes) != 2 {
+		t.Fatalf("转移节点数量异常: %+v", c.Landings[0].FailoverRemotes)
+	}
+	if c.Landings[0].FailoverRemotes[0].ID != "1" || c.Landings[0].FailoverRemotes[0].Password != ssKeyPad {
+		t.Fatalf("SS 转移节点未规范化 ID/padding: %+v", c.Landings[0].FailoverRemotes[0])
+	}
+	if c.Landings[0].FailoverRemotes[1].ID != "2" {
+		t.Fatalf("SOCKS5 转移节点 ID 异常: %+v", c.Landings[0].FailoverRemotes[1])
+	}
+
+	// 验证 cloneConfig 深拷贝隔离 FailoverRemotes
+	cloned := cloneConfig(c)
+	cloned.Landings[0].FailoverRemotes[0].Host = "mutated.example.com"
+	if configGet().Landings[0].FailoverRemotes[0].Host != "203.0.113.30" {
+		t.Fatalf("cloneConfig 未深拷贝 FailoverRemotes")
+	}
+
+	// 验证展开候选链顺序：主 -> 备1(SS) -> 备2(SOCKS5) -> direct
+	chain := resolveLandingFailoverChain(c, c.Landings[0])
+	if len(chain) != 4 ||
+		chain[0].Tag != "landing-out-1" ||
+		chain[1].Tag != "landing-out-1-fb-1" || chain[1].Name != "日本SS备" ||
+		chain[2].Tag != "landing-out-1-fb-2" || !strings.Contains(chain[2].Name, "SOCKS5 203.0.113.31:1081") ||
+		chain[3].Tag != "direct" {
+		t.Fatalf("候选链异常: %+v", chain)
+	}
+
+	// 4. 多跳故障转移状态机：主故障 -> 备1(SS) -> 备1故障 -> 备2(SOCKS5) -> 备1恢复3次 -> 回切备1 -> 主恢复3次 -> 回切主
+	secret := readSingBoxAPISecret()
+	var mu sync.Mutex
+	selected := "landing-out-1"
+	healthy := map[string]bool{
+		"landing-out-1":      true,
+		"landing-out-1-fb-1": true,
+		"landing-out-1-fb-2": true,
+	}
+	clashSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/proxies/landing-failover-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "landing-failover-1", "now": selected})
+		case r.Method == http.MethodPut && r.URL.Path == "/proxies/landing-failover-1":
+			var body struct{ Name string `json:"name"` }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			selected = body.Name
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/delay"):
+			tag := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/proxies/"), "/delay")
+			if healthy[tag] {
+				_ = json.NewEncoder(w).Encode(map[string]any{"delay": 33})
+			} else {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "timeout"})
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer clashSrv.Close()
+
+	mgr := newFailoverManager()
+	mgr.apiBaseOverride = clashSrv.URL
+	mgr.probeTimeout = 500 * time.Millisecond
+	mgr.probeURLs = []string{"http://cp.cloudflare.com/generate_204"}
+	mgr.singBoxActiveFn = func() bool { return true }
+	mgr.notifySwitchFn = nil
+	mgr.notifyRecoverFn = nil
+	mgr.notifyAllDownFn = nil
+
+	ctx := context.Background()
+	// 主故障 2 次 -> 切到备1(SS)
+	mu.Lock()
+	healthy["landing-out-1"] = false
+	mu.Unlock()
+	mgr.CheckAll(ctx)
+	mgr.CheckAll(ctx)
+	mu.Lock()
+	cur := selected
+	mu.Unlock()
+	if cur != "landing-out-1-fb-1" {
+		t.Fatalf("主故障应切到备1(SS)，当前 %s", cur)
+	}
+
+	// 备1(SS) 也故障 2 次 -> 切到备2(SOCKS5)
+	mu.Lock()
+	healthy["landing-out-1-fb-1"] = false
+	mu.Unlock()
+	mgr.CheckAll(ctx)
+	mgr.CheckAll(ctx)
+	mu.Lock()
+	cur = selected
+	mu.Unlock()
+	if cur != "landing-out-1-fb-2" {
+		t.Fatalf("备1故障应切到备2(SOCKS5)，当前 %s", cur)
+	}
+
+	// 备1(SS) 恢复 3 次 -> 从备2提升回备1
+	mu.Lock()
+	healthy["landing-out-1-fb-1"] = true
+	mu.Unlock()
+	mgr.CheckAll(ctx)
+	mgr.CheckAll(ctx)
+	mgr.CheckAll(ctx)
+	mu.Lock()
+	cur = selected
+	mu.Unlock()
+	if cur != "landing-out-1-fb-1" {
+		t.Fatalf("备1恢复3次应平滑回切备1，当前 %s", cur)
+	}
+
+	// 主节点恢复 3 次 -> 平滑回切主节点
+	mu.Lock()
+	healthy["landing-out-1"] = true
+	mu.Unlock()
+	mgr.CheckAll(ctx)
+	mgr.CheckAll(ctx)
+	mgr.CheckAll(ctx)
+	mu.Lock()
+	cur = selected
+	mu.Unlock()
+	if cur != "landing-out-1" {
+		t.Fatalf("主恢复3次应回切主节点，当前 %s", cur)
+	}
+
+	// 5. 调整顺序并移除备1，验证 pruneRemoved 清理过期节点状态且保留有效 ID
+	w = landingRequest(landingUpdateHandler, `{
+		"id":"1","remote_enabled":true,"failover_id":"",
+		"failover_remotes":[
+			{"id":"2","name":"保留SOCKS备","type":"socks","host":"203.0.113.31","port":1081,"user":"fbuser","password":"fbpass"}
+		]
+	}`)
+	if w.Code != 200 {
+		t.Fatalf("更新转移节点失败: %d %s", w.Code, w.Body.String())
+	}
+	mgr.pruneRemoved(configGet())
+	st := mgr.Snapshot(configGet(), configGet().Landings[0])
+	if st == nil || len(st.Nodes) != 2 || st.Nodes[1].Tag != "landing-out-1-fb-2" {
+		t.Fatalf("更新后快照异常: %+v", st)
+	}
+
+	// 6. 关闭 remote_enabled 保留草稿不报错
+	w = landingRequest(landingUpdateHandler, `{"id":"1","remote_enabled":false}`)
+	if w.Code != 200 {
+		t.Fatalf("关闭 remote_enabled 应保留 failover_remotes 草稿: %d %s", w.Code, w.Body.String())
+	}
+	if len(configGet().Landings[0].FailoverRemotes) != 1 {
+		t.Fatalf("关闭远端不应清空 failover_remotes 草稿")
+	}
+}
+
 func makeSelfSignedTLSConfig(t *testing.T) (*tls.Config, *tls.Config) {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

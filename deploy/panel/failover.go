@@ -84,19 +84,38 @@ func landingOutboundTag(id string) string {
 	return "landing-out-" + id
 }
 
+func landingFailoverRemoteTag(landingID, remoteID string) string {
+	return "landing-out-" + landingID + "-fb-" + remoteID
+}
+
 func landingSelectorTag(id string) string {
 	return "landing-failover-" + id
 }
 
-// resolveLandingFailoverChain 按 failover_id 展开无环有序候选链（首项为自身出口）。
-// 仅对启用且开启远端出口、且配置了有效备节点的落地返回长度 >= 2 的候选链。
+func failoverRemoteDisplayName(r FailoverRemote, idx int) string {
+	if name := strings.TrimSpace(r.Name); name != "" {
+		return name
+	}
+	proto := "SS"
+	if strings.EqualFold(strings.TrimSpace(r.Type), "socks") {
+		proto = "SOCKS5"
+	}
+	if host := strings.TrimSpace(r.Host); host != "" && r.Port > 0 {
+		return fmt.Sprintf("备%d(%s %s:%d)", idx+1, proto, host, r.Port)
+	}
+	return fmt.Sprintf("备%d(%s)", idx+1, proto)
+}
+
+func failoverRemoteReady(r FailoverRemote) bool {
+	trial := r
+	return validateFailoverRemote(&trial, 0, true) == ""
+}
+
+// resolveLandingFailoverChain 展开无环有序候选链：主远端 -> 自身 failover_remotes[] -> failover_id（可级联或 direct）。
+// 仅对启用且开启远端出口、且至少存在 1 个有效备节点的落地返回长度 >= 2 的候选链。
 func resolveLandingFailoverChain(c Config, l LandingService) []failoverCandidate {
 	normalizeLanding(&l)
-	if !l.Enabled || !l.RemoteEnabled {
-		return nil
-	}
-	fid := strings.TrimSpace(l.FailoverID)
-	if fid == "" {
+	if !l.Enabled || !l.RemoteEnabled || strings.TrimSpace(l.RemoteHost) == "" || !validPort(l.RemotePort) {
 		return nil
 	}
 	byID := make(map[string]LandingService, len(c.Landings))
@@ -108,16 +127,45 @@ func resolveLandingFailoverChain(c Config, l LandingService) []failoverCandidate
 	if primaryName == "" {
 		primaryName = "落地 #" + l.ID
 	}
+	primaryTag := landingOutboundTag(l.ID)
 	chain := []failoverCandidate{{
 		ID:   l.ID,
 		Name: primaryName,
-		Tag:  landingOutboundTag(l.ID),
+		Tag:  primaryTag,
 	}}
+	seenTags := map[string]bool{primaryTag: true}
+
+	appendInline := func(owner LandingService) {
+		for idx, fr := range owner.FailoverRemotes {
+			if len(chain) >= 64 {
+				break
+			}
+			if !failoverRemoteReady(fr) {
+				continue
+			}
+			tag := landingFailoverRemoteTag(owner.ID, fr.ID)
+			if seenTags[tag] {
+				continue
+			}
+			seenTags[tag] = true
+			chain = append(chain, failoverCandidate{
+				ID:   owner.ID + "-fb-" + fr.ID,
+				Name: failoverRemoteDisplayName(fr, idx),
+				Tag:  tag,
+			})
+		}
+	}
+
+	appendInline(l)
+
 	visited := map[string]bool{l.ID: true}
-	cur := fid
-	for cur != "" && len(chain) < 33 {
+	cur := strings.TrimSpace(l.FailoverID)
+	for cur != "" && len(chain) < 64 {
 		if cur == "direct" {
-			chain = append(chain, failoverCandidate{ID: "direct", Name: "本机直连", Tag: "direct"})
+			if !seenTags["direct"] {
+				seenTags["direct"] = true
+				chain = append(chain, failoverCandidate{ID: "direct", Name: "本机直连", Tag: "direct"})
+			}
 			break
 		}
 		if visited[cur] {
@@ -136,11 +184,16 @@ func resolveLandingFailoverChain(c Config, l LandingService) []failoverCandidate
 		if name == "" {
 			name = "落地 #" + target.ID
 		}
-		chain = append(chain, failoverCandidate{
-			ID:   target.ID,
-			Name: name,
-			Tag:  landingOutboundTag(target.ID),
-		})
+		ttag := landingOutboundTag(target.ID)
+		if !seenTags[ttag] {
+			seenTags[ttag] = true
+			chain = append(chain, failoverCandidate{
+				ID:   target.ID,
+				Name: name,
+				Tag:  ttag,
+			})
+		}
+		appendInline(target)
 		cur = strings.TrimSpace(target.FailoverID)
 	}
 	if len(chain) < 2 {
@@ -306,16 +359,42 @@ func (m *failoverManager) NotifyConfigChanged() {
 }
 
 func (m *failoverManager) pruneRemoved(c Config) {
-	valid := map[string]bool{}
+	chains := map[string][]failoverCandidate{}
 	for _, l := range c.Landings {
-		if len(resolveLandingFailoverChain(c, l)) >= 2 {
-			valid[l.ID] = true
+		if chain := resolveLandingFailoverChain(c, l); len(chain) >= 2 {
+			chains[l.ID] = chain
 		}
 	}
 	m.mu.Lock()
-	for id := range m.trackers {
-		if !valid[id] {
+	for id, tr := range m.trackers {
+		chain, ok := chains[id]
+		if !ok {
 			delete(m.trackers, id)
+			continue
+		}
+		allowed := make(map[string]bool, len(chain))
+		for _, cand := range chain {
+			allowed[cand.Tag] = true
+		}
+		for tag := range tr.nodeStates {
+			if !allowed[tag] {
+				delete(tr.nodeStates, tag)
+			}
+		}
+		for tag := range tr.failStreaks {
+			if !allowed[tag] {
+				delete(tr.failStreaks, tag)
+			}
+		}
+		for tag := range tr.recoverStreaks {
+			if !allowed[tag] {
+				delete(tr.recoverStreaks, tag)
+			}
+		}
+		if !allowed[tr.activeTag] {
+			tr.activeTag = chain[0].Tag
+			tr.failedOver = false
+			tr.allDown = false
 		}
 	}
 	m.mu.Unlock()

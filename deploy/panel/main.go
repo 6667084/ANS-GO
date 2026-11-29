@@ -105,28 +105,39 @@ type RemoteSocks struct {
 	User     string `json:"user"`
 	Password string `json:"password"`
 }
+type FailoverRemote struct {
+	ID       string `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Type     string `json:"type"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Method   string `json:"method,omitempty"`
+	User     string `json:"user,omitempty"`
+	Password string `json:"password,omitempty"`
+}
 type LandingService struct {
-	ID             string      `json:"id"`
-	Name           string      `json:"name"`
-	Enabled        bool        `json:"enabled"`
-	Port           int         `json:"port"`
-	RemoteEnabled  bool        `json:"remote_enabled"`
-	RemoteType     string      `json:"remote_type"`
-	RemoteSS       RemoteSS    `json:"remote_ss"`
-	RemoteSocks    RemoteSocks `json:"remote_socks"`
-	FailoverID     string      `json:"failover_id,omitempty"`
-	RemoteHost     string      `json:"-"`
-	RemotePort     int         `json:"-"`
-	RemoteMethod   string      `json:"-"`
-	RemotePassword string      `json:"-"`
-	RemoteUser     string      `json:"-"`
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Enabled         bool             `json:"enabled"`
+	Port            int              `json:"port"`
+	RemoteEnabled   bool             `json:"remote_enabled"`
+	RemoteType      string           `json:"remote_type"`
+	RemoteSS        RemoteSS         `json:"remote_ss"`
+	RemoteSocks     RemoteSocks      `json:"remote_socks"`
+	FailoverID      string           `json:"failover_id,omitempty"`
+	FailoverRemotes []FailoverRemote `json:"failover_remotes,omitempty"`
+	RemoteHost      string           `json:"-"`
+	RemotePort      int              `json:"-"`
+	RemoteMethod    string           `json:"-"`
+	RemotePassword  string           `json:"-"`
+	RemoteUser      string           `json:"-"`
 }
 
 var (
 	cfg            Config
 	cfgMu          sync.RWMutex
 	db             *sql.DB
-	version        = "1.7.0"
+	version        = "1.7.1"
 	configChangeMu sync.Mutex
 	loginSlots     = make(chan struct{}, 4)
 )
