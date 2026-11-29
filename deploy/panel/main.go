@@ -137,7 +137,7 @@ var (
 	cfg            Config
 	cfgMu          sync.RWMutex
 	db             *sql.DB
-	version        = "1.7.1"
+	version        = "1.7.2"
 	configChangeMu sync.Mutex
 	loginSlots     = make(chan struct{}, 4)
 )

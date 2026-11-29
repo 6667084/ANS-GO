@@ -31,7 +31,7 @@ extract_fn(){
 }
 
 echo "== E1 entrypoint 可测函数可提取 =="
-for FN in ansgo_json_escape ansgo_pct_decode entrypoint_ensure_panel_json entrypoint_parse_services; do
+for FN in ansgo_json_escape ansgo_pct_decode entrypoint_ensure_panel_json entrypoint_parse_services cert_pair_matches cert_is_valid entrypoint_handle_manual_cert; do
   DEF="$(extract_fn "$ENTRY" "$FN")"
   if [ -n "$DEF" ] && printf '%s' "$DEF" | tail -1 | grep -q '^}$'; then ok "entrypoint.sh 可提取函数 $FN"; else no "entrypoint.sh 无法提取函数 $FN"; fi
 done
@@ -212,6 +212,87 @@ if grep -q '从旧挂载路径原子复制 manual 证书' "$ENTRY"; then
   ok "manual 模式旧挂载路径回退会先原子复制到 CERTDIR"
 else
   no "manual 模式旧挂载路径回退缺少原子复制逻辑"
+fi
+
+echo "== E7 manual 模式过期证书降级启动与首次安装严格拒绝 =="
+CERT_FNS="$(extract_fn "$ENTRY" cert_pair_matches)
+$(extract_fn "$ENTRY" cert_is_valid)
+$(extract_fn "$ENTRY" entrypoint_handle_manual_cert)"
+if eval "$CERT_FNS" 2>/dev/null && command -v entrypoint_handle_manual_cert >/dev/null; then
+  CROOT="$TMP/certs"
+  mkdir -p "$CROOT/ca" "$CROOT/host" "$CROOT/dst"
+  : > "$CROOT/ca/index.txt"
+  printf '01\n' > "$CROOT/ca/serial"
+  cat > "$CROOT/ca/ca.cnf" <<EOF
+[ca]
+default_ca = c
+[c]
+dir = $CROOT/ca
+database = $CROOT/ca/index.txt
+serial = $CROOT/ca/serial
+new_certs_dir = $CROOT/ca
+default_md = sha256
+policy = p
+[p]
+commonName = supplied
+EOF
+  openssl ecparam -genkey -name prime256v1 -out "$CROOT/exp.key" 2>/dev/null
+  openssl req -new -key "$CROOT/exp.key" -out "$CROOT/exp.csr" -subj "/CN=example.com" 2>/dev/null
+  openssl ca -batch -selfsign -config "$CROOT/ca/ca.cnf" -in "$CROOT/exp.csr" \
+    -keyfile "$CROOT/exp.key" -out "$CROOT/exp.crt" \
+    -startdate 20200101000000Z -enddate 20200102000000Z >/dev/null 2>&1
+  openssl ecparam -genkey -name prime256v1 -out "$CROOT/other.key" 2>/dev/null
+  cp "$CROOT/exp.crt" "$CROOT/host/fullchain.pem"
+  cp "$CROOT/exp.key" "$CROOT/host/privkey.pem"
+  cp "$CROOT/exp.crt" "$CROOT/dst/fullchain.pem"
+  cp "$CROOT/exp.key" "$CROOT/dst/privkey.pem"
+  # 模拟 ansgo-sync-manual-cert 遇到过期源返回 3
+  cat > "$CROOT/fake-sync.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 3
+EOF
+  chmod +x "$CROOT/fake-sync.sh"
+
+  # 场景 1：已有部署（FIRST_INIT=0）证书过期 -> 降级启动成功并写 EXPIRED manual-mode
+  CERTDIR="$CROOT/dst" HOST_SYNC_FULL="$CROOT/host/fullchain.pem" HOST_SYNC_KEY="$CROOT/host/privkey.pem" \
+    CERT_FULLCHAIN="" CERT_PRIVKEY="" FIRST_INIT=0 \
+    CERT_STATUS_FILE="$CROOT/status1" SYNC_MANUAL_CERT_BIN="$CROOT/fake-sync.sh" \
+    entrypoint_handle_manual_cert
+  RC1=$?
+  if [ "$RC1" -eq 0 ] && [ "$(cat "$CROOT/status1" 2>/dev/null)" = "EXPIRED manual-mode" ]; then
+    ok "已有部署 manual 证书过期时降级启动（rc=0，状态 EXPIRED manual-mode）"
+  else
+    no "已有部署 manual 证书过期未降级启动（rc=${RC1}，状态=$(cat "$CROOT/status1" 2>/dev/null || true)）"
+  fi
+
+  # 场景 2：首次安装（FIRST_INIT=1）证书过期 -> 严格拒绝（rc!=0）
+  CERTDIR="$CROOT/dst" HOST_SYNC_FULL="$CROOT/host/fullchain.pem" HOST_SYNC_KEY="$CROOT/host/privkey.pem" \
+    CERT_FULLCHAIN="" CERT_PRIVKEY="" FIRST_INIT=1 \
+    CERT_STATUS_FILE="$CROOT/status2" SYNC_MANUAL_CERT_BIN="$CROOT/fake-sync.sh" \
+    entrypoint_handle_manual_cert
+  RC2=$?
+  if [ "$RC2" -ne 0 ]; then
+    ok "首次初始化 manual 证书过期严格拒绝（rc=${RC2}）"
+  else
+    no "首次初始化 manual 证书过期应拒绝启动"
+  fi
+
+  # 场景 3：证书与私钥不匹配 -> 即使已有部署也严格拒绝
+  mkdir -p "$CROOT/bad"
+  cp "$CROOT/exp.crt" "$CROOT/bad/fullchain.pem"
+  cp "$CROOT/other.key" "$CROOT/bad/privkey.pem"
+  CERTDIR="$CROOT/bad" HOST_SYNC_FULL="$CROOT/bad/fullchain.pem" HOST_SYNC_KEY="$CROOT/bad/privkey.pem" \
+    CERT_FULLCHAIN="" CERT_PRIVKEY="" FIRST_INIT=0 \
+    CERT_STATUS_FILE="$CROOT/status3" SYNC_MANUAL_CERT_BIN="$CROOT/fake-sync.sh" \
+    entrypoint_handle_manual_cert
+  RC3=$?
+  if [ "$RC3" -ne 0 ]; then
+    ok "证书与私钥不匹配严格拒绝启动（rc=${RC3}）"
+  else
+    no "证书与私钥不匹配未拦截"
+  fi
+else
+  no "manual 证书函数不可用，E7 跳过"
 fi
 
 echo

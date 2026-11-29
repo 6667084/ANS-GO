@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ANS-GO v1.7.1：同版本资产先校验，再切换；失败恢复整套备份。
+# ANS-GO v1.7.2：同版本资产先校验，再切换；失败恢复整套备份。
 _ansi_self="${BASH_SOURCE[0]:-}"
 case "$_ansi_self" in
   ''|/dev/fd/*|/proc/self/fd/*)
@@ -13,7 +13,7 @@ esac
 set -Eeuo pipefail
 umask 077
 REPO=6667084/ANS-GO
-VER="v1.7.1"
+VER="v1.7.2"
 MODE='' YES=0 AUTO=0 LATEST=0 STAGE='' BACKUP='' MUTATED=0 DONE=0 DOCKER_PAUSED=0 METAL_PAUSED=0
 DOCKER_DIR=/etc/ansgo-docker
 COMPOSE_FILE="$DOCKER_DIR/docker-compose.yml"
@@ -161,7 +161,7 @@ finish(){
     say '升级完成；浏览器请硬刷新（Ctrl+Shift+R / Cmd+Shift+R）'
   elif [ "$rc" -ne 0 ]; then
     write_result failed
-    say "升级失败（退出码 $rc），日志: $LOG；备份: ${BACKUP:-尚未切换组件}"
+    say "升级失败（退出码 ${rc}），日志: ${LOG}；备份: ${BACKUP:-尚未切换组件}"
   fi
   [ -z "$STAGE" ] || rm -rf "$STAGE"
   [ -z "${_ANSGO_UPGRADE_BOOTSTRAP_DIR:-}" ] || rm -rf "$_ANSGO_UPGRADE_BOOTSTRAP_DIR"
@@ -207,7 +207,7 @@ v=lambda x:tuple(map(int,x.lstrip('v').split('.')))
 sys.exit(0 if v(sys.argv[2])>v(sys.argv[1]) else 1)
 PY
     then
-      say "当前 $CURRENT，最新 $VER，无需升级"
+      say "当前 ${CURRENT}，最新 ${VER}，无需升级"
       write_result success
       exit 0
     fi
@@ -374,7 +374,11 @@ PY
   ansgo_tune
   systemctl daemon-reload
   ansgo_log_trim /var/log/ansgo/genconf.log
-  ansgo-genconf all >> /var/log/ansgo/genconf.log 2>&1
+  if ! ansgo-genconf all >> /var/log/ansgo/genconf.log 2>&1; then
+    say "ansgo-genconf 配置校验失败，最近日志:"
+    tail -n 20 /var/log/ansgo/genconf.log 2>/dev/null || true
+    return 1
+  fi
   mapfile -t needed < <(active_services)
   [ "${#needed[@]}" -gt 0 ]
   for f in caddy sing-box; do
@@ -684,17 +688,34 @@ docker_cleanup_images(){
     done < <(docker_old_images "$current")
   fi
 }
+docker_dump_diag(){
+  local cid="${1:-$CID}" logs
+  [ -n "$cid" ] || return 0
+  say "新容器诊断状态: $(docker inspect -f 'status={{.State.Status}} exit={{.State.ExitCode}} restarts={{.RestartCount}} oom={{.State.OOMKilled}}' "$cid" 2>/dev/null || echo unknown)"
+  logs=$(docker logs --tail 30 "$cid" 2>&1 || true)
+  if [ -n "$logs" ]; then
+    say "新容器最近日志:"
+    printf '%s\n' "$logs"
+  fi
+}
 upgrade_docker(){
   CID=$("${COMPOSE[@]}" -f "$COMPOSE_FILE" ps -q ansgo)
+  if [ -z "$CID" ]; then
+    CID=$("${COMPOSE[@]}" -f "$COMPOSE_FILE" ps -aq ansgo)
+  fi
   if [ -z "$CID" ]; then
     say "未检测到运行中的 ansgo 容器，请先启动容器后再升级：cd $DOCKER_DIR && ${COMPOSE[*]} up -d"
     return 1
   fi
   OLD_IMAGE=$(docker inspect -f '{{.Image}}' "$CID")
   OLD_TAG=$(docker inspect -f '{{.Config.Image}}' "$CID")
+  local old_state old_ver
+  old_state=$(docker inspect -f '{{.State.Status}}' "$CID" 2>/dev/null || echo running)
   # 浮动 tag（如 :latest）升级后会指向新版本，回滚提示改用旧容器内记录的明确版本号
-  local old_ver
-  old_ver=$(docker exec "$CID" cat /usr/local/share/ansgo-version 2>/dev/null || true)
+  old_ver=''
+  if [ "$old_state" = running ]; then
+    old_ver=$(docker exec "$CID" cat /usr/local/share/ansgo-version 2>/dev/null || true)
+  fi
   old_ver="v${old_ver#v}"
   OLD_HINT="$OLD_TAG"
   if [[ "$OLD_TAG" != *:v[0-9]* && "$old_ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -713,34 +734,86 @@ upgrade_docker(){
   original_compose=$(mktemp "$STAGE/compose-original.XXXXXX")
   cp -p "$COMPOSE_FILE" "$original_compose"
   # 先停止写入者再快照所有实际配置/证书/acme 卷，保证 SQLite 一致。
-  docker exec "$CID" systemctl stop ansgo-panel cron
-  DOCKER_PAUSED=1
+  # 若容器已处于重启循环（restarting）或停止状态，静默停止后仍可离线备份与迁移升级。
+  if [ "$old_state" = running ]; then
+    if docker exec "$CID" systemctl stop ansgo-panel cron 2>/dev/null; then
+      DOCKER_PAUSED=1
+    else
+      say "容器内 systemd 未就绪，改用 docker stop 停止后再备份"
+      docker stop "$CID" >/dev/null
+      old_state=exited
+    fi
+  elif [ "$old_state" = restarting ]; then
+    say "检测到 ansgo 容器正处于重启循环，先停止容器再执行备份与升级"
+    docker stop "$CID" >/dev/null
+    old_state=exited
+  else
+    say "检测到 ansgo 容器当前未运行（状态: ${old_state}），直接离线备份卷并升级"
+  fi
   docker_backup
   MUTATED=1
   # Docker 升级与裸金属使用同一旧格式迁移；新 schema 交给新版面板。
-  container_lib="/tmp/ansgo-limits.$$"
-  docker cp "$STAGE/ansgo-limits" "$CID:$container_lib"
-  docker exec "$CID" bash -c 'source "$1"; ansgo_migrate /etc/ansgo/panel.json /etc/ansgo/secrets.env; rc=$?; rm -f "$1"; exit "$rc"' _ "$container_lib"
+  if [ "$old_state" = running ]; then
+    container_lib="/tmp/ansgo-limits.$$"
+    docker cp "$STAGE/ansgo-limits" "$CID:$container_lib"
+    docker exec "$CID" bash -c 'source "$1"; ansgo_migrate /etc/ansgo/panel.json /etc/ansgo/secrets.env; rc=$?; rm -f "$1"; exit "$rc"' _ "$container_lib"
+  else
+    local etc_mount
+    etc_mount=$(python3 - "$STAGE/docker/inspect.json" <<'PY'
+import json, sys
+for m in json.load(open(sys.argv[1]))[0]['Mounts']:
+    if m['Destination'] == '/etc/ansgo':
+        if m['Type'] == 'volume':
+            print('type=volume,src='+m['Name']+',dst=/etc/ansgo')
+        elif m['Type'] == 'bind':
+            print('type=bind,src='+m['Source']+',dst=/etc/ansgo')
+        break
+PY
+)
+    [ -n "$etc_mount" ]
+    docker run --rm -i --network none --entrypoint /bin/bash --mount "$etc_mount" "$TARGET_IMAGE" \
+      -c 'set -e; cat > /tmp/ansgo-limits.mig; source /tmp/ansgo-limits.mig; ansgo_migrate /etc/ansgo/panel.json /etc/ansgo/secrets.env; rm -f /tmp/ansgo-limits.mig' \
+      < "$STAGE/ansgo-limits"
+  fi
   mkdir -p "$DOCKER_DIR/manual-certs"
   chmod 700 "$DOCKER_DIR/manual-certs"
   cp -p "$STAGE/compose.yml" "$COMPOSE_FILE"
   "${COMPOSE[@]}" -f "$COMPOSE_FILE" config --quiet
   "${COMPOSE[@]}" -f "$COMPOSE_FILE" up -d --force-recreate ansgo
   DOCKER_PAUSED=0
-  local i healthy=0
+  local i healthy=0 cur_ver cur_status cur_restarts cert_status
   CID=$("${COMPOSE[@]}" -f "$COMPOSE_FILE" ps -q ansgo)
+  if [ -z "$CID" ]; then
+    CID=$("${COMPOSE[@]}" -f "$COMPOSE_FILE" ps -aq ansgo)
+  fi
   for i in {1..30}; do
-    if docker exec "$CID" systemctl is-active --quiet ansgo-panel 2>/dev/null &&
-       [ "$(docker exec "$CID" cat /usr/local/share/ansgo-version)" = "$VER" ]; then
-      healthy=1; break
+    if [ -n "$CID" ] && docker exec "$CID" systemctl is-active --quiet ansgo-panel 2>/dev/null; then
+      cur_ver=$(docker exec "$CID" cat /usr/local/share/ansgo-version 2>/dev/null || true)
+      if [ "$cur_ver" = "$VER" ]; then
+        healthy=1; break
+      fi
+    fi
+    if [ -n "$CID" ] && [ "$i" -ge 3 ]; then
+      cur_status=$(docker inspect -f '{{.State.Status}}' "$CID" 2>/dev/null || true)
+      cur_restarts=$(docker inspect -f '{{.RestartCount}}' "$CID" 2>/dev/null || echo 0)
+      if [ "$cur_status" = exited ] || { [[ "$cur_restarts" =~ ^[0-9]+$ ]] && [ "$cur_restarts" -ge 2 ]; }; then
+        say "新容器启动异常（status=${cur_status:-unknown}, restarts=${cur_restarts}），中止等待"
+        break
+      fi
     fi
     sleep 2
   done
-  [ "$healthy" = 1 ]
+  if [ "$healthy" != 1 ]; then
+    docker_dump_diag "$CID"
+    return 1
+  fi
   # compose config 只证明语法；再核验实际容器的硬内存、swap、pids 与 CPU 竞争权重。
-  docker inspect "$CID" --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}} {{.HostConfig.CpuShares}} {{json .HostConfig.LogConfig}}' |
-    python3 -c 'import json,sys; p=sys.stdin.read().split(" ",4); assert len(p)==5 and all(int(x)>0 for x in p[:4]); log=json.loads(p[4]); assert log.get("Type"); assert log["Type"]!="json-file" or all(k in log.get("Config",{}) for k in ("max-size","max-file"))'
-  docker exec "$CID" bash -c '
+  if ! docker inspect "$CID" --format '{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}} {{.HostConfig.PidsLimit}} {{.HostConfig.CpuShares}} {{json .HostConfig.LogConfig}}' |
+    python3 -c 'import json,sys; p=sys.stdin.read().split(" ",4); assert len(p)==5 and all(int(x)>0 for x in p[:4]); log=json.loads(p[4]); assert log.get("Type"); assert log["Type"]!="json-file" or all(k in log.get("Config",{}) for k in ("max-size","max-file"))'; then
+    docker_dump_diag "$CID"
+    return 1
+  fi
+  if ! docker exec "$CID" bash -c '
     source /usr/local/bin/ansgo-limits
     port=$(python3 -c '\''import json;c=json.load(open("/etc/ansgo/panel.json"));print(c["panel_port"])'\'')
     path=$(python3 -c '\''import json;c=json.load(open("/etc/ansgo/panel.json"));print(c["url_path"])'\'')
@@ -748,8 +821,17 @@ upgrade_docker(){
       curl --noproxy "*" -kfsS --max-time 5 "https://127.0.0.1:$port${path}api/auth" >/dev/null && exit 0
       sleep 1
     done
-    exit 1'
+    exit 1'; then
+    docker_dump_diag "$CID"
+    return 1
+  fi
   MUTATED=0
+  cert_status=$(docker exec "$CID" cat /etc/ansgo-cert.status 2>/dev/null || true)
+  case "$cert_status" in
+    EXPIRED*|FAILED*)
+      say "⚠️ 提示: 升级已完成，但检测到证书状态异常（${cert_status}），请尽快续签或同步 TLS 证书"
+      ;;
+  esac
   say 'Docker 日常备份现已持久化到卷 ansgo_backup（已有自定义备份挂载继续沿用）'
   docker exec "$CID" ansgo-admin prune --yes || say '容器升级已完成；容器内备份清理失败'
   # 宿主的 Docker 备份也需保留策略；使用本次同版本 admin，不安装到宿主。

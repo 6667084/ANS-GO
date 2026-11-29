@@ -173,14 +173,16 @@ EOF
 }
 
 # ---- 1/3 首次：panel.json + secrets.env ----
+FIRST_INIT=0
 if [ ! -f "$CONF" ]; then
-  log "首次初始化：生成 panel.json + secrets.env（端口随机：panel=$RPANEL_PORT ss=$RSS_PORT anytls=$RANYTLS_PORT socks=$RSOCKS_PORT naive=$RNAIVE_PORT）"
+  FIRST_INIT=1
+  log "首次初始化：生成 panel.json + secrets.env（端口随机：panel=${RPANEL_PORT} ss=${RSS_PORT} anytls=${RANYTLS_PORT} socks=${RSOCKS_PORT} naive=${RNAIVE_PORT}）"
   # Sentinel 修复：生成失败必须中止容器初始化，不允许带病拉起 systemd
   if ! entrypoint_ensure_panel_json "$CONF"; then
     log "FATAL: panel.json 首次生成失败，容器初始化中止（docker logs ansgo 查看原因）"
     exit 1
   fi
-  log "⚠️ 随机端口：panel=$RPANEL_PORT ss=$RSS_PORT anytls=$RANYTLS_PORT socks=$RSOCKS_PORT naive=$RNAIVE_PORT（请记下！）"
+  log "⚠️ 随机端口：panel=${RPANEL_PORT} ss=${RSS_PORT} anytls=${RANYTLS_PORT} socks=${RSOCKS_PORT} naive=${RNAIVE_PORT}（请记下！）"
 
   if [ ! -f "$SECRETS" ]; then
     # v1.5.5: 支持宿主通过 ansgo.env 透传 SS_KEY_IN/ANYTLS_PASS_IN 等预指定密钥
@@ -261,21 +263,53 @@ if chg:
 PY
 }
 
-cert_is_valid(){
-  [ -s "$1" ] && [ -s "$2" ] &&
-    openssl x509 -in "$1" -noout -checkend 0 >/dev/null 2>&1 &&
-    [ "$(openssl x509 -in "$1" -pubkey -noout | openssl sha256)" = \
-      "$(openssl pkey -in "$2" -pubout | openssl sha256)" ]
+cert_pair_matches(){
+  [ -s "$1" ] && [ -s "$2" ] || return 1
+  openssl x509 -in "$1" -noout >/dev/null 2>&1 || return 1
+  if ! openssl pkey -in "$2" -noout >/dev/null 2>&1 && ! openssl rsa -in "$2" -noout >/dev/null 2>&1; then
+    return 1
+  fi
+  local cmod kmod
+  cmod=$(openssl x509 -in "$1" -pubkey -noout 2>/dev/null | openssl sha256 2>/dev/null) || return 1
+  kmod=$(openssl pkey -in "$2" -pubout 2>/dev/null | openssl sha256 2>/dev/null) || return 1
+  [ -n "$cmod" ] && [ "$cmod" = "$kmod" ]
 }
 
-if [ "$CERT_MODE" = "manual" ]; then
+cert_is_valid(){
+  cert_pair_matches "$1" "$2" && openssl x509 -in "$1" -noout -checkend 0 >/dev/null 2>&1
+}
+
+entrypoint_handle_manual_cert(){
+  local status_file="${CERT_STATUS_FILE:-/etc/ansgo-cert.status}"
+  local sync_bin="${SYNC_MANUAL_CERT_BIN:-/usr/local/bin/ansgo-sync-manual-cert}"
+  local sync_rc=0 not_after='' _tmp_full _tmp_key
   log "证书来源：手动模式（Docker 同步目录 /host/manual-certs -> $CERTDIR/）"
   # 优先用固定同步目录；若为空但旧 env 源可读，回退用旧源做一次性同步
   if [ -s "$HOST_SYNC_FULL" ] && [ -s "$HOST_SYNC_KEY" ]; then
     log "检测到 /host/manual-certs 证书，调用 ansgo-sync-manual-cert 同步"
     sync_rc=0
-    /usr/local/bin/ansgo-sync-manual-cert || sync_rc=$?
-    case "$sync_rc" in 0|10) ;; *) log "FATAL: manual 证书同步失败"; exit 1;; esac
+    "$sync_bin" || sync_rc=$?
+    case "$sync_rc" in
+      0|10) ;;
+      *)
+        if [ "${FIRST_INIT:-0}" = 0 ] && cert_pair_matches "$CERTDIR/fullchain.pem" "$CERTDIR/privkey.pem"; then
+          log "WARN: manual 证书同步未更新（rc=${sync_rc}，源证书可能已过期或异常），保留现有证书副本继续启动"
+        elif [ "${FIRST_INIT:-0}" = 0 ] && cert_pair_matches "$HOST_SYNC_FULL" "$HOST_SYNC_KEY"; then
+          log "WARN: 宿主 manual 证书已过期，降级复制到 $CERTDIR/ 以保持面板可恢复，请尽快续签"
+          _tmp_full="$(mktemp "$CERTDIR/.fullchain.XXXXXX")"
+          _tmp_key="$(mktemp "$CERTDIR/.privkey.XXXXXX")"
+          install -m 0644 "$HOST_SYNC_FULL" "$_tmp_full"
+          install -m 0600 "$HOST_SYNC_KEY" "$_tmp_key"
+          mv -f "$_tmp_key" "$CERTDIR/privkey.pem"
+          mv -f "$_tmp_full" "$CERTDIR/fullchain.pem"
+          chmod 0644 "$CERTDIR/fullchain.pem"
+          chmod 0600 "$CERTDIR/privkey.pem"
+        else
+          log "FATAL: manual 证书同步失败（rc=${sync_rc}）"
+          return 1
+        fi
+        ;;
+    esac
   elif [ -f "$CERT_FULLCHAIN" ] && [ -f "$CERT_PRIVKEY" ]; then
     if [ "$CERT_FULLCHAIN" != "$CERTDIR/fullchain.pem" ] || [ "$CERT_PRIVKEY" != "$CERTDIR/privkey.pem" ]; then
       log "从旧挂载路径原子复制 manual 证书到 $CERTDIR/"
@@ -292,13 +326,27 @@ if [ "$CERT_MODE" = "manual" ]; then
     fi
   else
     log "FATAL: 未发现 manual 证书，请先在宿主写入固定同步目录"
-    exit 1
+    return 1
   fi
-  openssl x509 -in "$CERTDIR/fullchain.pem" -noout -checkend 0 >/dev/null || exit 1
-  cmod=$(openssl x509 -in "$CERTDIR/fullchain.pem" -pubkey -noout | openssl sha256) || exit 1
-  kmod=$(openssl pkey -in "$CERTDIR/privkey.pem" -pubout | openssl sha256) || exit 1
-  [ "$cmod" = "$kmod" ] || { log "FATAL: 证书与私钥不匹配"; exit 1; }
-  printf 'SUCCESS manual-mode\n' > /etc/ansgo-cert.status
+  if ! cert_pair_matches "$CERTDIR/fullchain.pem" "$CERTDIR/privkey.pem"; then
+    log "FATAL: manual 证书不可解析或与私钥不匹配（$CERTDIR/fullchain.pem）"
+    return 1
+  fi
+  if openssl x509 -in "$CERTDIR/fullchain.pem" -noout -checkend 0 >/dev/null 2>&1; then
+    printf 'SUCCESS manual-mode\n' > "$status_file"
+  else
+    not_after=$(openssl x509 -in "$CERTDIR/fullchain.pem" -noout -enddate 2>/dev/null | sed 's/^notAfter=//') || true
+    if [ "${FIRST_INIT:-0}" = 1 ]; then
+      log "FATAL: manual 证书已过期（${not_after:-unknown}），首次初始化拒绝启动"
+      return 1
+    fi
+    log "WARN: manual 证书已过期（${not_after:-unknown}），容器将降级启动以保持管理面板与代理服务可恢复，请尽快在宿主续签并同步证书"
+    printf 'EXPIRED manual-mode\n' > "$status_file"
+  fi
+}
+
+if [ "$CERT_MODE" = "manual" ]; then
+  entrypoint_handle_manual_cert || exit 1
   # 无论哪种来源，运行路径始终指向卷内副本
   if [ -f "$CONF" ] && command -v python3 >/dev/null 2>&1; then
     python3 - "$CONF" "$CERTDIR" <<'PY' 2>/dev/null || true
@@ -317,7 +365,7 @@ PY
   fi
   migrate_legacy_manual_meta
 else
-  if ! cert_is_valid "$CERTDIR/fullchain.pem" "$CERTDIR/privkey.pem"; then
+  if ! cert_pair_matches "$CERTDIR/fullchain.pem" "$CERTDIR/privkey.pem"; then
     log "生成自签占位证书"
     openssl ecparam -genkey -name prime256v1 -out "$CERTDIR/privkey.pem" 2>/dev/null \
       || openssl genrsa -out "$CERTDIR/privkey.pem" 2048
@@ -389,6 +437,7 @@ else
 fi
 
 # 首次 acme 安装必须拿到有效证书后才算初始化成功；已有有效证书则跳过签发。
+# 已存在的部署重启/升级时若续签失败，降级启动以保持管理面板可访问（便于排查和更换凭证）。
 valid_pair(){ cert_is_valid "$CERTDIR/fullchain.pem" "$CERTDIR/privkey.pem"; }
 if [ "$CERT_MODE" != "manual" ]; then
   existing_le=0
@@ -400,18 +449,27 @@ if [ "$CERT_MODE" != "manual" ]; then
     printf 'SUCCESS existing-cert\n' > /etc/ansgo-cert.status
   elif [ -n "${DYNU_API_KEY:-}" ] || { [ -n "${DYNU_CLIENT_ID:-}" ] && [ -n "${DYNU_SECRET:-}" ]; }; then
     ansgo_log_trim /var/log/ansgo/cert-issue.log
-    log "首次启动签发 Let's Encrypt 证书（最多 300 秒），日志 /var/log/ansgo/cert-issue.log"
+    log "签发/续签 Let's Encrypt 证书（最多 300 秒），日志 /var/log/ansgo/cert-issue.log"
+    issue_ok=1
     DOMAIN="$DOMAIN" EMAIL="$EMAIL" \
       DYNU_API_KEY="${DYNU_API_KEY:-}" DYNU_CLIENT_ID="${DYNU_CLIENT_ID:-}" DYNU_SECRET="${DYNU_SECRET:-}" \
-      bash /usr/local/bin/ansgo-cert-issue.sh >/dev/null 2>&1 || { log "FATAL: 首次证书签发失败"; exit 1; }
+      bash /usr/local/bin/ansgo-cert-issue.sh >/dev/null 2>&1 || issue_ok=0
     cert_issuer=$(openssl x509 -in "$CERTDIR/fullchain.pem" -noout -issuer 2>/dev/null || true)
     case "$cert_issuer" in *"Let's Encrypt"*|*"let's encrypt"*) issued_le=1;; *) issued_le=0;; esac
-    if ! valid_pair || [ "$issued_le" != 1 ]; then
-      log "FATAL: 签发后未取得有效 Let's Encrypt 证书"; exit 1
+    if [ "$issue_ok" != 1 ] || ! valid_pair || [ "$issued_le" != 1 ]; then
+      if [ "$FIRST_INIT" = 1 ]; then
+        log "FATAL: 首次证书签发失败（未取得有效 Let's Encrypt 证书）"; exit 1
+      fi
+      log "WARN: Let's Encrypt 证书续签失败，容器将保留现有证书降级启动，请登录面板「证书管理」检查 Dynu 凭证或稍后重试"
+      printf 'EXPIRED acme-renew-failed\n' > /etc/ansgo-cert.status
     fi
   else
-    log "FATAL: acme 模式缺少 Dynu 凭证，无法取得有效证书"
-    exit 1
+    if [ "$FIRST_INIT" = 1 ]; then
+      log "FATAL: acme 模式缺少 Dynu 凭证，无法取得有效证书"
+      exit 1
+    fi
+    log "WARN: acme 模式缺少 Dynu 凭证且当前证书已过期/无效，容器将降级启动，请登录面板「证书管理」配置凭证"
+    printf 'EXPIRED acme-no-creds\n' > /etc/ansgo-cert.status
   fi
 fi
 # cron 在镜像中显式 enable，保证 acme.sh 续期计划会被调度。

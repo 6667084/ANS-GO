@@ -20,20 +20,20 @@ python3 - "$TMP" <<'PY'
 import pathlib,struct,sys
 root=pathlib.Path(sys.argv[1])
 h=bytearray(20);h[:6]=b'\x7fELF\x02\x01';h[18:20]=struct.pack('<H',62)
-for name,body in [('trimpath',b'prefix1.7.1\0'),('buildinfo',b'main.version=1.7.1'),
-                  ('comment',b'// v1.7.1 UI history\n'),('wrong',b'1.5.37\0')]:
+for name,body in [('trimpath',b'prefix1.7.2\0'),('buildinfo',b'main.version=1.7.2'),
+                  ('comment',b'// v1.7.2 UI history\n'),('wrong',b'1.5.37\0')]:
     (root/name).write_bytes(h+body)
 PY
 AARCH=amd64
 for name in trimpath buildinfo; do
-  ansgo_verify_elf "$TMP/$name" amd64 v1.7.1
-  verify_elf "$TMP/$name" v1.7.1
+  ansgo_verify_elf "$TMP/$name" amd64 v1.7.2
+  verify_elf "$TMP/$name" v1.7.2
 done
 for name in comment wrong; do
-  if ansgo_verify_elf "$TMP/$name" amd64 v1.7.1 2>/dev/null; then exit 1; fi
-  if verify_elf "$TMP/$name" v1.7.1 2>/dev/null; then exit 1; fi
+  if ansgo_verify_elf "$TMP/$name" amd64 v1.7.2 2>/dev/null; then exit 1; fi
+  if verify_elf "$TMP/$name" v1.7.2 2>/dev/null; then exit 1; fi
 done
-if ansgo_verify_elf "$TMP/trimpath" arm64 v1.7.1 2>/dev/null; then exit 1; fi
+if ansgo_verify_elf "$TMP/trimpath" arm64 v1.7.2 2>/dev/null; then exit 1; fi
 echo 'PASS ELF: trimpath 与 buildinfo 版本、拒绝历史注释/错误版本/架构'
 printf '{"panel_port":15608,"url_path":"/example/"}\n' > "$TMP/panel.json"
 MODE=metal
@@ -136,18 +136,27 @@ if a[0] == 'compose':
             out(json.dumps({'services': {'ansgo': s['config']}}))
     elif 'ps' in a:
         if s.get('empty_ps'): sys.exit(0)
+        if '-q' in a and s.get('container_state') == 'exited': sys.exit(0)
         out('fixture-cid')
     elif 'up' in a:
         if '--pull' in a:
             assert s['old'] in [x['id'] for x in s['images']]
             s['current'] = s['old']; event('rollback')
         elif s.get('fail_up'): sys.exit(12)
-        else: s['current'] = s['target']; s['available'] = s['post_available']; save()
+        else: s['current'] = s['target']; s['container_state'] = 'running'; s['available'] = s['post_available']; save()
     elif 'stop' not in a: raise AssertionError(a)
+elif a[0] == 'stop':
+    s['container_state'] = 'exited'; save()
+elif a[0] == 'logs':
+    out('[entrypoint] fixture container log line')
 elif a[0] == 'info': out(root/'docker-data')
 elif a[0] == 'inspect':
     if '{{.Image}}' in a: out(s['current'])
     elif '{{.Config.Image}}' in a: out('ghcr.io/6667084/ansgo:v1.5.37')
+    elif '{{.State.Status}}' in a: out(s.get('container_state', 'running'))
+    elif '{{.RestartCount}}' in a: out(str(s.get('restart_count', 0)))
+    elif any('status={{.State.Status}}' in x for x in a):
+        out('status=%s exit=1 restarts=%s oom=false' % (s.get('container_state', 'running'), s.get('restart_count', 0)))
     elif any('.HostConfig.' in x for x in a):
         if s.get('fail_inspect'): sys.exit(13)
         out('335544320 603979776 512 512 '+json.dumps({'Type':'json-file','Config':{'max-size':'10m','max-file':'3'}}))
@@ -175,13 +184,24 @@ elif a[0] == 'pull':
     if not image(a[1]):
         s['images'].append(dict(id=s['target'],tags=[a[1]],size=410*1024**2)); save()
 elif a[0] == 'exec':
-    if a[2] == 'cat': out('v1.7.1')
+    if s.get('container_state', 'running') != 'running':
+        sys.stderr.write('Container is not running: ' + s.get('container_state', '') + '\n')
+        sys.exit(1)
+    if a[2] == 'cat':
+        if len(a) > 3 and a[3] == '/etc/ansgo-cert.status':
+            out(s.get('cert_status', 'SUCCESS manual-mode'))
+        else:
+            out('v1.7.2')
     elif a[2:4] == ['bash','-c'] and 'curl --noproxy' in a[4] and s.get('fail_http'): sys.exit(15)
 elif a[0] == 'cp': pass
 elif a[0] == 'run':
     if '-i' in a:
-        assert s['old'] in [x['id'] for x in s['images']]
-        sys.stdin.buffer.read()
+        if any('ansgo_migrate' in x for x in a):
+            event('offline-migrate')
+            sys.stdin.buffer.read()
+        else:
+            assert s['old'] in [x['id'] for x in s['images']]
+            sys.stdin.buffer.read()
     else:
         with tarfile.open(fileobj=sys.stdout.buffer,mode='w|') as tar:
             for name, data in [('panel.json',b'{"backup_keep":5}'),('secrets.env',b'EXAMPLE=fixture-secret\n')]:
@@ -221,14 +241,14 @@ volumes:
   fixture_etc:
 '''
 functions = '\n'.join(fn(n) for n in ['docker_prepare_compose','docker_available_bytes','docker_old_images','docker_remove_image',
-    'docker_check_space','docker_cleanup_images','docker_backup','docker_rollback','upgrade_docker','write_result','finish'])
+    'docker_check_space','docker_cleanup_images','docker_dump_diag','docker_backup','docker_rollback','upgrade_docker','write_result','finish'])
 real_compose = shutil.which('docker')
 if real_compose and subprocess.run([real_compose,'compose','version'],capture_output=True).returncode:
     real_compose = None
 
 def run(name, *, available=1500*M, post=800*M, extras=(), local_target=False,
         fail='', text=template, config=None, mode=0o644, real_config=False, cert_mode='acme',
-        expected_mem=320*M):
+        expected_mem=320*M, container_state='running', cert_status='SUCCESS manual-mode'):
     root = tmp/name; root.mkdir()
     docker_dir = root/'project'; docker_dir.mkdir()
     compose = docker_dir/'docker-compose.yml'; compose.write_text(text); compose.chmod(mode)
@@ -237,12 +257,13 @@ def run(name, *, available=1500*M, post=800*M, extras=(), local_target=False,
     (stage/'ansgo-limits').write_text('# fixture\n')
     mem = root/'meminfo'; mem.write_text('MemTotal: 475136 kB\n')
     images = [record('old'), record('foreign','example/other'), *extras]
-    if local_target: images.append(dict(id=ids['target'],tags=['ghcr.io/6667084/ansgo:v1.7.1'],size=410*M))
+    if local_target: images.append(dict(id=ids['target'],tags=['ghcr.io/6667084/ansgo:v1.7.2'],size=410*M))
     cfg = config if config is not None else dict(mem_limit=320*M, environment={
         'PANEL_PASS':'fixture-panel-unique','DYNU_API_KEY':'fixture-dynu-unique','NO_CADDY':'1','PANEL_PORT':'512','CERT_MODE':cert_mode,'EXAMPLE':'a$b'},
         logging=dict(driver='json-file',options={}),volumes=[dict(target='/etc/ansgo'),dict(target='/etc/gai.conf')])
     state = dict(images=images, current=ids['old'], old=ids['old'], target=ids['target'],
-                 available=available, post_available=post, events=[], config=cfg,stage=str(stage))
+                 available=available, post_available=post, events=[], config=cfg, stage=str(stage),
+                 container_state=container_state, cert_status=cert_status)
     if fail: state[fail] = True
     (root/'state.json').write_text(json.dumps(state))
     code = functions.replace("'/proc/meminfo'",repr(str(mem)))
@@ -252,7 +273,7 @@ def run(name, *, available=1500*M, post=800*M, extras=(), local_target=False,
         code = code.replace('docker_prepare_compose(){', 'docker_prepare_compose(){\n  local -a COMPOSE=("$REAL_DOCKER" compose)')
     setup = r'''
 STAGE="$1/stage"; DOCKER_DIR="$1/project"; COMPOSE_FILE="$DOCKER_DIR/docker-compose.yml"
-COMPOSE=(docker compose); VER=v1.7.1; RAW=fixture; MODE=docker; AUTO=0
+COMPOSE=(docker compose); VER=v1.7.2; RAW=fixture; MODE=docker; AUTO=0
 MUTATED=0; DONE=0; DOCKER_PAUSED=0; METAL_PAUSED=0; BACKUP=''
 RESULT="$1/result"; LOG="$1/log"; TASK_ID=fixture; TASK_STARTED=1
 say(){ printf '%s\n' "$*"; }
@@ -278,7 +299,7 @@ dl(){ printf '# fixture\n' > "$2"; }
                       '# 用户调优','# 日志注释','# 日志参数注释','# 空映射','# 保留 gai 挂载',
                       '/etc/gai.conf:/etc/gai.conf:ro','mem_limit: 320m','EXAMPLE: a$$b',
                       'memswap_limit: '+str(expected_mem+256*M),'pids_limit: 512','cpu_shares: 512','cpus: 1.0',
-                      'ghcr.io/6667084/ansgo:v1.7.1','/host/manual-certs']:
+                      'ghcr.io/6667084/ansgo:v1.7.2','/host/manual-certs']:
             if token in template and token not in text: continue
             assert token in updated, (name,token,updated)
         assert updated.split('  ansgo:',1)[0] == text.split('  ansgo:',1)[0]
@@ -300,7 +321,7 @@ dl(){ printf '# fixture\n' > "$2"; }
         if real_compose:
             resolved = subprocess.check_output([real_compose,'compose','-f',str(compose),'config','--format','json'],text=True)
             actual = json.loads(resolved)['services']['ansgo']
-            assert actual['image'].endswith(':v1.7.1') and int(actual['mem_limit']) == expected_mem
+            assert actual['image'].endswith(':v1.7.2') and int(actual['mem_limit']) == expected_mem
             assert int(actual['memswap_limit']) == expected_mem+256*M
             assert actual['environment']['EXAMPLE'] == 'a$$b'
             assert actual['environment']['PANEL_PASS'] == 'fixture-panel-unique'
@@ -403,7 +424,9 @@ for fail in ('fail_pull','fail_up','fail_inspect','fail_http','invalid_compose')
     state, result, removed = run(fail,fail=fail,extras=[record('early')])
     assert not removed
     if fail in ('fail_up','fail_inspect','fail_http'): assert 'rollback' in state['events']
-print('PASS Docker failure: 解析/pull/重建/inspect/HTTP 失败均不清理镜像，切换失败按旧 ID 回滚')
+    if fail in ('fail_inspect','fail_http'):
+        assert '新容器诊断状态:' in result.stdout and 'fixture container log line' in result.stdout, result.stdout
+print('PASS Docker failure: 解析/pull/重建/inspect/HTTP 失败均不清理镜像，切换失败按旧 ID 回滚且回滚前输出诊断日志')
 # 拉取前腾空间是例外：随后失败不再清理，运行镜像与剩余候选必须保留。
 state, result, removed = run('preclean-pull-fail',available=344*M,fail='fail_pull',
                             extras=[record('early'),record('legacy','ghcr.io/jiasongji/ansgo')])
@@ -432,6 +455,12 @@ if real_compose:
 state, result, removed = run('empty-ps', fail='empty_ps')
 assert '未检测到运行中的 ansgo 容器' in result.stdout, result.stdout + result.stderr
 print('PASS Docker preflight: 容器未运行时给出明确启动指引，不静默退出；NO_CADDY=1/短配置值不误触发凭据泄露断言')
+state, result, removed = run('restarting-recover', container_state='restarting', cert_status='EXPIRED manual-mode')
+assert 'stop fixture-cid' in state['events'] and 'offline-migrate' in state['events'], state['events']
+assert '检测到证书状态异常（EXPIRED manual-mode）' in result.stdout, result.stdout
+state, result, removed = run('exited-recover', container_state='exited')
+assert 'offline-migrate' in state['events'] and 'stop fixture-cid' not in state['events'], state['events']
+print('PASS Docker recovery: Restarting/Exited 容器可直接安全停止、离线备份与卷迁移完成升级，过期证书给出续签提示')
 PYDOCKER
 RESULT="$TMP/upgrade.result"
 TASK_ID=example-upgrade-task
