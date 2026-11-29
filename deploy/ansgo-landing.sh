@@ -2,7 +2,7 @@
 # =============================================================================
 # ansgo-landing.sh —— 落地服务器 Shadowsocks 一键部署（供 install.sh --landing 调用）
 #
-# 用途：在"落地机"上部署一个独立的 ss-server，供中转机的第二组服务（anytls-2/naive-2）
+# 用途：在"落地机"上部署一个独立的 ss-server，供中转机的多落地服务（landings[]）
 #       通过 ss outbound 接入。本脚本独立于中转机部署。
 #
 # 用法：
@@ -26,7 +26,7 @@ SS_METHOD="2022-blake3-aes-128-gcm"
 # 解析参数
 while [ $# -gt 0 ]; do
   case "$1" in
-    --port) LANDING_PORT="$2"; shift 2;;
+    --port) [ $# -ge 2 ] || { err "--port 缺少端口号参数"; exit 1; }; LANDING_PORT="$2"; shift 2;;
     --non-interactive) NONINT=1; shift;;
     *) shift;;
   esac
@@ -36,12 +36,14 @@ log "=== 落地服务器 Shadowsocks 部署 ==="
 
 [[ "$LANDING_PORT" =~ ^[0-9]+$ ]] && [ "$LANDING_PORT" -ge 1 ] && [ "$LANDING_PORT" -le 65535 ] || { err "端口须为 1-65535"; exit 1; }
 
-# 装依赖
-command -v curl >/dev/null || { apt-get update && apt-get install -y --no-install-recommends curl ca-certificates openssl python3; }
+# 装依赖（逐项检查）
+if ! command -v curl >/dev/null || ! command -v openssl >/dev/null || ! command -v python3 >/dev/null; then
+  apt-get update && apt-get install -y --no-install-recommends curl ca-certificates openssl python3
+fi
 
 # 装 sing-box（若未装）
 if ! command -v sing-box >/dev/null; then
-  REPO="6667084/ANS-GO"; VER="v1.6.2"
+  REPO="6667084/ANS-GO"; VER="v1.7.0"
   AARCH=$(uname -m); AARCH="${AARCH/x86_64/amd64}"; AARCH="${AARCH/aarch64/arm64}"
   log "下载 sing-box (from release, arch=$AARCH)"
   curl -fsSL "https://github.com/${REPO}/releases/download/${VER}/sing-box-linux-${AARCH}.tar.gz" -o "$WORK/sb.tgz" || { err "下载失败"; exit 1; }
@@ -71,12 +73,17 @@ cat > /etc/sing-box/config.json <<EOF
 }
 EOF
 
+chmod 600 /etc/sing-box/config.json
+/usr/local/bin/sing-box check -c /etc/sing-box/config.json || { err "sing-box 配置校验失败"; exit 1; }
+
 # systemd unit
 cat > /etc/systemd/system/sing-box.service <<'EOF'
 [Unit]
 Description=sing-box (landing ss-server)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=10
 [Service]
 Type=simple
 User=root
@@ -86,12 +93,13 @@ RestartSec=3
 LimitNOFILE=65535
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
 [Install]
 WantedBy=multi-user.target
 EOF
 
 if [ ! -f /usr/local/bin/ansgo-limits ]; then
-  curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/v1.6.2/deploy/ansgo-limits -o "$WORK/ansgo-limits"
+  curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/v1.7.0/deploy/ansgo-limits -o "$WORK/ansgo-limits"
   install -m 755 "$WORK/ansgo-limits" /usr/local/bin/ansgo-limits
 fi
 /usr/local/bin/ansgo-limits
@@ -102,7 +110,18 @@ systemctl restart sing-box
 sleep 2
 systemctl is-active --quiet sing-box
 
-PUBIP=$(curl -s4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
+PUBIP=""
+_cand=$(curl -fsS4 --max-time 5 https://api.ipify.org 2>/dev/null || true)
+if [ -n "$_cand" ] && python3 -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1].strip())' "$_cand" 2>/dev/null; then
+  PUBIP="${_cand//[$'\r\n ']/}"
+else
+  _cand=$(hostname -I 2>/dev/null | awk '{print $1}' || true)
+  if [ -n "$_cand" ] && python3 -c 'import ipaddress,sys; ipaddress.ip_address(sys.argv[1].strip())' "$_cand" 2>/dev/null; then
+    PUBIP="$_cand"
+  else
+    PUBIP="<SERVER_IP>"
+  fi
+fi
 
 cat <<EOF
 

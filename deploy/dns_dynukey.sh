@@ -50,7 +50,7 @@ dns_dynukey_add() {
   if ! _dynukey_rest POST "dns/$_dnsId/record" "{\"domainId\":\"$_dnsId\",\"nodeName\":\"$_node\",\"recordType\":\"TXT\",\"textData\":\"$txtvalue\",\"state\":true,\"ttl\":90}"; then
     return 1
   fi
-  if ! _contains "$response" "200"; then
+  if ! _contains "$response" '"statusCode":200' && ! _contains "$response" '"statusCode": 200'; then
     _err "添加 TXT 记录失败。"
     _err "$response"
     return 1
@@ -90,7 +90,7 @@ dns_dynukey_rm() {
   if ! _dynukey_rest DELETE "dns/$_dnsId/record/$_dns_record_id"; then
     return 1
   fi
-  if ! _contains "$response" "200"; then
+  if ! _contains "$response" '"statusCode":200' && ! _contains "$response" '"statusCode": 200'; then
     _err "删除 TXT 记录失败。"
     _err "$response"
     return 1
@@ -145,7 +145,7 @@ _dynukey_get_recordid() {
 _dynukey_rest() {
   _m=$1
   _ep="$2"
-  _data="$3"
+  _data="${3:-}"
   _debug "$_ep"
 
   export _H1="Api-Key: $DYNU_API_KEY"

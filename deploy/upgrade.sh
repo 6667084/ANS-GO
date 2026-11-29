@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ANS-GO v1.6.2：同版本资产先校验，再切换；失败恢复整套备份。
+# ANS-GO v1.7.0：同版本资产先校验，再切换；失败恢复整套备份。
 _ansi_self="${BASH_SOURCE[0]:-}"
 case "$_ansi_self" in
   ''|/dev/fd/*|/proc/self/fd/*)
@@ -13,23 +13,24 @@ esac
 set -Eeuo pipefail
 umask 077
 REPO=6667084/ANS-GO
-VER="v1.6.2"
-MODE='' YES=0 AUTO=0 STAGE='' BACKUP='' MUTATED=0 DONE=0 DOCKER_PAUSED=0 METAL_PAUSED=0
+VER="v1.7.0"
+MODE='' YES=0 AUTO=0 LATEST=0 STAGE='' BACKUP='' MUTATED=0 DONE=0 DOCKER_PAUSED=0 METAL_PAUSED=0
 DOCKER_DIR=/etc/ansgo-docker
 COMPOSE_FILE="$DOCKER_DIR/docker-compose.yml"
 RESULT=/var/lib/ansgo/upgrade.result
 LOG=/var/log/ansgo/upgrade.log
 usage(){ cat <<'EOF'
-用法: ansgo-upgrade [--metal|--docker] [--ver vX.Y.Z] [--yes] [--auto]
-  --auto  查询 GitHub 最新稳定 release，无更新时退出 0
-  --ver   从对应 tag 拉取脚本与 release 资产
-  --metal 更新全部受管组件、按活跃服务重启并验证；失败自动恢复整套备份
-  --docker 拉取明确版本镜像、迁移旧落地配置、备份实际卷并重建验证
+用法: ansgo-upgrade [--metal|--docker] [--ver vX.Y.Z|--latest] [--yes] [--auto]
+  --auto    查询 GitHub 最新稳定 release，无更新时退出 0
+  --latest  查询 GitHub 最新稳定 release 并升级（含同版本修复重装）
+  --ver     从对应 tag 拉取脚本与 release 资产
+  --metal   更新全部受管组件、按活跃服务重启并验证；失败自动恢复整套备份
+  --docker  拉取明确版本镜像、迁移旧落地配置、备份实际卷并重建验证
 日志: /var/log/ansgo/upgrade.log  结果: /var/lib/ansgo/upgrade.result
 下载源环境变量（每次执行读取，不写入已安装脚本）：
   ANSGO_RAW_BASE      deploy 目录 URL
   ANSGO_REL_BASE      release 下载根，按 <base>/<ver>/<asset> 取文件
-  ANSGO_RELEASE_API   release 元数据根，按 <api>/<ver> 取 JSON；--auto 另需 <api>/latest
+  ANSGO_RELEASE_API   release 元数据根，按 <api>/<ver> 取 JSON；--auto/--latest 另需 <api>/latest
 EOF
 }
 while [ $# -gt 0 ]; do
@@ -38,7 +39,8 @@ while [ $# -gt 0 ]; do
       requested="${1#--}"
       [ -z "$MODE" ] || [ "$MODE" = "$requested" ] || { echo '部署模式互斥' >&2; exit 1; }
       MODE="$requested"; shift;;
-    --ver) VER="${2:?--ver 缺少版本}"; shift 2;;
+    --ver) VER="${2:?--ver 缺少版本}"; LATEST=0; shift 2;;
+    --latest) LATEST=1; shift;;
     --yes|-y) YES=1; shift;;
     --auto) AUTO=1; YES=1; shift;;
     --help|-h) usage; exit 0;;
@@ -105,7 +107,7 @@ if [ "$AUTO" = 1 ]; then
   renice -n 10 -p $$ >/dev/null
   command -v ionice >/dev/null && ionice -c3 -p $$ || true
 else
-  exec > >(tee -a "$LOG") 2>&1
+  exec > >(exec 9>&-; tee -a "$LOG") 2>&1
 fi
 say(){ trim_log; printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
 TASK_STARTED=$(date +%s)
@@ -191,22 +193,24 @@ PY
     else echo '无法识别当前运行版本，自动升级停止' >&2; return 1; fi
   fi
 }
-if [ "$AUTO" = 1 ]; then
+if [ "$AUTO" = 1 ] || [ "$LATEST" = 1 ]; then
   LATEST_API="https://api.github.com/repos/$REPO/releases/latest"
   [ -z "${ANSGO_RELEASE_API:-}" ] || LATEST_API="${ANSGO_RELEASE_API%/}/latest"
   VER=$(curl --noproxy '*' --connect-timeout 5 --max-time 10 -fsSL \
     "$LATEST_API" |
     python3 -c 'import json,re,sys; d=json.load(sys.stdin); v=d["tag_name"]; assert not d.get("prerelease") and not d.get("draft") and re.fullmatch(r"v\d+\.\d+\.\d+",v); print(v)')
-  CURRENT=$(current_version)
-  if ! python3 - "$CURRENT" "$VER" <<'PY'
+  if [ "$AUTO" = 1 ]; then
+    CURRENT=$(current_version)
+    if ! python3 - "$CURRENT" "$VER" <<'PY'
 import sys
 v=lambda x:tuple(map(int,x.lstrip('v').split('.')))
 sys.exit(0 if v(sys.argv[2])>v(sys.argv[1]) else 1)
 PY
-  then
-    say "当前 $CURRENT，最新 $VER，无需升级"
-    write_result success
-    exit 0
+    then
+      say "当前 $CURRENT，最新 $VER，无需升级"
+      write_result success
+      exit 0
+    fi
   fi
 fi
 RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/$REPO/$VER/deploy}"
@@ -246,11 +250,17 @@ with open(p,'rb') as f:
 PY
 }
 active_services(){
-  python3 - /etc/ansgo/panel.json <<'PY'
+  python3 - "${1:-/etc/ansgo/panel.json}" <<'PY'
 import json,sys
-c=json.load(open(sys.argv[1])); on=lambda k,default='false':str(c.get(k,default)).lower()=='true'
-if on('caddy_enable','true') or on('svc_naive_enabled'): print('caddy')
-if any(on('svc_'+x+'_enabled') for x in ('ss','anytls','socks')) or any(str(x.get('enabled','false')).lower()=='true' for x in c.get('landings',[])): print('sing-box')
+c=json.load(open(sys.argv[1]))
+def on(k,default='false'):
+    v=c.get(k)
+    if v is None or str(v).strip()=='': v=default
+    return str(v).strip().lower() in ('true','1')
+if on('caddy_enable','true') or on('svc_naive_enabled','true'): print('caddy')
+if (on('svc_ss_enabled','true') or on('svc_anytls_enabled','true') or on('svc_socks_enabled','false')
+        or any(str(x.get('enabled','false')).strip().lower() in ('true','1') for x in (c.get('landings') or []))):
+    print('sing-box')
 print('ansgo-panel')
 PY
 }
@@ -578,15 +588,22 @@ for name in ('env_file', 'environment'):
     assert bool(before) == bool(after), '环境配置不得增删'
     if before:
         assert source_block[before[0]:before[1]] == block[after[0]:after[1]], '环境配置不得展开'
-# 包括 dotenv 解码后的值；原文已有的短值及固定证书模式枚举不能当成新泄露。
-values = [str(v) for v in cfg.get('environment', {}).values() if v is not None]
+# 仅检查敏感凭据键的值是否被展开写入 compose（避免 NO_CADDY=1 等短配置值误报）。
+def is_sensitive_env_key(k):
+    ku = k.upper()
+    return (ku == 'PANEL_PASS' or ku.startswith('DYNU_') or ku.endswith('_ENCODED')
+            or '_KEY' in ku or '_PASS' in ku or '_SECRET' in ku
+            or ku.endswith('_TOKEN') or '_TOKEN_' in ku)
+values = [str(v) for k, v in cfg.get('environment', {}).items()
+          if v is not None and is_sensitive_env_key(k)]
 env = pathlib.Path(directory)/'ansgo.env'
 if env.exists():
     for line in env.read_text().splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
-            value = line.split('=', 1)[1].strip().strip('"\'')
-            values.append(value)
-assert not any(v and v not in ('manual', 'acme') and v in text and v not in original
+            k, raw_v = line.split('=', 1)
+            if is_sensitive_env_key(k.strip()):
+                values.append(raw_v.strip().strip('"\''))
+assert not any(v and v in text and v not in original
                for v in values), '拒绝写入展开的环境凭据'
 pathlib.Path(p).write_text(text)
 PY
@@ -669,7 +686,10 @@ docker_cleanup_images(){
 }
 upgrade_docker(){
   CID=$("${COMPOSE[@]}" -f "$COMPOSE_FILE" ps -q ansgo)
-  [ -n "$CID" ]
+  if [ -z "$CID" ]; then
+    say "未检测到运行中的 ansgo 容器，请先启动容器后再升级：cd $DOCKER_DIR && ${COMPOSE[*]} up -d"
+    return 1
+  fi
   OLD_IMAGE=$(docker inspect -f '{{.Image}}' "$CID")
   OLD_TAG=$(docker inspect -f '{{.Config.Image}}' "$CID")
   # 浮动 tag（如 :latest）升级后会指向新版本，回滚提示改用旧容器内记录的明确版本号
@@ -724,7 +744,11 @@ upgrade_docker(){
     source /usr/local/bin/ansgo-limits
     port=$(python3 -c '\''import json;c=json.load(open("/etc/ansgo/panel.json"));print(c["panel_port"])'\'')
     path=$(python3 -c '\''import json;c=json.load(open("/etc/ansgo/panel.json"));print(c["url_path"])'\'')
-    curl --noproxy "*" -kfsS --max-time 5 "https://127.0.0.1:$port${path}api/auth" >/dev/null'
+    for i in $(seq 1 10); do
+      curl --noproxy "*" -kfsS --max-time 5 "https://127.0.0.1:$port${path}api/auth" >/dev/null && exit 0
+      sleep 1
+    done
+    exit 1'
   MUTATED=0
   say 'Docker 日常备份现已持久化到卷 ansgo_backup（已有自定义备份挂载继续沿用）'
   docker exec "$CID" ansgo-admin prune --yes || say '容器升级已完成；容器内备份清理失败'

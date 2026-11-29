@@ -162,6 +162,107 @@ finally:
             assert process.returncode == 0, (out + err).decode()
         run(root, "all")
         assert generated.stat().st_mode & 0o777 == caddy.stat().st_mode & 0o777 == 0o600
+
+        # 回归测试：disguise_* IPv6 URL 支持与非法注入拒绝、cert_dir 读取、按需密钥校验
+        (binary_dir / "sing-box").unlink()
+        (binary_dir / "caddy").unlink()
+        cfg = copy.deepcopy(base)
+        cfg.update(
+            caddy_enable="true", svc_naive_enabled="false", svc_ss_enabled="false",
+            svc_anytls_enabled="true", anytls_port=23458,
+            cert_dir="/etc/ssl/custom-ansgo",
+            disguise_panel="proxy:https://[2001:db8::1]:8443",
+            landings=[],
+        )
+        conf.write_text(json.dumps(cfg))
+        # 仅启用 anytls + caddy 伪装站，故意清空 SS_KEY/NAIVE_* 验证按需校验
+        secrets.write_text("ANYTLS_PASS=only-at\nANYTLS_UUID=only-uuid\n")
+        run(root, "all")
+        cf_text = caddy.read_text()
+        sb_data = json.loads(generated.read_text())
+        assert "reverse_proxy https://[2001:db8::1]:8443 {" in cf_text, cf_text
+        assert "header_up Host [2001:db8::1]" in cf_text, cf_text
+        assert "tls /etc/ssl/custom-ansgo/fullchain.pem /etc/ssl/custom-ansgo/privkey.pem" in cf_text, cf_text
+        assert sb_data["inbounds"][0]["tls"]["certificate_path"] == "/etc/ssl/custom-ansgo/fullchain.pem"
+        # caddy 模式不要求 sing-box 密钥（甚至 secrets.env 为空也成功）
+        secrets.write_text("")
+        run(root, "caddy")
+        # 非法 disguise_* URL 必须拒绝
+        for bad_url in (
+            "proxy:https://example.com { respond 200 }",
+            "proxy:https://example.com #inject",
+            "proxy:https://example.com\nrespond 200",
+            "proxy:ftp://example.com",
+            "proxy:not-a-url",
+        ):
+            bad_cfg = copy.deepcopy(cfg)
+            bad_cfg["disguise_panel"] = bad_url
+            conf.write_text(json.dumps(bad_cfg))
+            run(root, "caddy", ok=False)
+        print("PASS genconf: IPv6 伪装反代、非法 URL 注入拦截、cert_dir 生效、按目标模式与开关按需校验密钥")
+
+        # 回归测试：落地故障转移（A->B、A<->B 互备、纯备节点关闭入站、A->direct、clash_api 端口冲突）
+        secrets.write_text(
+            f"SS_KEY={key}\nANYTLS_PASS=p\nANYTLS_UUID=u\nNAIVE_USER=u\nNAIVE_PASS=p\n"
+            "LANDING_1_PASS=p1\nLANDING_1_UUID=u1\n"
+            "LANDING_2_PASS=p2\nLANDING_2_UUID=u2\n"
+            "SINGBOX_API_SECRET=fake-clash-api-secret\n"
+        )
+        fo_cfg = {
+            "domain": "your-domain.com", "panel_port": 15608,
+            "svc_ss_enabled": "false", "svc_anytls_enabled": "false",
+            "svc_naive_enabled": "false", "caddy_enable": "false",
+            "landings_schema": 2, "singbox_api_port": 19091,
+            "landings": [
+                {
+                    "id": "1", "name": "NodeA", "port": 23001, "enabled": True,
+                    "remote_type": "ss", "remote_enabled": True, "failover_id": "2",
+                    "remote_ss": {"host": "203.0.113.10", "port": 8388, "method": "2022-blake3-aes-128-gcm", "password": key},
+                    "remote_socks": {},
+                },
+                {
+                    "id": "2", "name": "NodeB", "port": 23002, "enabled": False,
+                    "remote_type": "socks", "remote_enabled": True, "failover_id": "direct",
+                    "remote_ss": {},
+                    "remote_socks": {"host": "203.0.113.20", "port": 1080, "user": "example-user", "password": "example-pass"},
+                },
+            ],
+        }
+        sb_fo = generate(fo_cfg)
+        assert sb_fo["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:19091"
+        assert sb_fo["experimental"]["clash_api"]["secret"] == "fake-clash-api-secret"
+        assert len(sb_fo["inbounds"]) == 1 and sb_fo["inbounds"][0]["tag"] == "landing-in-1"
+        by_tag = {o["tag"]: o for o in sb_fo["outbounds"]}
+        assert "landing-out-1" in by_tag and "landing-out-2" in by_tag
+        assert by_tag["landing-out-2"]["type"] == "socks"
+        sel = by_tag["landing-failover-1"]
+        assert sel["type"] == "selector" and sel["outbounds"] == ["landing-out-1", "landing-out-2", "direct"]
+        assert sel["default"] == "landing-out-1" and sel["interrupt_existing_connections"] is False
+        assert sb_fo["route"]["rules"] == [{"inbound": ["landing-in-1"], "outbound": "landing-failover-1"}]
+
+        # A<->B 互备不死循环且不重复生成 outbound
+        fo_cfg["landings"][1]["enabled"] = True
+        fo_cfg["landings"][1]["failover_id"] = "1"
+        sb_mutual = generate(fo_cfg)
+        tags = [o["tag"] for o in sb_mutual["outbounds"]]
+        assert len(tags) == len(set(tags)), f"重复 outbound: {tags}"
+        by_tag = {o["tag"]: o for o in sb_mutual["outbounds"]}
+        assert by_tag["landing-failover-1"]["outbounds"] == ["landing-out-1", "landing-out-2"]
+        assert by_tag["landing-failover-2"]["outbounds"] == ["landing-out-2", "landing-out-1"]
+
+        # singbox_api_port 与面板/节点端口冲突时必须拒绝
+        conflict_cfg = copy.deepcopy(fo_cfg)
+        conflict_cfg["singbox_api_port"] = 23001
+        conf.write_text(json.dumps(conflict_cfg))
+        run(root, "sing-box", ok=False)
+
+        # 关闭故障转移后不再生成 experimental.clash_api
+        no_fo = copy.deepcopy(fo_cfg)
+        no_fo["landings"][0]["failover_id"] = ""
+        no_fo["landings"][1]["failover_id"] = ""
+        sb_plain = generate(no_fo)
+        assert "experimental" not in sb_plain
+        print("PASS failover: 落地故障转移 selector/clash_api、纯备节点、互备防环、端口冲突检测")
     print("PASS: 新旧 SS/SOCKS、双草稿、显式禁用、源配置只读、临时校验、失败原子性、0600、validate 退出码、并发文件锁")
 
 

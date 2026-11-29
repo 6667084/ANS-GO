@@ -351,4 +351,81 @@ await test('折叠栏目/主题/侧栏本地记忆；服务和高级栏目默认
   await click(findButton(b.document.querySelector('#content'), '全部展开')); assert.equal(e.root.open, true); assert.equal(b.storage.get('ansgo_fold:service.ss'), 'open'); await b.tab('node'); await b.tab('mgmt'); assert.equal(b.get('state.services.get("ss").root.open'), true);
   b.ctx.toggleTheme(); assert.equal(b.storage.get('ansgo_theme'), 'light'); b.document.querySelector('#collapseBtn').click(); assert.equal(b.storage.get('ansgo_sidebar'), 'collapsed');
 });
+await test('极简 UI 回归：单卡日志页无多余折叠工具，设置页默认展开且校验范围并刷新顶栏用户', async () => {
+  const b = await boot();
+  await b.tab('log');
+  assert.equal(b.document.querySelector('.fold-tools'), null);
+  await b.tab('set');
+  assert.equal(b.document.querySelector('[data-fold="settings.basic"]').open, true);
+  input(b.document.querySelector('#s_panel_port'), 70000);
+  await click(findButton(b.document.querySelector('#content'), '保存设置'));
+  assert.equal(b.posts.length, 0);
+  assert.match(b.document.querySelector('#toast').textContent, /1–65535/);
+  input(b.document.querySelector('#s_panel_port'), 23456);
+  input(b.document.querySelector('#s_admin_user'), 'ops_admin');
+  await click(findButton(b.document.querySelector('#content'), '保存设置'));
+  assert.equal(b.document.querySelector('#topuser').textContent, 'ops_admin');
+});
+await test('证书页动态更新签发切换按钮与概览；服务刷新保持展开状态；写后失效仪表盘缓存', async () => {
+  const b = await boot({ certMode: 'acme', dynu: 'apikey' });
+  await b.tab('cert');
+  const ce = b.get('state.cert');
+  assert.equal(findButton(ce.form.root, '签发并切换到 ACME').hidden, true);
+  change(ce.mode.input, 'manual');
+  await click(findButton(ce.form.root, '保存来源设置'));
+  assert.equal(findButton(ce.form.root, '签发并切换到 ACME').hidden, false);
+  b.requests.length = 0;
+  await b.tab('dash');
+  assert.ok(b.requests.some(r => r.key === 'dashboard'));
+  await b.tab('mgmt');
+  const ss = b.get('state.services.get("ss")');
+  ss.root.open = true;
+  await click(findButton(ss.root, '重启'));
+  assert.equal(b.get('state.services.get("ss").root.open'), true);
+});
+await test('落地故障转移配置提交、状态条显示与手动切回主节点', async () => {
+  const b = await boot();
+  b.fixture.data.landings.landings[1].remote_enabled = true;
+  b.fixture.data.landings.landings[0].failover_id = '2';
+  b.fixture.data.landings.landings[0].failover_state = {
+    landing_id: '1', active_tag: 'landing-out-2', active_id: '2', active_name: '备用线路',
+    failed_over: true, all_down: false, last_check: 1795860000,
+    nodes: [
+      { id: '1', name: '远端出口', tag: 'landing-out-1', healthy: false, checked: true, delay_ms: 0 },
+      { id: '2', name: '备用线路', tag: 'landing-out-2', healthy: true, checked: true, delay_ms: 42 },
+    ],
+  };
+  await b.tab('landing');
+  const first = b.get('state.landings.get("1")');
+  assert.equal(first.inputs.failover_id.value, '2');
+  assert.match(first.summary.textContent, /已转移 → 备用线路/);
+  assert.equal(first.failoverBar.hidden, false);
+  assert.match(first.failoverBar.textContent, /当前出口：备用线路 · 42 ms/);
+  await click(findButton(first.failoverBar, '切回主节点'));
+  assert.deepEqual(b.posts.at(-1), { key: 'landings/failover-switch', body: { id: '1', target: 'landing-out-1' } });
+  assert.match(first.summary.textContent, /SS 远端 · 主备/);
+  change(first.inputs.failover_id, 'direct');
+  await click(findButton(first.root, '保存修改'));
+  assert.equal(b.posts.at(-1).body.failover_id, 'direct');
+});
+await test('消息提醒页支持 Telegram/邮箱保存、留空保留密钥与测试发送', async () => {
+  const b = await boot();
+  await b.tab('notify');
+  const root = b.document.querySelector('#content');
+  assert.equal(b.document.querySelector('#n_tg_bot_token').placeholder, '已配置，留空保留');
+  assert.equal(b.document.querySelector('#n_smtp_pass').placeholder, 'SMTP 密码或授权码');
+  change(b.document.querySelector('#n_email_enabled'), 'true');
+  input(b.document.querySelector('#n_smtp_pass'), 'fake-smtp-secret');
+  await click(findButton(root, '保存提醒配置'));
+  const saved = b.posts.find(p => p.key === 'notify').body;
+  assert.equal(saved.email_enabled, true);
+  assert.equal(saved.smtp_pass, 'fake-smtp-secret');
+  assert.ok(!('tg_bot_token' in saved));
+  assert.equal(b.document.querySelector('#n_smtp_pass').value, '');
+  assert.equal(b.document.querySelector('#n_smtp_pass').placeholder, '已配置，留空保留');
+  await click(findButton(root, '测试邮件'));
+  assert.equal(b.posts.at(-1).key, 'notify/test');
+  assert.equal(b.posts.at(-1).body.channel, 'email');
+  assert.match(root.textContent, /测试提醒/);
+});
 console.log(`\nPASS=${passed} FAIL=0`);

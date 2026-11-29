@@ -51,7 +51,6 @@ type Config struct {
 	NaivePort          int    `json:"naive_port"`
 	DisguisePanel      string `json:"disguise_panel"`
 	DisguiseNaive      string `json:"disguise_naive"`
-	DisguiseNaive2     string `json:"disguise_naive2"`
 	// 服务开关（面板内按需安装；"true"/"false" 字符串兼容 genconf）
 	SvcSSEnabled     string `json:"svc_ss_enabled"`
 	SvcAnyTLSEnabled string `json:"svc_anytls_enabled"`
@@ -67,6 +66,8 @@ type Config struct {
 	Landings       []LandingService `json:"landings"`
 	LandingsSchema int              `json:"landings_schema"`
 	LandingNextID  int              `json:"landing_next_id"`
+	SingBoxAPIPort int              `json:"singbox_api_port,omitempty"`
+	Notify         NotifyConfig     `json:"notify,omitempty"`
 	TrustedProxy   string           `json:"trusted_proxy"`
 	AutoUpgrade    string           `json:"auto_upgrade"`
 	BackupKeep     int              `json:"backup_keep"`
@@ -113,6 +114,7 @@ type LandingService struct {
 	RemoteType     string      `json:"remote_type"`
 	RemoteSS       RemoteSS    `json:"remote_ss"`
 	RemoteSocks    RemoteSocks `json:"remote_socks"`
+	FailoverID     string      `json:"failover_id,omitempty"`
 	RemoteHost     string      `json:"-"`
 	RemotePort     int         `json:"-"`
 	RemoteMethod   string      `json:"-"`
@@ -124,7 +126,7 @@ var (
 	cfg            Config
 	cfgMu          sync.RWMutex
 	db             *sql.DB
-	version        = "1.6.0"
+	version        = "1.7.0"
 	configChangeMu sync.Mutex
 	loginSlots     = make(chan struct{}, 4)
 )
@@ -147,6 +149,9 @@ func loadConfig() (Config, error) {
 	}
 	if c.SocksPort <= 0 {
 		c.SocksPort = 10808
+	}
+	if c.SSMethod == "" {
+		c.SSMethod = "2022-blake3-aes-128-gcm"
 	}
 	if c.SvcSocksEnabled == "" {
 		c.SvcSocksEnabled = "false"
@@ -389,6 +394,24 @@ func initDB(path string) error {
 	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS sessions_expires ON sessions(expires);
  CREATE INDEX IF NOT EXISTS lockout_expires ON lockout(locked_until);
  CREATE INDEX IF NOT EXISTS lockout_updated ON lockout(updated);`)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS notify_logs (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		created INTEGER NOT NULL,
+		event TEXT NOT NULL,
+		channel TEXT NOT NULL,
+		title TEXT NOT NULL,
+		ok INTEGER NOT NULL,
+		detail TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS notify_logs_created ON notify_logs(created);
+	CREATE TABLE IF NOT EXISTS kv_state (
+		k TEXT PRIMARY KEY,
+		v TEXT NOT NULL,
+		updated INTEGER NOT NULL
+	);`)
 	return err
 }
 
@@ -423,6 +446,12 @@ func sessionValid(tok string) bool {
 
 func sessionDelete(tok string) { db.Exec("DELETE FROM sessions WHERE token=?", tok) }
 
+func sessionDeleteAll() {
+	if db != nil {
+		_, _ = db.Exec("DELETE FROM sessions")
+	}
+}
+
 // ---- 登录锁定（按 IP）----
 func lockStatus(ip string) (fails int, lockedUntil int64) {
 	db.QueryRow("SELECT fails, locked_until FROM lockout WHERE ip=?", ip).Scan(&fails, &lockedUntil)
@@ -447,17 +476,48 @@ func lockRecordFail(ip string, threshold, lockMin int) (bool, error) {
 
 func lockReset(ip string) { db.Exec("DELETE FROM lockout WHERE ip=?", ip) }
 
+func isTrustedProxyAddr(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate()
+}
+
 func clientIP(r *http.Request) string {
-	if configGet().TrustedProxy == "true" {
-		if ip := net.ParseIP(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0])); ip != nil {
-			return ip.String()
+	remoteHost, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		remoteHost = r.RemoteAddr
+	}
+	if configGet().TrustedProxy == "true" && isTrustedProxyAddr(remoteHost) {
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			var ips []net.IP
+			for _, part := range strings.Split(xff, ",") {
+				if ip := net.ParseIP(strings.TrimSpace(part)); ip != nil {
+					ips = append(ips, ip)
+				}
+			}
+			if len(ips) > 0 {
+				// 从右往左取第一个非回环/非私网 IP，防客户端伪造左侧 X-Forwarded-For。
+				for i := len(ips) - 1; i >= 0; i-- {
+					if !ips[i].IsLoopback() && !ips[i].IsPrivate() {
+						return ips[i].String()
+					}
+				}
+				// 全为回环/私网地址时取最左侧有效 IP。
+				return ips[0].String()
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if ip := net.ParseIP(xri); ip != nil {
+				return ip.String()
+			}
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
-	}
-	return r.RemoteAddr
+	return remoteHost
 }
 
 func setSessionCookie(w http.ResponseWriter, tok string, hours int) {
@@ -552,6 +612,8 @@ func main() {
 	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
 	defer stopCleanup()
 	go sessionCleanupLoop(cleanupCtx, db)
+	go failoverMgr.Run(cleanupCtx)
+	go notifyMgr.Run(cleanupCtx)
 
 	// 首次启动且未填写 server_ip 时，异步探测公网 IPv4 并原子持久化。
 	// 不阻塞启动（探测失败只记日志）；已有值（用户手动填写过）绝不探测覆盖。

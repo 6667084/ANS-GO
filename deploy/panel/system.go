@@ -177,6 +177,38 @@ type upgradeResult struct {
 	FinishedAt int64  `json:"finished_at"`
 }
 
+// parseSystemdTimestamp 解析 systemctl show --timestamp=unix 输出的 Unix 时间戳
+// （支持 @<sec>、@<sec>.<frac>、纯数字秒），并保留对旧版人类可读时间格式的兜底解析。
+func parseSystemdTimestamp(raw string) int64 {
+	s := strings.TrimSpace(raw)
+	if s == "" || s == "n/a" {
+		return 0
+	}
+	numStr := s
+	if strings.HasPrefix(numStr, "@") {
+		numStr = numStr[1:]
+	}
+	if dot := strings.IndexByte(numStr, '.'); dot > 0 {
+		numStr = numStr[:dot]
+	}
+	if sec, err := strconv.ParseInt(numStr, 10, 64); err == nil && sec > 0 {
+		return sec
+	}
+	for _, layout := range []string{
+		"Mon 2006-01-02 15:04:05 MST",
+		"Mon 2006-01-02 15:04:05 -0700",
+		"Mon 2006-01-02 15:04:05 -07",
+		"Mon 2006-01-02 15:04:05 Z0700",
+		time.RFC3339,
+		time.RFC3339Nano,
+	} {
+		if t, err := time.Parse(layout, s); err == nil && !t.IsZero() {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
 // CLI、timer 和面板共用 flock；服务刚进入 activating、尚未获取锁时也视为运行中。
 func upgradeState() (unit string, running bool, result string, err error) {
 	if f, openErr := os.Open(upgradeLockPath); openErr == nil {
@@ -215,7 +247,7 @@ func upgradeState() (unit string, running bool, result string, err error) {
 		if name != "ansgo-autoupgrade.service" && !(strings.HasPrefix(name, "ansgo-upgrade-") && strings.HasSuffix(name, ".service")) {
 			continue
 		}
-		propsOut, showErr := command("systemctl", "show", name, "-p", "ActiveState", "-p", "InvocationID", "-p", "ExecMainStartTimestamp").Output()
+		propsOut, showErr := command("systemctl", "show", "--timestamp=unix", name, "-p", "ActiveState", "-p", "InvocationID", "-p", "ExecMainStartTimestamp").Output()
 		if showErr != nil {
 			return unit, running, "", showErr
 		}
@@ -232,9 +264,8 @@ func upgradeState() (unit string, running bool, result string, err error) {
 		if name != "ansgo-autoupgrade.service" && name > unit {
 			unit = name
 		}
-		started, _ := time.Parse("Mon 2006-01-02 15:04:05 MST", props["ExecMainStartTimestamp"])
-		if !started.IsZero() {
-			latestStart = max(latestStart, started.Unix())
+		if ts := parseSystemdTimestamp(props["ExecMainStartTimestamp"]); ts > 0 {
+			latestStart = max(latestStart, ts)
 		}
 		if ns, parseErr := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(name, "ansgo-upgrade-"), ".service"), 10, 64); parseErr == nil {
 			latestStart = max(latestStart, ns/int64(time.Second))
@@ -296,6 +327,8 @@ func systemUpgradeHandler(w http.ResponseWriter, r *http.Request) {
 	args := []string{"--unit=" + taskID, "--setenv=ANSGO_UPGRADE_TASK_ID=" + taskID, "--no-block", "--property=Type=oneshot", binUpgrade, "--yes"}
 	if b.Version != "" {
 		args = append(args, "--ver", b.Version)
+	} else {
+		args = append(args, "--latest")
 	}
 	out, err := command("systemd-run", args...).CombinedOutput()
 	if err != nil {

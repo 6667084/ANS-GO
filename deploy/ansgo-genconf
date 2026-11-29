@@ -26,7 +26,7 @@ case "${1:-all}" in
 esac
 
 python3 - "$@" <<'PYEOF'
-import json, os, sys, subprocess, base64, tempfile, fcntl, copy
+import json, os, sys, subprocess, base64, tempfile, fcntl, copy, urllib.parse
 
 # ANSGO_ROOT 仅供隔离安装/回归使用，空值保持生产路径。
 ROOT = os.environ.get("ANSGO_ROOT", "")
@@ -136,10 +136,59 @@ def normalize_landings(source):
             raise ValueError("启用的落地远端配置不完整或凭证无效")
         L.update(remote_type=rtype, remote_enabled=enabled, remote_host=host,
                  remote_port=port, remote_method=method, remote_user=user,
-                 remote_password=norm if norm is not None else password)
+                 remote_password=norm if norm is not None else password,
+                 failover_id=str(L.get("failover_id") or "").strip())
     return lands
 
 LANDINGS = normalize_landings(cfg)
+LANDING_BY_ID = {str(L.get("id", "")): L for L in LANDINGS if str(L.get("id", ""))}
+
+def _landing_enabled(L):
+    return str(L.get("enabled", "false")).lower() in ("true", "1")
+
+def _landing_remote_ready(L):
+    if str(L.get("remote_enabled", "false")).lower() not in ("true", "1"):
+        return False
+    rhost = (L.get("remote_host") or "").strip()
+    try:
+        rport = int(L.get("remote_port", 0) or 0)
+    except (ValueError, TypeError):
+        rport = 0
+    return bool(rhost and 1 <= rport <= 65535)
+
+def resolve_failover_chain(L):
+    lid = str(L.get("id", ""))
+    if not lid or not _landing_enabled(L) or not _landing_remote_ready(L):
+        return []
+    fid = str(L.get("failover_id") or "").strip()
+    if not fid:
+        return []
+    chain = [f"landing-out-{lid}"]
+    visited = {lid}
+    cur = fid
+    while cur and len(chain) < 33:
+        if cur == "direct":
+            chain.append("direct")
+            break
+        if cur in visited:
+            break
+        target = LANDING_BY_ID.get(cur)
+        if not target or not _landing_remote_ready(target):
+            break
+        visited.add(cur)
+        chain.append(f"landing-out-{cur}")
+        cur = str(target.get("failover_id") or "").strip()
+    return chain if len(chain) >= 2 else []
+
+def has_active_failover():
+    return any(len(resolve_failover_chain(L)) >= 2 for L in LANDINGS)
+
+try:
+    SINGBOX_API_PORT = int(g("singbox_api_port", 0) or 0)
+except (ValueError, TypeError):
+    SINGBOX_API_PORT = 0
+if SINGBOX_API_PORT <= 0:
+    SINGBOX_API_PORT = 19090
 
 # 伪装站点
 DISGUISE_PANEL = g("disguise_panel", "proxy:https://example.com")
@@ -147,12 +196,13 @@ DISGUISE_NAIVE = g("disguise_naive", "proxy:https://example.com")
 
 # 证书来源：cert_mode="manual" 且两路径齐全 -> 用绝对路径；否则回退 cert_dir/fullchain.pem+privkey.pem
 # （与 Go 端 certPaths() 语义保持一致，全项目统一）
+cert_dir = os.environ.get("BV_CERTDIR") or g("cert_dir") or "/etc/ssl/ansgo"
 if g("cert_mode", "acme") == "manual" and g("cert_fullchain") and g("cert_privkey"):
     FULLCHAIN = g("cert_fullchain")
     PRIVKEY = g("cert_privkey")
 else:
-    FULLCHAIN = f"{CERTDIR}/fullchain.pem"
-    PRIVKEY = f"{CERTDIR}/privkey.pem"
+    FULLCHAIN = os.path.join(cert_dir, "fullchain.pem")
+    PRIVKEY = os.path.join(cert_dir, "privkey.pem")
 
 # 服务开关（面板内按需安装；无字段时默认 true 兼容旧部署）
 def is_on(k):
@@ -185,8 +235,11 @@ def sec(k):
         sys.exit(2)
     return v
 
+need_singbox = mode in ("sing-box", "all")
+need_caddy = mode in ("caddy", "all")
+
 SS_METHOD = secrets.get("SS_METHOD") or g("ss_method", "") or os.environ.get("SS_METHOD", "") or "2022-blake3-aes-128-gcm"
-SS_KEY = sec("SS_KEY")
+SS_KEY = secrets.get("SS_KEY", "")
 
 def normalize_ss2022_key(method, key):
     want = 0
@@ -212,21 +265,22 @@ def normalize_ss2022_key(method, key):
         return "", f"SS_KEY 长度错误；{method} 需 base64({want}字节) 密钥，当前解码后 {len(raw)} 字节。请重新生成 SS 密钥"
     return base64.b64encode(raw).decode(), ""
 
-if SVC_SS:
+if need_singbox and SVC_SS:
+    SS_KEY = sec("SS_KEY")
     SS_KEY, msg = normalize_ss2022_key(SS_METHOD, SS_KEY)
     if msg:
         print("ansgo-genconf: " + msg, file=sys.stderr)
         sys.exit(2)
 
-ANYTLS_PASS = sec("ANYTLS_PASS")
-ANYTLS_UUID = sec("ANYTLS_UUID")
+ANYTLS_PASS = sec("ANYTLS_PASS") if (need_singbox and SVC_ANYTLS) else secrets.get("ANYTLS_PASS", "")
+ANYTLS_UUID = sec("ANYTLS_UUID") if (need_singbox and SVC_ANYTLS) else secrets.get("ANYTLS_UUID", "")
 SOCKS_USER = secrets.get("SOCKS_USER", "")
 SOCKS_PASS = secrets.get("SOCKS_PASS", "")
-if SVC_SOCKS and (not SOCKS_USER or not SOCKS_PASS):
+if need_singbox and SVC_SOCKS and (not SOCKS_USER or not SOCKS_PASS):
     print("ansgo-genconf: SOCKS5 启用但缺少 SOCKS_USER/SOCKS_PASS（执行 ansgo-admin regen socks 生成）", file=sys.stderr)
     sys.exit(2)
-NAIVE_USER = sec("NAIVE_USER")
-NAIVE_PASS = sec("NAIVE_PASS")
+NAIVE_USER = sec("NAIVE_USER") if (need_caddy and SVC_NAIVE) else secrets.get("NAIVE_USER", "")
+NAIVE_PASS = sec("NAIVE_PASS") if (need_caddy and SVC_NAIVE) else secrets.get("NAIVE_PASS", "")
 
 # v1.5.26: 多落地服务 anytls 凭证（启用时必需）。
 #   凭证存为 LANDING_<id>_PASS / LANDING_<id>_UUID（由 ansgo-admin regen-landing <id> 生成）。
@@ -266,6 +320,8 @@ def check_port_conflicts():
         if str(L.get("enabled", "false")).lower() in ("true", "1") and L.get("port"):
             lname = L.get("name", L.get("id", "?"))
             add(L.get("port"), f"landing-{L.get('id','?')}({lname})(sing-box)")
+    if has_active_failover():
+        add(SINGBOX_API_PORT, "sing-box-api(127.0.0.1)")
 
     errors = []
     for port, names in ports.items():
@@ -337,16 +393,40 @@ def gen_singbox():
             "users": [{"username": SOCKS_USER, "password": SOCKS_PASS}],
         })
 
-    # v1.5.26: 多落地服务 inbound + outbound + route 规则。
-    #   遍历 landings 数组，每个启用的落地服务：
-    #     - 1 个 anytls inbound:  tag = "landing-in-<id>"
-    #     - 若 remote_enabled: 1 个 outbound: tag = "landing-out-<id>"（shadowsocks 或 socks）
-    #     - 1 条 route 规则:     inbound=[landing-in-<id>] -> outbound=landing-out-<id>
-    #       （remote_enabled=false 时不加 outbound/rule，该落地走 sing-box 默认 direct）
+    # v1.5.26 / v1.7.0: 多落地服务 inbound + outbound + 故障转移 selector + route 规则。
     outbounds = [{"type": "direct", "tag": "direct"}]
+    added_outbounds = {"direct"}
     rules = []
+    failover_used = False
+
+    def ensure_remote_outbound(target_L):
+        tid = str(target_L.get("id", ""))
+        tag = f"landing-out-{tid}"
+        if tag in added_outbounds:
+            return tag
+        rtype = target_L.get("remote_type", "ss") or "ss"
+        rhost = target_L.get("remote_host", "")
+        rport = int(target_L.get("remote_port", 0) or 0)
+        rmethod = target_L.get("remote_method", "2022-blake3-aes-128-gcm") or "2022-blake3-aes-128-gcm"
+        rpass = target_L.get("remote_password", "")
+        if rtype == "socks":
+            outbounds.append({
+                "type": "socks", "tag": tag,
+                "server": rhost, "server_port": rport,
+                "username": target_L.get("remote_user", ""),
+                "password": rpass,
+            })
+        else:  # ss（默认）
+            outbounds.append({
+                "type": "shadowsocks", "tag": tag,
+                "server": rhost, "server_port": rport,
+                "method": rmethod, "password": rpass,
+            })
+        added_outbounds.add(tag)
+        return tag
+
     for L in LANDINGS:
-        if str(L.get("enabled", "false")).lower() not in ("true", "1"):
+        if not _landing_enabled(L):
             continue
         try:
             lport = int(L.get("port", 0))
@@ -365,7 +445,6 @@ def gen_singbox():
                   f"（执行 ansgo-admin regen-landing {lid} 生成）", file=sys.stderr)
             sys.exit(2)
         in_tag = f"landing-in-{lid}"
-        out_tag = f"landing-out-{lid}"
         inbounds.append({
             "type": "anytls", "tag": in_tag,
             "listen": "::", "listen_port": lport,
@@ -377,30 +456,28 @@ def gen_singbox():
             },
         })
         # 远端出口（仅 remote_enabled 且配置完整时生成）
-        r_en = str(L.get("remote_enabled", "false")).lower() in ("true", "1")
-        rtype = L.get("remote_type", "ss") or "ss"
-        rhost = L.get("remote_host", "")
-        try:
-            rport = int(L.get("remote_port", 0) or 0)
-        except (ValueError, TypeError):
-            rport = 0
-        if r_en and rhost and rport:
-            rmethod = L.get("remote_method", "2022-blake3-aes-128-gcm") or "2022-blake3-aes-128-gcm"
-            rpass = L.get("remote_password", "")
-            if rtype == "socks":
+        if _landing_remote_ready(L):
+            out_tag = ensure_remote_outbound(L)
+            chain = resolve_failover_chain(L)
+            if len(chain) >= 2:
+                for tag in chain[1:]:
+                    if tag.startswith("landing-out-"):
+                        tid = tag[len("landing-out-"):]
+                        target_L = LANDING_BY_ID.get(tid)
+                        if target_L and _landing_remote_ready(target_L):
+                            ensure_remote_outbound(target_L)
+                sel_tag = f"landing-failover-{lid}"
                 outbounds.append({
-                    "type": "socks", "tag": out_tag,
-                    "server": rhost, "server_port": rport,
-                    "username": L.get("remote_user", ""),
-                    "password": rpass,
+                    "type": "selector",
+                    "tag": sel_tag,
+                    "outbounds": chain,
+                    "default": chain[0],
+                    "interrupt_existing_connections": False,
                 })
-            else:  # ss（默认）
-                outbounds.append({
-                    "type": "shadowsocks", "tag": out_tag,
-                    "server": rhost, "server_port": rport,
-                    "method": rmethod, "password": rpass,
-                })
-            rules.append({"inbound": [in_tag], "outbound": out_tag})
+                rules.append({"inbound": [in_tag], "outbound": sel_tag})
+                failover_used = True
+            else:
+                rules.append({"inbound": [in_tag], "outbound": out_tag})
         # remote_enabled=false -> 该落地走 direct（不加 outbound/rule，sing-box 默认 direct）
 
     config = {
@@ -408,6 +485,15 @@ def gen_singbox():
         "inbounds": inbounds,
         "outbounds": outbounds,
     }
+    if failover_used:
+        api_secret = sec("SINGBOX_API_SECRET")
+        config["experimental"] = {
+            "clash_api": {
+                "external_controller": f"127.0.0.1:{SINGBOX_API_PORT}",
+                "secret": api_secret,
+                "access_control_allow_origin": ["http://127.0.0.1"],
+            }
+        }
     if rules:
         config["route"] = {"rules": rules}
 
@@ -443,11 +529,17 @@ def gen_singbox():
 # ===================== 生成 Caddyfile =====================
 def disguise_block(val):
     """返回 caddy site block 内的伪装指令（缩进 2 空格的文本）"""
+    val = str(val or "").strip()
     if val.startswith("proxy:"):
-        up = val[len("proxy:"):]
-        import re
-        m = re.match(r'^https?://([^/:]+)', up)
-        host = m.group(1) if m else ""
+        up = val[len("proxy:"):].strip()
+        if not up or any(c.isspace() or ord(c) < 32 or c in '{}#"\'' for c in up):
+            raise ValueError(f"非法的伪装反代 URL（含空白、控制字符或 Caddy 特殊字符）: {up!r}")
+        parsed = urllib.parse.urlparse(up)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(f"非法的伪装反代 URL（须为 http(s):// 且包含合法 host）: {up!r}")
+        host = parsed.hostname
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
         return f"  reverse_proxy {up} {{\n    header_up Host {host}\n  }}\n"
     else:  # page / file / file_server / 其它
         return "  file_server {\n    root /var/www/html\n  }\n"

@@ -277,7 +277,19 @@ if [ "$CERT_MODE" = "manual" ]; then
     /usr/local/bin/ansgo-sync-manual-cert || sync_rc=$?
     case "$sync_rc" in 0|10) ;; *) log "FATAL: manual 证书同步失败"; exit 1;; esac
   elif [ -f "$CERT_FULLCHAIN" ] && [ -f "$CERT_PRIVKEY" ]; then
-    log "使用持久配置中的已有证书副本"
+    if [ "$CERT_FULLCHAIN" != "$CERTDIR/fullchain.pem" ] || [ "$CERT_PRIVKEY" != "$CERTDIR/privkey.pem" ]; then
+      log "从旧挂载路径原子复制 manual 证书到 $CERTDIR/"
+      _tmp_full="$(mktemp "$CERTDIR/.fullchain.XXXXXX")"
+      _tmp_key="$(mktemp "$CERTDIR/.privkey.XXXXXX")"
+      install -m 0644 "$CERT_FULLCHAIN" "$_tmp_full"
+      install -m 0600 "$CERT_PRIVKEY" "$_tmp_key"
+      mv -f "$_tmp_key" "$CERTDIR/privkey.pem"
+      mv -f "$_tmp_full" "$CERTDIR/fullchain.pem"
+      chmod 0644 "$CERTDIR/fullchain.pem"
+      chmod 0600 "$CERTDIR/privkey.pem"
+    else
+      log "使用持久配置中的已有证书副本"
+    fi
   else
     log "FATAL: 未发现 manual 证书，请先在宿主写入固定同步目录"
     exit 1
@@ -323,17 +335,32 @@ else
   exit 1
 fi
 
-# v1.5.10: --no-caddy 模式 caddy 启停逻辑（修复 v1.5.10 的 bug）
-#   v1.5.10 bug：容器重启时即使 naive 已装（svc_naive_enabled=true）也 stop caddy → naive 失效
-#   正确逻辑：caddy_enable=false 且 naive 未装时才不启 caddy；
-#             naive 已装时 caddy 必须启动（naive 依赖 caddy 的 forwardproxy）
-NO_CADDY_MODE=0
-if grep -q '"caddy_enable": "false"' "$CONF" 2>/dev/null; then
-  NO_CADDY_MODE=1
-fi
+# 解析 panel.json 的服务开关（布尔/字符串兼容、缺失键默认值与 Go/ansgo-genconf 对齐）
+entrypoint_parse_services(){
+  python3 - "$1" <<'PYSERV'
+import json, sys
+c = json.load(open(sys.argv[1]))
+def on(k, default):
+    v = c.get(k)
+    if v is None or str(v).strip() == '':
+        v = default
+    return str(v).strip().lower() in ('true', '1')
+caddy_en = on('caddy_enable', 'true')
+naive_on = on('svc_naive_enabled', 'true')
+sb_need = (on('svc_ss_enabled', 'true')
+           or on('svc_anytls_enabled', 'true')
+           or on('svc_socks_enabled', 'false')
+           or any(str(L.get('enabled', 'false')).strip().lower() in ('true', '1')
+                  for L in (c.get('landings') or [])))
+print("NO_CADDY_MODE=" + ("0" if caddy_en else "1"))
+print("NAIVE_ON=" + ("true" if naive_on else "false"))
+print("SB_NEED=" + ("1" if sb_need else "0"))
+PYSERV
+}
+
+# v1.5.10: --no-caddy 模式 caddy 启停逻辑；v1.5.17/v1.5.26: sing-box 按需启停逻辑
+eval "$(entrypoint_parse_services "$CONF")" || { log "FATAL: 解析 panel.json 服务开关失败"; exit 1; }
 if [ "$NO_CADDY_MODE" = 1 ]; then
-  # 检查 naive 是否已启用（从 panel.json 读 svc_naive_enabled）
-  NAIVE_ON=$(grep -o '"svc_naive_enabled": *"[^"]*"' "$CONF" 2>/dev/null | grep -o '"[^"]*"$' | tr -d '"')
   if [ "$NAIVE_ON" = "true" ]; then
     log "--no-caddy 模式但 naive 已启用：启动 caddy（仅听 naive 端口，不碰 80/443）"
     systemctl enable caddy.service 2>/dev/null || true
@@ -351,27 +378,6 @@ else
   systemctl enable caddy.service 2>/dev/null || true
 fi
 
-# v1.5.17: sing-box 自动启停逻辑（修复容器重建后代理服务不自动恢复）
-#   容器重建（docker compose up -d）后 systemd 是全新状态，sing-box.service 默认 disabled，
-#   即使 panel.json 里 svc_*_enabled=true 也不会被拉起 → 用户拉新镜像后代理全断。
-#   genconf 已据 svc 开关生成对应 inbound，此处按"是否有启用的 sing-box 服务"决定启停。
-#   v1.5.26: 判断条件与 Go 端 needSB 一致：
-#     ss/anytls/socks 任一启用 或 landings 数组里有任一 enabled 项 → 需要 sing-box
-SB_NEED=0
-for K in svc_ss_enabled svc_anytls_enabled svc_socks_enabled; do
-  V=$(grep -o "\"$K\": *\"[^\"]*\"" "$CONF" 2>/dev/null | grep -o '"[^"]*"$' | tr -d '"')
-  [ "$V" = "true" ] && SB_NEED=1
-done
-# v1.5.26: landings 数组里是否有 enabled=true（用 python 精确解析，避免粗 grep 误判）
-LAND_EN=$(python3 -c "
-import json
-try:
-    d=json.load(open('$CONF'))
-    print('1' if any(str(L.get('enabled','false')).lower() in ('true','1') for L in d.get('landings',[])) else '0')
-except Exception:
-    print('0')
-" 2>/dev/null || echo 0)
-[ "$LAND_EN" = "1" ] && SB_NEED=1
 if [ "$SB_NEED" = 1 ]; then
   log "检测到启用的 sing-box 服务：enable + restart sing-box"
   systemctl enable sing-box.service 2>/dev/null || true
@@ -379,6 +385,7 @@ if [ "$SB_NEED" = 1 ]; then
   systemctl restart sing-box.service 2>/dev/null || true
 else
   log "无启用的 sing-box 服务：sing-box 保持 disabled（面板内按需安装时再起）"
+  systemctl disable sing-box.service 2>/dev/null || true
 fi
 
 # 首次 acme 安装必须拿到有效证书后才算初始化成功；已有有效证书则跳过签发。

@@ -103,6 +103,28 @@ if grep -q 'Dynu OAuth Client ID' "$INSTALL"; then
 else
   no "OAuth 备选输入丢失"
 fi
+if grep -q '^_sshd_ports(){' "$INSTALL" && ! grep -q 'sys_ports="25' "$INSTALL"; then
+  ok "已移除硬编码非标 SSH 端口（改为动态检测 sshd + 保留 22）"
+else
+  no "install.sh 仍使用硬编码非标 SSH 端口或缺少 _sshd_ports"
+fi
+OUT="$(run_probe --ss-port 22)"
+if printf '%s' "$OUT" | grep -q '系统固定端口冲突'; then
+  ok "--ss-port 22 被校验拒绝（保留 SSH 22 端口）"
+else
+  no "--ss-port 22 未被拒绝"
+fi
+OUT="$(run_probe --ss-port 25999)"
+if printf '%s' "$OUT" | grep -q '需 root 运行'; then
+  ok "--ss-port 25999（非保留端口）被接受"
+else
+  no "--ss-port 25999 被误拒"
+fi
+if grep -q 'socks=%s' "$INSTALL"; then
+  ok "部署确认摘要包含 socks 端口"
+else
+  no "部署确认摘要缺少 socks 端口"
+fi
 
 echo "== G2 可测函数可提取（fnname(){ ... 顶格} 约定）=="
 for FN in ansgo_json_escape ansgo_pct_encode ansgo_ip_check ansgo_verify_elf metal_ensure_panel_json docker_gen_ansgo_env; do

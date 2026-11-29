@@ -67,6 +67,7 @@ mkdir -p "$DST_DIR" || die "无法创建目标目录 $DST_DIR" 1
 # 仅当容器内可用 openssl 时做格式 + 匹配校验，避免坏证书覆盖旧可用证书
 if command -v openssl >/dev/null 2>&1; then
   openssl x509 -in "$SRC_FULL" -noout >/dev/null 2>&1 || die "证书解析失败（非合法 PEM 证书）: $SRC_FULL" 3
+  openssl x509 -in "$SRC_FULL" -noout -checkend 0 >/dev/null 2>&1 || die "证书已过期: $SRC_FULL" 3
   if openssl pkey -in "$SRC_KEY" -noout >/dev/null 2>&1; then
     : # ok
   elif openssl rsa -in "$SRC_KEY" -noout >/dev/null 2>&1; then

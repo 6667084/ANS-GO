@@ -112,11 +112,28 @@ def run(mode, piped, purge, provenance="managed"):
             "var/log/ansgo/upgrade.log",
             "etc/ansgo-cert.status",
         ]
-        if mode == "metal": files.append("etc/ansgo/panel.json")
+        if mode == "metal":
+            files.append("etc/ansgo/panel.json")
+            for extra_bin in ("usr/local/bin/ansgo-upgrade", "usr/local/bin/ansgo-limits",
+                              "etc/systemd/system/ansgo-autoupgrade.service",
+                              "etc/systemd/system/ansgo-autoupgrade.timer"):
+                p = root / extra_bin
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("stub\n")
+            (root / "var/www/html").mkdir(parents=True, exist_ok=True)
+            (root / "var/www/html/user.txt").write_text("user-site\n")
+            (root / "var/www/html/index.html").write_text("<html>user custom page</html>\n")
+            (root / "root/.acme.sh/dnsapi").mkdir(parents=True, exist_ok=True)
+            (root / "root/.acme.sh/dnsapi/dns_dynukey.sh").write_text("# hook\n")
+            (root / "root/.acme.sh/your-domain.com_ecc").mkdir(parents=True, exist_ok=True)
+            (root / "root/.acme.sh/your-domain.com_ecc/fullchain.cer").write_text("cert\n")
+            (root / "root/.acme.sh/other.example.com_ecc").mkdir(parents=True, exist_ok=True)
+            (root / "root/.acme.sh/other.example.com_ecc/fullchain.cer").write_text("other-cert\n")
         if mode == "docker": files.append("etc/ansgo-docker/docker-compose.yml")
         for name in files:
             path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True); path.write_text("example\n")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('{"domain":"your-domain.com"}\n' if name == "etc/ansgo/panel.json" else "example\n")
         before = {}
         for name, body in tuning.items():
             path = root / name; path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +174,19 @@ def run(mode, piped, purge, provenance="managed"):
         if purge:
             for name in ("etc/ansgo-backup","var/lib/ansgo","var/log/ansgo"):
                 assert not (root / name).exists(), name
+        if mode == "metal":
+            # 非 purge 卸载也应同步移除升级脚本、limits 与 autoupgrade units
+            for extra_bin in ("usr/local/bin/ansgo-upgrade", "usr/local/bin/ansgo-limits",
+                              "etc/systemd/system/ansgo-autoupgrade.service",
+                              "etc/systemd/system/ansgo-autoupgrade.timer"):
+                assert not (root / extra_bin).exists(), (purge, extra_bin)
+            # 无论是否 purge，用户自定义 /var/www/html 和其他域名证书都必须保留
+            assert (root / "var/www/html/user.txt").read_text() == "user-site\n"
+            assert (root / "var/www/html/index.html").read_text() == "<html>user custom page</html>\n"
+            assert (root / "root/.acme.sh/other.example.com_ecc/fullchain.cer").read_text() == "other-cert\n"
+            # purge 仅删 ANS-GO 的 dns_dynukey.sh 与配置域名目录
+            assert (root / "root/.acme.sh/dnsapi/dns_dynukey.sh").exists() == (not purge)
+            assert (root / "root/.acme.sh/your-domain.com_ecc").exists() == (not purge)
         actions = calls.read_text()
         assert ("sysctl --system" in actions) == (purge and provenance == "managed")
         assert ("restart systemd-journald" in actions) == (purge and provenance == "managed")

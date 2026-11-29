@@ -14,25 +14,26 @@ extract_fn(){
 eval "$(extract_fn "$PROJECT/install.sh" ansgo_verify_elf)"
 eval "$(extract_fn "$PROJECT/deploy/upgrade.sh" verify_elf)"
 eval "$(extract_fn "$PROJECT/deploy/upgrade.sh" current_version)"
+eval "$(extract_fn "$PROJECT/deploy/upgrade.sh" active_services)"
 eval "$(extract_fn "$PROJECT/deploy/upgrade.sh" write_result)"
 python3 - "$TMP" <<'PY'
 import pathlib,struct,sys
 root=pathlib.Path(sys.argv[1])
 h=bytearray(20);h[:6]=b'\x7fELF\x02\x01';h[18:20]=struct.pack('<H',62)
-for name,body in [('trimpath',b'prefix1.6.2\0'),('buildinfo',b'main.version=1.6.2'),
-                  ('comment',b'// v1.6.2 UI history\n'),('wrong',b'1.5.37\0')]:
+for name,body in [('trimpath',b'prefix1.7.0\0'),('buildinfo',b'main.version=1.7.0'),
+                  ('comment',b'// v1.7.0 UI history\n'),('wrong',b'1.5.37\0')]:
     (root/name).write_bytes(h+body)
 PY
 AARCH=amd64
 for name in trimpath buildinfo; do
-  ansgo_verify_elf "$TMP/$name" amd64 v1.6.2
-  verify_elf "$TMP/$name" v1.6.2
+  ansgo_verify_elf "$TMP/$name" amd64 v1.7.0
+  verify_elf "$TMP/$name" v1.7.0
 done
 for name in comment wrong; do
-  if ansgo_verify_elf "$TMP/$name" amd64 v1.6.2 2>/dev/null; then exit 1; fi
-  if verify_elf "$TMP/$name" v1.6.2 2>/dev/null; then exit 1; fi
+  if ansgo_verify_elf "$TMP/$name" amd64 v1.7.0 2>/dev/null; then exit 1; fi
+  if verify_elf "$TMP/$name" v1.7.0 2>/dev/null; then exit 1; fi
 done
-if ansgo_verify_elf "$TMP/trimpath" arm64 v1.6.2 2>/dev/null; then exit 1; fi
+if ansgo_verify_elf "$TMP/trimpath" arm64 v1.7.0 2>/dev/null; then exit 1; fi
 echo 'PASS ELF: trimpath 与 buildinfo 版本、拒绝历史注释/错误版本/架构'
 printf '{"panel_port":15608,"url_path":"/example/"}\n' > "$TMP/panel.json"
 MODE=metal
@@ -48,6 +49,13 @@ journalctl(){
 journalctl(){ printf '无法读取版本\n'; }
 if current_version "$TMP/panel.json" >/dev/null 2>&1; then exit 1; fi
 echo 'PASS current_version: API 版本、本次 invocation 兜底、未知版本拒绝升级'
+printf '{}\n' > "$TMP/legacy-panel.json"
+LEGACY_SVCS="$(active_services "$TMP/legacy-panel.json" | tr '\n' ',')"
+[ "$LEGACY_SVCS" = "caddy,sing-box,ansgo-panel," ]
+printf '{"caddy_enable":"false","svc_ss_enabled":"false","svc_anytls_enabled":"false","svc_naive_enabled":"false"}\n' > "$TMP/off-panel.json"
+OFF_SVCS="$(active_services "$TMP/off-panel.json" | tr '\n' ',')"
+[ "$OFF_SVCS" = "ansgo-panel," ]
+echo 'PASS active_services: 缺省 ss/anytls/naive/caddy 默认 true，socks 默认 false'
 python3 - "$PROJECT" "$TMP" <<'PYDOCKER'
 import json, os, pathlib, re, shutil, subprocess, sys, tarfile
 project, tmp = map(pathlib.Path, sys.argv[1:])
@@ -126,7 +134,9 @@ if a[0] == 'compose':
         else:
             # 含敏感环境的解析结果只能经 stdout 留在内存，不得落为 compose 文件。
             out(json.dumps({'services': {'ansgo': s['config']}}))
-    elif 'ps' in a: out('fixture-cid')
+    elif 'ps' in a:
+        if s.get('empty_ps'): sys.exit(0)
+        out('fixture-cid')
     elif 'up' in a:
         if '--pull' in a:
             assert s['old'] in [x['id'] for x in s['images']]
@@ -165,7 +175,7 @@ elif a[0] == 'pull':
     if not image(a[1]):
         s['images'].append(dict(id=s['target'],tags=[a[1]],size=410*1024**2)); save()
 elif a[0] == 'exec':
-    if a[2] == 'cat': out('v1.6.2')
+    if a[2] == 'cat': out('v1.7.0')
     elif a[2:4] == ['bash','-c'] and 'curl --noproxy' in a[4] and s.get('fail_http'): sys.exit(15)
 elif a[0] == 'cp': pass
 elif a[0] == 'run':
@@ -222,14 +232,14 @@ def run(name, *, available=1500*M, post=800*M, extras=(), local_target=False,
     root = tmp/name; root.mkdir()
     docker_dir = root/'project'; docker_dir.mkdir()
     compose = docker_dir/'docker-compose.yml'; compose.write_text(text); compose.chmod(mode)
-    (docker_dir/'ansgo.env').write_text('PANEL_PASS=fixture-panel-unique\nDYNU_API_KEY=fixture-dynu-unique\nCERT_MODE='+cert_mode+'\n')
+    (docker_dir/'ansgo.env').write_text('PANEL_PASS=fixture-panel-unique\nDYNU_API_KEY=fixture-dynu-unique\nNO_CADDY=1\nPANEL_PORT=512\nCERT_MODE='+cert_mode+'\n')
     stage = root/'stage'; stage.mkdir()
     (stage/'ansgo-limits').write_text('# fixture\n')
     mem = root/'meminfo'; mem.write_text('MemTotal: 475136 kB\n')
     images = [record('old'), record('foreign','example/other'), *extras]
-    if local_target: images.append(dict(id=ids['target'],tags=['ghcr.io/6667084/ansgo:v1.6.2'],size=410*M))
+    if local_target: images.append(dict(id=ids['target'],tags=['ghcr.io/6667084/ansgo:v1.7.0'],size=410*M))
     cfg = config if config is not None else dict(mem_limit=320*M, environment={
-        'PANEL_PASS':'fixture-panel-unique','DYNU_API_KEY':'fixture-dynu-unique','CERT_MODE':cert_mode,'EXAMPLE':'a$b'},
+        'PANEL_PASS':'fixture-panel-unique','DYNU_API_KEY':'fixture-dynu-unique','NO_CADDY':'1','PANEL_PORT':'512','CERT_MODE':cert_mode,'EXAMPLE':'a$b'},
         logging=dict(driver='json-file',options={}),volumes=[dict(target='/etc/ansgo'),dict(target='/etc/gai.conf')])
     state = dict(images=images, current=ids['old'], old=ids['old'], target=ids['target'],
                  available=available, post_available=post, events=[], config=cfg,stage=str(stage))
@@ -242,7 +252,7 @@ def run(name, *, available=1500*M, post=800*M, extras=(), local_target=False,
         code = code.replace('docker_prepare_compose(){', 'docker_prepare_compose(){\n  local -a COMPOSE=("$REAL_DOCKER" compose)')
     setup = r'''
 STAGE="$1/stage"; DOCKER_DIR="$1/project"; COMPOSE_FILE="$DOCKER_DIR/docker-compose.yml"
-COMPOSE=(docker compose); VER=v1.6.2; RAW=fixture; MODE=docker; AUTO=0
+COMPOSE=(docker compose); VER=v1.7.0; RAW=fixture; MODE=docker; AUTO=0
 MUTATED=0; DONE=0; DOCKER_PAUSED=0; METAL_PAUSED=0; BACKUP=''
 RESULT="$1/result"; LOG="$1/log"; TASK_ID=fixture; TASK_STARTED=1
 say(){ printf '%s\n' "$*"; }
@@ -268,7 +278,7 @@ dl(){ printf '# fixture\n' > "$2"; }
                       '# 用户调优','# 日志注释','# 日志参数注释','# 空映射','# 保留 gai 挂载',
                       '/etc/gai.conf:/etc/gai.conf:ro','mem_limit: 320m','EXAMPLE: a$$b',
                       'memswap_limit: '+str(expected_mem+256*M),'pids_limit: 512','cpu_shares: 512','cpus: 1.0',
-                      'ghcr.io/6667084/ansgo:v1.6.2','/host/manual-certs']:
+                      'ghcr.io/6667084/ansgo:v1.7.0','/host/manual-certs']:
             if token in template and token not in text: continue
             assert token in updated, (name,token,updated)
         assert updated.split('  ansgo:',1)[0] == text.split('  ansgo:',1)[0]
@@ -290,7 +300,7 @@ dl(){ printf '# fixture\n' > "$2"; }
         if real_compose:
             resolved = subprocess.check_output([real_compose,'compose','-f',str(compose),'config','--format','json'],text=True)
             actual = json.loads(resolved)['services']['ansgo']
-            assert actual['image'].endswith(':v1.6.2') and int(actual['mem_limit']) == expected_mem
+            assert actual['image'].endswith(':v1.7.0') and int(actual['mem_limit']) == expected_mem
             assert int(actual['memswap_limit']) == expected_mem+256*M
             assert actual['environment']['EXAMPLE'] == 'a$$b'
             assert actual['environment']['PANEL_PASS'] == 'fixture-panel-unique'
@@ -419,6 +429,9 @@ print('PASS Docker space: 理论不足不删除；共享层实际回收不足时
 if real_compose:
     run('real-config',real_config=True)
     print('PASS real Docker Compose: 原文编辑全过程使用真实解析校验，凭据仍来自 env_file，未启动容器')
+state, result, removed = run('empty-ps', fail='empty_ps')
+assert '未检测到运行中的 ansgo 容器' in result.stdout, result.stdout + result.stderr
+print('PASS Docker preflight: 容器未运行时给出明确启动指引，不静默退出；NO_CADDY=1/短配置值不误触发凭据泄露断言')
 PYDOCKER
 RESULT="$TMP/upgrade.result"
 TASK_ID=example-upgrade-task

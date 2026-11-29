@@ -1,11 +1,24 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/base64"
 	"strings"
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+// dummyBcryptHash 启动时预计算的等代价 bcrypt 哈希，用于在用户名不匹配时
+// 仍执行一次完整 bcrypt 校验，消除用户名枚举时序差异。
+var dummyBcryptHash string
+
+func init() {
+	var seed [32]byte
+	_, _ = rand.Read(seed[:])
+	if h, err := bcrypt.GenerateFromPassword(seed[:], bcrypt.DefaultCost); err == nil {
+		dummyBcryptHash = string(h)
+	}
+}
 
 // genBrypt 生成 bcrypt 哈希（DefaultCost=10）
 func genBcrypt(plain string) (string, error) {

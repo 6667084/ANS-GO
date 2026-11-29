@@ -165,6 +165,7 @@ type landingPatch struct {
 	Password       *string           `json:"password"`
 	RemoteEnabled  *bool             `json:"remote_enabled"`
 	RemoteType     *string           `json:"remote_type"`
+	FailoverID     *string           `json:"failover_id"`
 	SS             *remoteSSPatch    `json:"remote_ss"`
 	Socks          *remoteSocksPatch `json:"remote_socks"`
 	Host           *string           `json:"remote_host"`
@@ -190,6 +191,9 @@ func (p landingPatch) apply(l *LandingService) string {
 	}
 	if p.RemoteType != nil {
 		l.RemoteType = *p.RemoteType
+	}
+	if p.FailoverID != nil {
+		l.FailoverID = strings.TrimSpace(*p.FailoverID)
 	}
 	if l.RemoteType != "ss" && l.RemoteType != "socks" {
 		return "remote_type 必须为 ss 或 socks"
@@ -264,6 +268,41 @@ func (p landingPatch) apply(l *LandingService) string {
 	return validateLandingRemote(l)
 }
 
+func validateAllLandingsFailover(c Config) string {
+	byID := make(map[string]LandingService, len(c.Landings))
+	for _, item := range c.Landings {
+		normalizeLanding(&item)
+		byID[item.ID] = item
+	}
+	for _, l := range c.Landings {
+		fid := strings.TrimSpace(l.FailoverID)
+		if fid == "" {
+			continue
+		}
+		if fid == l.ID {
+			return fmt.Sprintf("落地「%s」的故障转移目标不能指向自身", l.Name)
+		}
+		if fid == "direct" {
+			continue
+		}
+		if !l.RemoteEnabled {
+			continue
+		}
+		target, ok := byID[fid]
+		if !ok {
+			return fmt.Sprintf("落地「%s」指定的故障转移备节点 #%s 不存在", l.Name, fid)
+		}
+		if !target.RemoteEnabled {
+			return fmt.Sprintf("落地「%s」的故障转移备节点「%s」未启用远端出口，请先为备节点配置并启用远端出口（或先解除关联）", l.Name, target.Name)
+		}
+		trial := target
+		if msg := validateLandingRemote(&trial); msg != "" {
+			return fmt.Sprintf("落地「%s」的故障转移备节点「%s」远端配置无效：%s", l.Name, target.Name, msg)
+		}
+	}
+	return ""
+}
+
 type fileSnapshot struct {
 	path   string
 	data   []byte
@@ -288,7 +327,39 @@ func (s fileSnapshot) restore() error {
 	return err
 }
 
-var landingApply = genconfRestartVerify
+func needSingBox(c Config) bool {
+	return c.SvcSSEnabled == "true" || c.SvcAnyTLSEnabled == "true" || c.SvcSocksEnabled == "true" || len(enabledLandings(c)) > 0
+}
+
+func applySingBoxState(need bool) (string, error) {
+	out, gerr := command(binGenConf, "sing-box").CombinedOutput()
+	if gerr != nil {
+		return "", fmt.Errorf("生成配置失败（正式配置未替换，服务未重启）: %w: %s", gerr, strings.TrimSpace(string(out)))
+	}
+	if need {
+		if enOut, err := command("systemctl", "enable", "sing-box").CombinedOutput(); err != nil {
+			return "", commandError("systemctl enable sing-box", enOut, err)
+		}
+		return restartVerify("sing-box")
+	}
+	if stopOut, err := command("systemctl", "stop", "sing-box").CombinedOutput(); err != nil {
+		return "", commandError("systemctl stop sing-box", stopOut, err)
+	}
+	if disOut, err := command("systemctl", "disable", "sing-box").CombinedOutput(); err != nil {
+		return "", commandError("systemctl disable sing-box", disOut, err)
+	}
+	return "inactive", nil
+}
+
+func applySingBoxForCurrentConfig(_ string) (string, error) {
+	c, err := loadConfig()
+	if err != nil {
+		return "", err
+	}
+	return applySingBoxState(needSingBox(c))
+}
+
+var landingApply = applySingBoxForCurrentConfig
 var landingGeneratedPaths = []string{"/etc/sing-box/config.json"}
 
 // ponytail: 最多 32 个落地，全局串行事务足够；调用方持有 configChangeMu。
@@ -362,7 +433,7 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 	if action == "create" && r.Method == "GET" {
 		out := []map[string]any{}
 		for _, l := range c.Landings {
-			out = append(out, landingToMap(l))
+			out = append(out, landingToMapForConfig(c, l))
 		}
 		jwrite(w, 200, map[string]any{"landings": out})
 		return
@@ -414,10 +485,30 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 				secretChange = func() error { return setLandingPassword(p.ID, *p.Password) }
 			}
 		case "delete":
+			for _, other := range c.Landings {
+				if other.ID != p.ID && other.RemoteEnabled && strings.TrimSpace(other.FailoverID) == p.ID {
+					jerr(w, 400, fmt.Sprintf("该落地正被「%s」设为故障转移备节点，请先修改「%s」的故障转移设置", other.Name, other.Name))
+					return
+				}
+			}
 			c.Landings = append(c.Landings[:idx], c.Landings[idx+1:]...)
 			secretChange = func() error { return removeSecretsByPrefix("LANDING_" + p.ID + "_") }
 		case "regen":
 			secretChange = func() error { return generateLandingSecrets(p.ID) }
+		}
+	}
+	if msg := validateAllLandingsFailover(c); msg != "" {
+		jerr(w, 400, msg)
+		return
+	}
+	if hasActiveFailover(c) {
+		ensureSingBoxAPIPort(&c)
+		prevSecretChange := secretChange
+		secretChange = func() error {
+			if err := prevSecretChange(); err != nil {
+				return err
+			}
+			return ensureSingBoxAPISecret()
 		}
 	}
 	if msg := portConflicts(c); msg != "" {
@@ -428,9 +519,10 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		jerr(w, 500, err.Error())
 		return
 	}
+	failoverMgr.NotifyConfigChanged()
 	resp := map[string]any{"ok": true}
 	if action != "delete" {
-		resp["landing"] = landingToMap(c.Landings[idx])
+		resp["landing"] = landingToMapForConfig(c, c.Landings[idx])
 	}
 	jwrite(w, 200, resp)
 }

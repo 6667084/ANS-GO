@@ -159,19 +159,22 @@ with sqlite3.connect(sys.argv[1]+'/etc/ansgo/sessions.db') as db:
 print('PASS prune: 过期会话清理')
 PY
 echo 'PASS backup: 单一 tar.gz、manifest 完整恢复、SQLite 一致快照'
-# 嵌套链接必须递归解引用；循环链接落为占位文件，保证恢复端的无链接约束成立。
+# 嵌套链接必须递归解引用；循环/失效软链应跳过而不伪造文本文件。
 mkdir -p "$ANSGO_ROOT/etc/ansgo/links-root/sub"
 printf 'nested\n' > "$ANSGO_ROOT/etc/ansgo/links-root/sub/nested.txt"
 ln -s sub "$ANSGO_ROOT/etc/ansgo/links-root/alias"
 ln -s .. "$ANSGO_ROOT/etc/ansgo/links-root/sub/back"
-link_archive=$(ansgo_backup links /etc/ansgo/links-root)
+ln -s /nonexistent-ansgo-target "$ANSGO_ROOT/etc/ansgo/links-root/sub/dangling"
+link_archive=$(ansgo_backup links /etc/ansgo/links-root 2>/dev/null)
 rm -rf "$ANSGO_ROOT/etc/ansgo/links-root"
 ansgo_restore "$link_archive"
 grep -q nested "$ANSGO_ROOT/etc/ansgo/links-root/alias/nested.txt"
 [ ! -L "$ANSGO_ROOT/etc/ansgo/links-root/alias" ]
+[ ! -e "$ANSGO_ROOT/etc/ansgo/links-root/sub/back" ]
 [ ! -L "$ANSGO_ROOT/etc/ansgo/links-root/sub/back" ]
-grep -q '链接' "$ANSGO_ROOT/etc/ansgo/links-root/sub/back"
-echo 'PASS backup: 嵌套链接递归解引用、循环链接占位可恢复'
+[ ! -e "$ANSGO_ROOT/etc/ansgo/links-root/sub/dangling" ]
+[ ! -L "$ANSGO_ROOT/etc/ansgo/links-root/sub/dangling" ]
+echo 'PASS backup: 嵌套链接递归解引用、循环/失效链接跳过且不伪造文本文件'
 python3 - "$ANSGO_ROOT" "$ANSGO_LIB" <<'PY'
 import io,json,os,sqlite3,subprocess,sys,tarfile,tempfile
 root,lib=sys.argv[1:]
@@ -295,4 +298,216 @@ for keep in (5, 1):
         (root/('etc/ansgo/sessions.db'+suffix)).touch()
 print('PASS prune: 升级备份 min(2, backup_keep)，其他类别 backup_keep')
 PYCOMPAT
+
+# ---- 回归测试：expired cert 拒绝、chacha20 migrate、lockout prune、ansgo-admin 核心修复、ansgo-cert-issue exit 2 与 status 保留、dns_dynukey ----
+python3 - "$ANSGO_ROOT" "$PROJECT" "$TMP" <<'PYREG'
+import base64, json, os, pathlib, sqlite3, subprocess, sys, time
+root, project, tmp = map(pathlib.Path, sys.argv[1:])
+lib = str(project / 'deploy/ansgo-limits')
+admin = str(project / 'deploy/ansgo-admin')
+sync = str(project / 'deploy/ansgo-sync-manual-cert')
+cert_issue = str(project / 'deploy/ansgo-cert-issue.sh')
+dns_hook = str(project / 'deploy/dns_dynukey.sh')
+
+# 1. ansgo-sync-manual-cert 拒绝过期证书
+ca_dir = tmp / 'expired-ca'
+ca_dir.mkdir()
+(ca_dir / 'index.txt').write_text('')
+(ca_dir / 'serial').write_text('01\n')
+(ca_dir / 'ca.cnf').write_text(f"""[ca]
+default_ca = CA_default
+[CA_default]
+dir = {ca_dir}
+database = $dir/index.txt
+serial = $dir/serial
+new_certs_dir = $dir
+default_md = sha256
+policy = policy_any
+[policy_any]
+commonName = supplied
+""")
+subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes',
+                '-keyout',str(ca_dir/'ca.key'),'-out',str(ca_dir/'ca.crt'),
+                '-days','365','-subj','/CN=TestCA'], check=True, capture_output=True)
+subprocess.run(['openssl','req','-new','-newkey','rsa:2048','-nodes',
+                '-keyout',str(ca_dir/'srv.key'),'-out',str(ca_dir/'srv.csr'),
+                '-subj','/CN=your-domain.com'], check=True, capture_output=True)
+subprocess.run(['openssl','ca','-batch','-config',str(ca_dir/'ca.cnf'),
+                '-cert',str(ca_dir/'ca.crt'),'-keyfile',str(ca_dir/'ca.key'),
+                '-startdate','20200101000000Z','-enddate','20200102000000Z',
+                '-in',str(ca_dir/'srv.csr'),'-out',str(ca_dir/'srv.crt')], check=True, capture_output=True)
+(root / 'host/manual-certs/fullchain.pem').write_bytes((ca_dir / 'srv.crt').read_bytes())
+(root / 'host/manual-certs/privkey.pem').write_bytes((ca_dir / 'srv.key').read_bytes())
+r = subprocess.run(['bash', sync], env={**os.environ, 'ANSGO_ROOT': str(root), 'ANSGO_LIB': lib},
+                   capture_output=True, text=True)
+assert r.returncode == 3 and '过期' in r.stderr, (r.returncode, r.stdout, r.stderr)
+print('PASS cert-sync: 拒绝已过期源证书')
+
+# 2. ansgo_migrate 处理 2022-blake3-chacha20-poly1305 (32B) 及带空白的 SS_KEY
+conf = root / 'etc/ansgo/panel.json'
+secrets = root / 'etc/ansgo/secrets.env'
+k32 = base64.b64encode(bytes(range(32))).decode()
+conf.write_text(json.dumps(dict(svc_ss_enabled='true', ss_method='2022-blake3-chacha20-poly1305', landings=[])))
+secrets.write_text(f'SS_METHOD=2022-blake3-chacha20-poly1305\nSS_KEY=  {k32.rstrip("=")}  \n')
+subprocess.run(['bash', '-ec', 'source "$1"; ansgo_migrate "$2" "$3"', '_', lib, str(conf), str(secrets)], check=True)
+sec_map = dict(line.split('=', 1) for line in secrets.read_text().splitlines() if '=' in line)
+assert sec_map['SS_KEY'] == k32, sec_map
+print('PASS migration: chacha20-poly1305 32 字节校验与 SS_KEY 空白规范化')
+
+# 3. ansgo-admin prune SQLite lockout 精确清理（不误删近期未锁定失败计数）
+db_path = root / 'etc/ansgo/sessions.db'
+if db_path.exists(): db_path.unlink()
+now = int(time.time())
+with sqlite3.connect(db_path) as db:
+    db.execute('CREATE TABLE sessions(token TEXT PRIMARY KEY, expires INTEGER)')
+    db.execute('CREATE TABLE lockout(ip TEXT PRIMARY KEY, fails INTEGER, locked_until INTEGER, updated INTEGER NOT NULL DEFAULT 0)')
+    db.execute("INSERT INTO lockout VALUES('recent-fail', 3, 0, ?)", (now - 60,))
+    db.execute("INSERT INTO lockout VALUES('stale-fail', 2, 0, ?)", (now - 7200,))
+    db.execute("INSERT INTO lockout VALUES('expired-lock', 5, ?, ?)", (now - 10, now - 600))
+    db.execute("INSERT INTO lockout VALUES('active-lock', 5, ?, ?)", (now + 600, now))
+subprocess.run(['bash', admin, 'prune', '--yes'],
+               env={**os.environ, 'ANSGO_ROOT': str(root), 'ANSGO_LIB': lib}, check=True, capture_output=True)
+with sqlite3.connect(db_path) as db:
+    ips = {row[0] for row in db.execute('SELECT ip FROM lockout')}
+assert ips == {'recent-fail', 'active-lock'}, ips
+print('PASS prune: SQLite lockout 保留近期未锁定失败计数与有效锁定，仅清过期项')
+
+# 4. ansgo-admin: AES-256 regen ss 32B & 失败回滚、manual cert status、unpaired OAuth、info URI、panel-port/firewall 校验、group2 status
+mock_bin = tmp / 'admin-mock-bin'
+mock_bin.mkdir()
+(mock_bin / 'ansgo-genconf').write_text('#!/bin/sh\n[ "${TEST_FAIL_GENCONF:-0}" = 1 ] && exit 1\nexit 0\n')
+(mock_bin / 'ansgo-genconf').chmod(0o755)
+(mock_bin / 'systemctl').write_text('#!/bin/sh\nexit 0\n')
+(mock_bin / 'systemctl').chmod(0o755)
+custom_cert = root / 'etc/custom-certs/fullchain.pem'
+custom_cert.parent.mkdir(parents=True, exist_ok=True)
+custom_cert.write_bytes((ca_dir / 'ca.crt').read_bytes())
+conf.write_text(json.dumps({
+    'domain': 'your-domain.com', 'server_ip': '203.0.113.7', 'panel_title': '节点 A',
+    'panel_port': 15608, 'ss_port': 23456, 'anytls_port': 8443, 'socks_port': 10808, 'naive_port': 44333,
+    'ss_method': '2022-blake3-aes-256-gcm', 'svc_ss_enabled': 'true', 'svc_anytls_enabled': 'false',
+    'svc_socks_enabled': 'false', 'svc_naive_enabled': 'true', 'caddy_enable': 'true',
+    'cert_mode': 'manual', 'cert_fullchain': '/etc/custom-certs/fullchain.pem', 'cert_privkey': '/etc/custom-certs/privkey.pem',
+    'dynu_client_id': 'only-id', 'dynu_secret': '',
+    'landings': [{'id': '1', 'name': '东京 #1', 'enabled': True, 'port': 24001, 'remote_enabled': False}]
+}))
+secrets.write_text(f'SS_METHOD=2022-blake3-aes-256-gcm\nSS_KEY={k32}\nANYTLS_PASS=atp\nNAIVE_USER=nu\nNAIVE_PASS=np\nLANDING_1_PASS=lp1\n')
+admin_env = {**os.environ, 'ANSGO_ROOT': str(root), 'ANSGO_LIB': lib, 'PATH': str(mock_bin) + os.pathsep + os.environ['PATH']}
+# regen ss -> 32B
+subprocess.run(['bash', admin, 'regen', 'ss'], env=admin_env, check=True, capture_output=True)
+new_k = dict(line.split('=', 1) for line in secrets.read_text().splitlines() if '=' in line)['SS_KEY']
+assert len(base64.b64decode(new_k)) == 32 and new_k != k32
+# regen ss 失败回滚 secrets.env
+before_sec = secrets.read_text()
+r = subprocess.run(['bash', admin, 'regen', 'ss'], env={**admin_env, 'TEST_FAIL_GENCONF': '1'}, capture_output=True, text=True)
+assert r.returncode != 0 and secrets.read_text() == before_sec
+# cert status manual
+r = subprocess.run(['bash', admin, 'cert', 'status'], env=admin_env, check=True, capture_output=True, text=True)
+assert 'manual' in r.stdout and 'custom-certs/fullchain.pem' in r.stdout and '剩余天数:' in r.stdout, r.stdout
+# cert issue unpaired OAuth
+r = subprocess.run(['bash', admin, 'cert', 'issue'], env=admin_env, capture_output=True, text=True)
+assert r.returncode != 0 and '成对' in r.stderr, r.stderr
+# info URI
+r = subprocess.run(['bash', admin, 'info'], env=admin_env, check=True, capture_output=True, text=True)
+assert '@203.0.113.7:23456#节点_A-SS' in r.stdout, r.stdout
+assert '@your-domain.com:44333#节点_A-NV' in r.stdout, r.stdout
+assert 'AnyTLS' not in r.stdout and 'SOCKS5' not in r.stdout, r.stdout
+assert '@203.0.113.7:24001/?sni=your-domain.com#节点_A-LD-东京__1' in r.stdout, r.stdout
+# panel-port conflict & range
+assert subprocess.run(['bash', admin, 'panel-port', '70000'], env=admin_env, capture_output=True).returncode != 0
+assert subprocess.run(['bash', admin, 'panel-port', '23456'], env=admin_env, capture_output=True).returncode != 0
+# firewall invalid port
+assert subprocess.run(['bash', admin, 'firewall', 'open', 'abc'], env=admin_env, capture_output=True).returncode != 0
+assert subprocess.run(['bash', admin, 'firewall', 'close', '70000'], env=admin_env, capture_output=True).returncode != 0
+# group2 status reads secrets.env
+r = subprocess.run(['bash', admin, 'group2', 'status'], env=admin_env, check=True, capture_output=True, text=True)
+assert 'LANDING_1_PASS=lp1' in r.stdout, r.stdout
+print('PASS admin: AES-256 regen 与回滚、manual cert status、OAuth 成对校验、info URI、端口校验、group2 status')
+
+# 5. ansgo-cert-issue.sh: acme.sh exit 2 有效本地证书继续安装 + FAILED 具体原因不被 trap 覆盖
+ci_dir = tmp / 'cert-issue-test'
+ci_acme = ci_dir / 'acme'
+ci_deploy = ci_dir / 'deploy'
+ci_certdir = ci_dir / 'ssl'
+ci_acme.mkdir(parents=True)
+ci_deploy.mkdir(parents=True)
+ci_certdir.mkdir(parents=True)
+(ci_deploy / 'ansgo-cert-reload').write_text('#!/bin/sh\nexit 0\n')
+(ci_deploy / 'ansgo-cert-reload').chmod(0o755)
+(ci_deploy / 'dns_dynukey.sh').write_text('# stub\n')
+(ci_acme / 'your-domain.com_ecc').mkdir()
+(ci_acme / 'your-domain.com_ecc/fullchain.cer').write_bytes((ca_dir / 'ca.crt').read_bytes())
+(ci_acme / 'your-domain.com_ecc/your-domain.com.key').write_bytes((ca_dir / 'ca.key').read_bytes())
+fake_acme = ci_acme / 'acme.sh'
+fake_acme.write_text(r'''#!/bin/sh
+case "$1" in
+  --set-default-ca|--register-account) exit 0 ;;
+  --issue) exit "${TEST_ACME_ISSUE_RC:-2}" ;;
+  --install-cert)
+    [ "${TEST_ACME_INSTALL_FAIL:-0}" = 1 ] && exit 1
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --key-file) cp "$ACME_HOME/your-domain.com_ecc/your-domain.com.key" "$2"; shift 2 ;;
+        --fullchain-file) cp "$ACME_HOME/your-domain.com_ecc/fullchain.cer" "$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    exit 0 ;;
+esac
+exit 0
+''')
+fake_acme.chmod(0o755)
+ci_status = ci_dir / 'cert.status'
+ci_env = {
+    **os.environ, 'ANSGO_ROOT': str(root), 'ANSGO_LIB': lib,
+    '_ANSGO_CERT_TIMED': '1', '_ANSGO_CERT_LOCK_HELD': '1',
+    'DOMAIN': 'your-domain.com', 'EMAIL': 'admin@your-domain.com',
+    'DYNU_API_KEY': 'fake-key', 'CERTDIR': str(ci_certdir),
+    'STATUS_FILE': str(ci_status), 'ACME_HOME': str(ci_acme), 'ACME': str(fake_acme),
+    'CERT_LOG': str(ci_dir / 'cert.log'), 'LOCK_FILE': str(ci_dir / 'cert.lock'),
+    'ANSGO_DEPLOY_DIR': str(ci_deploy), 'ANSGO_RELOAD_BIN': str(ci_dir / 'reload-bin'),
+}
+if ci_status.exists(): ci_status.unlink()
+r = subprocess.run(['bash', cert_issue], env={**ci_env, 'TEST_ACME_ISSUE_RC': '2'}, capture_output=True, text=True)
+assert r.returncode == 0 and ci_status.read_text().strip() == 'SUCCESS_A', (
+    r.returncode, r.stdout, r.stderr,
+    ci_status.read_text() if ci_status.exists() else '',
+    (ci_dir / 'cert.log').read_text() if (ci_dir / 'cert.log').exists() else '',
+)
+# install-cert 失败时保留 FAILED:install-cert，不被 trap 覆盖为 FAILED:exit-1
+ci_status.unlink()
+r = subprocess.run(['bash', cert_issue], env={**ci_env, 'TEST_ACME_ISSUE_RC': '0', 'TEST_ACME_INSTALL_FAIL': '1'}, capture_output=True, text=True)
+assert r.returncode != 0 and ci_status.read_text().strip() == 'FAILED:install-cert', ci_status.read_text()
+# exit 2 但本地证书过期 -> 失败且保留 FAILED
+ci_status.unlink()
+(ci_acme / 'your-domain.com_ecc/fullchain.cer').write_bytes((ca_dir / 'srv.crt').read_bytes())
+r = subprocess.run(['bash', cert_issue], env={**ci_env, 'TEST_ACME_ISSUE_RC': '2'}, capture_output=True, text=True)
+assert r.returncode != 0 and ci_status.read_text().strip() == 'FAILED', ci_status.read_text()
+print('PASS cert-issue: acme exit 2 本地有效证书继续安装；过期/install-cert 失败保留具体 FAILED 状态')
+
+# 6. dns_dynukey.sh: set -u 兼容 + 精确匹配 "statusCode":200
+hook_test = f'''
+set -eu
+_err(){{ echo "ERR: $*" >&2; }}
+_info(){{ :; }}
+_debug(){{ :; }}
+_debug2(){{ :; }}
+_contains(){{ case "$1" in *"$2"*) return 0;; *) return 1;; esac; }}
+_readaccountconf_mutable(){{ echo ""; }}
+_saveaccountconf_mutable(){{ :; }}
+_egrep_o(){{ grep -Eo "$1"; }}
+_math(){{ echo $(($1 $2 $3)); }}
+_get(){{ echo '{{"statusCode":200,"id":99,"domainName":"example.com"}}'; }}
+_post(){{ echo "$TEST_POST_RESP"; }}
+. "{dns_hook}"
+DYNU_API_KEY=fake
+_dynukey_rest GET "dns/getroot/example.com"
+TEST_POST_RESP='{{"statusCode":500,"id":200123}}'
+if dns_dynukey_add _acme-challenge.example.com txtval 2>/dev/null; then exit 1; fi
+TEST_POST_RESP='{{"statusCode":200,"id":123}}'
+dns_dynukey_add _acme-challenge.example.com txtval
+'''
+subprocess.run(['sh', '-c', hook_test], check=True)
+print('PASS dns_dynukey: set -u 下 _data 可选，精确匹配 "statusCode":200 拒绝含 200 的错误响应')
+PYREG
 printf 'ALL PRUNE/LIMITS TESTS PASSED\n'

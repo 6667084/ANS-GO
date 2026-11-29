@@ -6,15 +6,27 @@ ansgo_log_trim(){
   [ -f "$file" ] || return 0
   size=$(wc -c < "$file")
   if [ "$size" -gt 1048576 ]; then
-    # 原地裁剪，保持已打开的 append fd 和兼容软链接有效。
-    python3 - "$file" <<'PY'
-import sys
-with open(sys.argv[1], 'r+b') as f:
-    f.seek(-262144, 2)
-    data = f.read()
-    f.seek(0)
-    f.write(data)
-    f.truncate()
+    # 原地裁剪并加独立文件锁，保持已打开的 append fd 和兼容软链接有效，防止并发 seek 越界。
+    python3 - "$file" "${ANSGO_ROOT:-}" <<'PY'
+import fcntl, hashlib, os, sys, tempfile
+p, root = sys.argv[1], sys.argv[2]
+real = os.path.realpath(p)
+log_dir = root + '/var/log/ansgo'
+lock_dir = log_dir if os.path.isdir(log_dir) else tempfile.gettempdir()
+lock_path = os.path.join(lock_dir, '.ansgo-trim-' + hashlib.sha256(real.encode()).hexdigest()[:16] + '.lock')
+with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600), 'a+') as lf:
+    fcntl.flock(lf, fcntl.LOCK_EX)
+    if not os.path.isfile(p):
+        sys.exit(0)
+    with open(p, 'r+b') as f:
+        size = os.fstat(f.fileno()).st_size
+        if size > 1048576:
+            keep = min(size, 262144)
+            f.seek(size - keep)
+            data = f.read(keep)
+            f.seek(0)
+            f.write(data)
+            f.truncate()
 PY
   fi
 }
@@ -113,15 +125,15 @@ Environment=GOMEMLIMIT=${gomem}MiB
 LimitNOFILE=65535
 EOF
     then rm -rf "$tmp"; return 1; fi
-    python3 - "$tmp/limits" <<'PYHASH'
+    if ! python3 - "$tmp/limits" <<'PYHASH'
 import hashlib, sys
 p = sys.argv[1]
 body = open(p, 'rb').read()
 with open(p, 'wb') as f:
     f.write(b'# ansgo-hash: '+hashlib.sha256(body).hexdigest().encode()+b'\n'+body)
 PYHASH
-    [ "$?" = 0 ] || { rm -rf "$tmp"; return 1; }
-    chmod 644 "$tmp/limits"
+    then rm -rf "$tmp"; return 1; fi
+    chmod 644 "$tmp/limits" || { rm -rf "$tmp"; return 1; }
     mv "$tmp/limits" "$file" || { rm -rf "$tmp"; return 1; }
     rm -rf "$tmp"
   done
@@ -248,10 +260,10 @@ if os.path.exists(secrets):
     data.setdefault('SOCKS_USER', os.urandom(6).hex())
     data.setdefault('SOCKS_PASS', os.urandom(12).hex())
     method = data.get('SS_METHOD', d.get('ss_method','2022-blake3-aes-128-gcm'))
-    want = 16 if method.startswith('2022-blake3-aes-128') else 32 if method.startswith('2022-blake3-aes-256') else 0
+    want = 16 if method.startswith('2022-blake3-aes-128') else 32 if (method.startswith('2022-blake3-aes-256') or method == '2022-blake3-chacha20-poly1305') else 0
     if want and str(d.get('svc_ss_enabled','true')).lower() == 'true':
         try:
-            key = data.get('SS_KEY','').replace('-','+').replace('_','/')
+            key = data.get('SS_KEY','').strip().replace('-','+').replace('_','/')
             raw = base64.b64decode(key+'='*((-len(key))%4), validate=True)
             if len(raw) != want: raise ValueError()
         except ValueError:
@@ -335,15 +347,12 @@ def copy_sqlite(src, dest):
     shutil.copymode(src, dest)
 
 def copy_no_links(src, dest, ancestors=()):
-    """复制为可安全恢复的普通文件树；链接解引用且阻止目录循环。"""
+    """复制为可安全恢复的普通文件树；链接解引用，跳过失效/循环软链与特殊文件。"""
     st = os.lstat(src)
     if stat.S_ISLNK(st.st_mode):
         target = os.path.realpath(src)
         if not os.path.exists(target) or target in ancestors:
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, 'w') as f:
-                f.write('失效链接或循环链接: '+target+'\n')
-            os.chmod(dest, 0o600)
+            print('跳过失效或循环链接: '+src, file=sys.stderr)
             return False
         return copy_no_links(target, dest, ancestors + (target,))
     if stat.S_ISDIR(st.st_mode):
@@ -358,11 +367,8 @@ def copy_no_links(src, dest, ancestors=()):
         shutil.copystat(src, dest, follow_symlinks=False)
         return False
     if not stat.S_ISREG(st.st_mode):
-        # 恢复端只接受普通文件；FIFO/设备文件不能触碰，跳过并由 manifest 标记。
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, 'w') as f:
-            f.write('跳过特殊文件: '+src+'\n')
-        os.chmod(dest, 0o600)
+        # 恢复端只接受普通文件；FIFO/设备文件不能触碰，直接跳过。
+        print('跳过特殊文件: '+src, file=sys.stderr)
         return False
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     if is_sqlite(src):
@@ -375,10 +381,11 @@ with tempfile.TemporaryDirectory(prefix='.ansgo-backup-', dir=base) as tmp:
     entries = []
     for path in paths:
         src = root+path
-        entries.append(dict(path=path.lstrip('/'), exists=os.path.lexists(src), kind=('dir' if os.path.isdir(src) else 'file')))
-        if not os.path.lexists(src): continue
         dest = tmp+'/files'+path
-        copy_no_links(src, dest)
+        if os.path.lexists(src):
+            copy_no_links(src, dest)
+        copied = os.path.lexists(dest)
+        entries.append(dict(path=path.lstrip('/'), exists=copied, kind=('dir' if os.path.isdir(dest) else 'file')))
     with open(tmp+'/manifest.json','w') as f: json.dump(entries, f)
     archive = tmp+'/backup.tar.gz'
     with tarfile.open(archive, 'w:gz') as tar:

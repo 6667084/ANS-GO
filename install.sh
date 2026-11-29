@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ANS-GO 一键部署脚本 (install.sh)   v1.6.2
+# ANS-GO 一键部署脚本 (install.sh)   v1.7.0
 #   交互式：bash install.sh          （主菜单：安装/卸载/彻底卸载/落地）
 #   带参数：bash install.sh --domain ... --dynu-key ... --non-interactive
 #   Docker：bash install.sh --domain ... --docker --non-interactive
@@ -8,7 +8,7 @@
 #           bash install.sh --uninstall --purge   # 彻底删除配置/卷/镜像
 #
 # 所有资源取自本仓库 GitHub / 官方上游：
-#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.6.2/deploy/
+#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.7.0/deploy/
 #   面板二进制    -> github.com/6667084/ANS-GO/releases/download/$VER/ansgo-panel-linux-<arch>
 #   sing-box      -> SagerNet 官方 release（多架构）
 #   caddy(naive) -> klzgrad/forwardproxy 源码 + xcaddy 编译（Docker 内）或本项目预编译产物
@@ -86,13 +86,13 @@ readtty(){ # 从 /dev/tty 读一行（curl|bash 下 stdin 被管道占用时的�
 }
 
 REPO="6667084/ANS-GO"
-RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.6.2/deploy}"
+RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.7.0/deploy}"
 RAW="${RAW%/}"
 REL="${ANSGO_REL_BASE:-https://github.com/${REPO}/releases/download}"
 REL="${REL%/}"
 RELEASE_API="${ANSGO_RELEASE_API:-https://api.github.com/repos/${REPO}/releases/tags}"
 RELEASE_API="${RELEASE_API%/}"
-VER="v1.6.2"         # 面板二进制 release tag（install.sh 脚本本体 v1.6.0：--panel-title/--server-ip 安装参数 + ACME 引导精简）
+VER="v1.7.0"         # 面板二进制 release tag（install.sh 脚本本体 v1.7.0）
 # 架构映射（uname -m -> 下载用后缀）；用 case 避免关联数组在 set -u 下的 unbound variable 陷阱
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -103,7 +103,7 @@ esac
 
 # ---- 默认值 ----
 # v1.5.12: 所有端口默认空（未指定），在 validate_inputs 后随机生成（10000-65535，
-#   避开 80/443/25822/互相冲突/已占用）。用户通过 --ss-port 等参数可显式指定。
+#   避开 22/80/443/当前 SSH 端口/互相冲突/已占用）。用户通过 --ss-port 等参数可显式指定。
 DOMAIN="" DYNU_KEY="" DYNU_CID="" DYNU_SECRET="" EMAIL=""
 SS_PORT="" ANYTLS_PORT="" SOCKS_PORT="" NAIVE_PORT="" PANEL_PORT=""
 PANEL_USER="admin" DISGUISE_PANEL="proxy:https://example.com" DISGUISE_NAIVE="proxy:https://example.com"
@@ -396,6 +396,18 @@ PYPREFLIGHT
   fi
 }
 
+# 动态检测当前 sshd 监听端口（ss 优先，回退 sshd_config），避免随机端口或显式配置冲突
+_sshd_ports(){
+  local out=""
+  if command -v ss >/dev/null 2>&1; then
+    out="$(ss -tlnp 2>/dev/null | awk '/sshd/{sub(/.*:/, "", $4); if ($4 ~ /^[0-9]+$/) print $4}' | sort -u | tr '\n' ' ')" || out=""
+  fi
+  if [ -z "$out" ] && [ -r /etc/ssh/sshd_config ]; then
+    out="$(awk 'tolower($1)=="port" && $2~/^[0-9]+$/ {print $2}' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sort -u | tr '\n' ' ')" || out=""
+  fi
+  printf '%s' "${out% }"
+}
+
 # =============================================================================
 # 参数校验（v1.5.5 新增）
 #   仅对「带参数安装/部署」场景校验；--uninstall / --landing / --purge 跳过
@@ -453,11 +465,12 @@ validate_inputs(){
     fi
   done
 
-  # 端口冲突校验：四个可配端口互相不得重复，且不得占用 caddy/SSH 固定端口
-  #   80=caddy HTTP 跳转，443=caddy :443 伪装站，25822=SSH 加固后端口（如启用）
-  #   v1.5.10: --no-caddy 模式下 caddy 不监听 80/443，故不保留这两个端口（让用户可自由用）
-  local sys_ports="25822"
-  [ "$NO_CADDY" = 0 ] && sys_ports="80 443 25822"
+  # 端口冲突校验：可配端口互相不得重复，且不得占用 caddy/SSH 系统端口
+  #   22 及当前 sshd 监听端口=SSH，80/443=caddy（--no-caddy 模式下不保留 80/443）
+  local ssh_ports=""
+  ssh_ports="$(_sshd_ports)"
+  local sys_ports="22${ssh_ports:+ $ssh_ports}"
+  [ "$NO_CADDY" = 0 ] && sys_ports="80 443 $sys_ports"
   local conf_ports=()
   for p in SS_PORT ANYTLS_PORT SOCKS_PORT NAIVE_PORT PANEL_PORT; do
     port="${!p:-}"; [ -n "$port" ] || continue
@@ -704,18 +717,23 @@ EOF
 #   未通过 --ss-port/--anytls-port/--naive-port/--panel-port 指定的端口，
 #   在 10000-65535 范围随机生成。避免以下端口：
 #     - 80/443（caddy 固定端口，--no-caddy 模式下除外）
-#     - 25822（SSH 加固后端口）
+#     - 22 及当前 sshd 监听端口
 #     - 已被占用的端口（ss -tln 检测）
 #     - 已为本部署其它服务选用的端口（互斥）
 # =============================================================================
 _rand_port_used=" "   # 本次部署已选端口（空格分隔），避免互相冲突
-_sys_busy_ports(){ echo "25822"; [ "$NO_CADDY" = 0 ] && echo "80 443"; }
+_sys_busy_ports(){
+  local ssh_p; ssh_p="$(_sshd_ports)"
+  printf '22\n'
+  if [ -n "$ssh_p" ]; then printf '%s\n' $ssh_p; fi
+  [ "$NO_CADDY" = 0 ] && printf '80\n443\n'
+}
 _listening_ports(){ ss -tln 2>/dev/null | awk 'NR>1{print $4}' | sed 's/.*://' | sort -u; }
 rand_port(){
   # 在 10000-65535 随机生成一个未冲突端口
   local busy sys_used p
   busy="$( { _listening_ports; echo "$_rand_port_used" | tr ' ' '\n'; } | sort -u )"
-  sys_used="$(_sys_busy_ports)"
+  sys_used="$(_sys_busy_ports | sort -u)"
   while :; do
     p=$(( (RANDOM << 15 | RANDOM) % 55536 + 10000 ))  # 10000-65535
     # 跳过系统保留 / 已监听 / 本次已选
@@ -907,23 +925,44 @@ do_uninstall(){
       rm -f "/etc/systemd/system/$s.service"
       rm -f "/etc/systemd/system/multi-user.target.wants/$s.service"
     done
+    rm -f /etc/systemd/system/ansgo-autoupgrade.service \
+          /etc/systemd/system/ansgo-autoupgrade.timer
     systemctl daemon-reload 2>/dev/null || true
     log "[裸金属] 移除管理二进制 + 脚本..."
     rm -f /usr/local/bin/ansgo-panel /usr/local/bin/ansgo-admin \
           /usr/local/bin/ansgo-genconf /usr/local/bin/ansgo-cert-reload \
           /usr/local/bin/ansgo-cert-issue.sh /usr/local/bin/ansgo-sync-manual-cert \
-          /usr/local/bin/ansgo-landing.sh /usr/local/bin/dns_dynukey.sh
+          /usr/local/bin/ansgo-landing.sh /usr/local/bin/dns_dynukey.sh \
+          /usr/local/bin/ansgo-limits /usr/local/bin/ansgo-upgrade
     if [ "$PURGE" = 1 ]; then
       log "[裸金属] --purge：移除代理二进制 + 配置/密钥/证书/备份/调优..."
+      local _purge_domain=""
+      if [ -f /etc/ansgo/panel.json ] && command -v python3 >/dev/null 2>&1; then
+        _purge_domain=$(python3 - /etc/ansgo/panel.json <<'PYDOM' 2>/dev/null || true
+import json, re, sys
+try:
+    d = str(json.load(open(sys.argv[1])).get("domain", "")).strip()
+    if d and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*[A-Za-z0-9]", d) and ".." not in d:
+        print(d)
+except Exception:
+    pass
+PYDOM
+)
+      fi
       rm -f /usr/local/bin/sing-box /usr/local/bin/caddy
-      rm -rf /etc/ansgo /etc/ssl/ansgo /etc/sing-box /etc/caddy /var/www/html
-      rm -rf /root/.acme.sh /etc/ansgo-deploy
+      rm -rf /etc/ansgo /etc/ssl/ansgo /etc/sing-box /etc/caddy /etc/ansgo-deploy
+      # 仅清理 ANS-GO 自身写入的伪装页与 ACME 钩子/对应域名证书，不误删用户网站或其他域名证书
+      if [ -f /var/www/html/index.html ] && [ ! -L /var/www/html/index.html ] &&
+         grep -E 'managed-by:[[:space:]]*ansgo|ANS-GO' /var/www/html/index.html >/dev/null 2>&1; then
+        rm -f /var/www/html/index.html
+      fi
+      rm -f /root/.acme.sh/dnsapi/dns_dynukey.sh
+      if [ -n "$_purge_domain" ]; then
+        rm -rf "/root/.acme.sh/${_purge_domain}_ecc"
+      fi
       rm -rf /etc/systemd/system/ansgo-panel.service.d \
              /etc/systemd/system/caddy.service.d \
              /etc/systemd/system/sing-box.service.d
-      rm -f /etc/systemd/system/ansgo-autoupgrade.service \
-            /etc/systemd/system/ansgo-autoupgrade.timer \
-            /usr/local/bin/ansgo-limits /usr/local/bin/ansgo-upgrade
       log "[裸金属] 配置/密钥/证书/备份/调优已彻底删除"
     else
       log "[裸金属] 配置保留在 /etc/ansgo/ /etc/ssl/ansgo/（--purge 可彻底删）"
@@ -1095,9 +1134,26 @@ do_docker_deploy(){
   done
   [ "$ready" = 1 ] || { err "证书签发或面板启动失败：docker logs ansgo；docker exec ansgo cat /var/log/ansgo/cert-issue.log"; exit 1; }
 
-  # 读取容器内实际 url_path（卷已存在时可能与此处生成的不一致）
-  local ACTUAL_PATH
-  ACTUAL_PATH=$(docker exec ansgo python3 -c 'import json;print(json.load(open("/etc/ansgo/panel.json")).get("url_path","/"))' 2>/dev/null || echo "$URL_PATH")
+  # 读取容器内实际配置（卷已存在时可能与本次随机值不一致）
+  local ACTUAL_PORT="$PANEL_PORT" ACTUAL_PATH="$URL_PATH" ACTUAL_USER="$PANEL_USER" ACTUAL_DOMAIN="$DOMAIN"
+  local ACTUAL_SS="$SS_PORT" ACTUAL_ANYTLS="$ANYTLS_PORT" ACTUAL_SOCKS="$SOCKS_PORT" ACTUAL_NAIVE="$NAIVE_PORT"
+  read -r ACTUAL_PORT ACTUAL_PATH ACTUAL_USER ACTUAL_DOMAIN ACTUAL_SS ACTUAL_ANYTLS ACTUAL_SOCKS ACTUAL_NAIVE < <(
+    docker exec ansgo python3 -c '
+import json
+c = json.load(open("/etc/ansgo/panel.json"))
+print(c.get("panel_port",""), c.get("url_path","/"), c.get("admin_user","admin"),
+      c.get("domain",""), c.get("ss_port",""), c.get("anytls_port",""),
+      c.get("socks_port",""), c.get("naive_port",""))
+' 2>/dev/null || printf '%s %s %s %s %s %s %s %s\n' "$PANEL_PORT" "$URL_PATH" "$PANEL_USER" "$DOMAIN" "$SS_PORT" "$ANYTLS_PORT" "$SOCKS_PORT" "$NAIVE_PORT"
+  )
+  ACTUAL_PORT="${ACTUAL_PORT:-$PANEL_PORT}"
+  ACTUAL_PATH="${ACTUAL_PATH:-$URL_PATH}"
+  ACTUAL_USER="${ACTUAL_USER:-$PANEL_USER}"
+  ACTUAL_DOMAIN="${ACTUAL_DOMAIN:-$DOMAIN}"
+  ACTUAL_SS="${ACTUAL_SS:-$SS_PORT}"
+  ACTUAL_ANYTLS="${ACTUAL_ANYTLS:-$ANYTLS_PORT}"
+  ACTUAL_SOCKS="${ACTUAL_SOCKS:-$SOCKS_PORT}"
+  ACTUAL_NAIVE="${ACTUAL_NAIVE:-$NAIVE_PORT}"
 
   hr "部署完成"
   cat <<EOF
@@ -1109,16 +1165,16 @@ do_docker_deploy(){
 ║  ⚠️  本次部署端口均为随机生成，请立即记录！
 ║  ─────────────────────────────────────────────────
 ║
-║  Web 面板:   https://${DOMAIN}:${PANEL_PORT}${ACTUAL_PATH}
-║  用户名:     ${PANEL_USER}
+║  Web 面板:   https://${ACTUAL_DOMAIN}:${ACTUAL_PORT}${ACTUAL_PATH}
+║  用户名:     ${ACTUAL_USER}
 ║  密码(首次): ${PANEL_PW}
 ║
 ║  ──────── 代理服务端口（登录面板后启用） ────────
-║   • Shadowsocks : ${SS_PORT}
-║   • AnyTLS      : ${ANYTLS_PORT}
-║   • SOCKS5      : ${SOCKS_PORT}
-║   • NaiveProxy  : ${NAIVE_PORT}
-║   • 管理面板    : ${PANEL_PORT}
+║   • Shadowsocks : ${ACTUAL_SS}
+║   • AnyTLS      : ${ACTUAL_ANYTLS}
+║   • SOCKS5      : ${ACTUAL_SOCKS}
+║   • NaiveProxy  : ${ACTUAL_NAIVE}
+║   • 管理面板    : ${ACTUAL_PORT}
 ║
 ╠═══════════════════════════════════════════════════════════════╣
 ║  ⚠️ 证书: $([ "$CERT_MODE" = "manual" ] && echo "手动模式（${CERT_FILE}），无需后台签发" || echo "Let's Encrypt 签发成功")
@@ -1220,7 +1276,7 @@ fi
 echo "----------------------------------------"
 printf "  域名        : %s\n" "$DOMAIN"
 printf "  ⚠️ 端口（随机生成，请记下）：\n"
-printf "    ss=%s anytls=%s naive=%s panel=%s\n" "$SS_PORT" "$ANYTLS_PORT" "$NAIVE_PORT" "$PANEL_PORT"
+printf "    ss=%s anytls=%s socks=%s naive=%s panel=%s\n" "$SS_PORT" "$ANYTLS_PORT" "$SOCKS_PORT" "$NAIVE_PORT" "$PANEL_PORT"
 printf "  直访伪装   : %s\n" "$DISGUISE_PANEL"
 printf "  Naive伪装  : %s\n" "$DISGUISE_NAIVE"
 [ -n "$PANEL_TITLE_IN" ] && printf "  节点信息   : %s\n" "$PANEL_TITLE_IN"
@@ -1283,9 +1339,6 @@ for f in ansgo-admin ansgo-genconf ansgo-cert-reload ansgo-cert-issue.sh ansgo-s
   install -m 0755 "$WORK/$f" "/etc/ansgo-deploy/$f" || exit 1
   install -m 0755 "$WORK/$f" "/usr/local/bin/$f" || exit 1
 done
-install -m 0755 /etc/ansgo-deploy/ansgo-admin       /usr/local/bin/ansgo-admin
-install -m 0755 /etc/ansgo-deploy/ansgo-genconf     /usr/local/bin/ansgo-genconf
-install -m 0755 /etc/ansgo-deploy/ansgo-cert-reload /usr/local/bin/ansgo-cert-reload
 
 hr "2/8 确保 sing-box / caddy(naive) 就位"
 mkdir -p /etc/sing-box /etc/caddy /var/www/html
@@ -1453,6 +1506,32 @@ fi
 hr "7/8 部署 Web 管理面板"
 log "下载 ansgo-panel 二进制 (from release)"
 dl_or_exit "$REL/$VER/ansgo-panel-linux-${AARCH}" "$BIN_STAGE/ansgo-panel"
+if [ -f "$WORK/release.json" ]; then
+  _csum_name=$(python3 - "$WORK/release.json" <<'PY' 2>/dev/null || true
+import json, sys
+names = {a['name'] for a in json.load(open(sys.argv[1])).get('assets', [])}
+print(next((n for n in ('SHA256SUMS', 'sha256sums.txt', 'checksums.txt') if n in names), ''))
+PY
+)
+  if [ -n "$_csum_name" ]; then
+    dl_or_exit "$REL/$VER/$_csum_name" "$WORK/SHA256SUMS"
+    python3 - "$WORK/SHA256SUMS" "$BIN_STAGE/ansgo-panel" "ansgo-panel-linux-${AARCH}" <<'PY' || { err "ansgo-panel SHA256 校验失败"; exit 3; }
+import hashlib, sys
+manifest, path, asset = sys.argv[1:]
+expected = None
+for line in open(manifest):
+    parts = line.split()
+    name = parts[1].lstrip('*') if len(parts) == 2 else ''
+    if name.startswith('./'): name = name[2:]
+    if len(parts) == 2 and name == asset:
+        expected = parts[0]
+h = hashlib.sha256()
+with open(path, 'rb') as f:
+    for chunk in iter(lambda: f.read(65536), b''): h.update(chunk)
+assert expected and h.hexdigest() == expected.lower(), 'SHA256 校验失败'
+PY
+  fi
+fi
 chmod 0755 "$BIN_STAGE/ansgo-panel" || exit 3
 ansgo_verify_elf "$BIN_STAGE/ansgo-panel" "$AARCH" "$VER" || { err "面板二进制架构或版本校验失败"; exit 3; }
 # 新文件位于目标同文件系统，避免覆盖正在运行的二进制。
@@ -1468,21 +1547,45 @@ done
 # timer 默认不 enable；由用户在面板明确开启。
 ansgo_limits || exit 1
 systemctl daemon-reload
-# 设置管理员密码（bcrypt 写入 panel.json，打印明文仅一次）
-# v1.5.5: 支持 --panel-password 指定，否则随机
-PANEL_PW="${PANEL_PASSWORD_IN:-$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | cut -c 1-20)}"
-/usr/local/bin/ansgo-panel -setpass "$PANEL_PW" || { err "管理员密码设置失败"; exit 1; }
+# 设置管理员密码：仅当 admin_pass_hash 仍为 PLACEHOLDER 或显式传入 --panel-password 时调用 -setpass
+_NEED_SETPASS=0
+if [ -n "$PANEL_PASSWORD_IN" ]; then
+  _NEED_SETPASS=1
+elif python3 -c 'import json; h=str(json.load(open("/etc/ansgo/panel.json")).get("admin_pass_hash","")); raise SystemExit(0 if not h or h.startswith("PLACEHOLDER") else 1)' 2>/dev/null; then
+  _NEED_SETPASS=1
+fi
+PANEL_PW=""
+if [ "$_NEED_SETPASS" = 1 ]; then
+  PANEL_PW="${PANEL_PASSWORD_IN:-$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | cut -c 1-20)}"
+  /usr/local/bin/ansgo-panel -setpass "$PANEL_PW" || { err "管理员密码设置失败"; exit 1; }
+else
+  log "检测到已有管理员密码，保留不变（如需重置请运行 ansgo-admin panel-pass 或传入 --panel-password）"
+fi
 systemctl enable ansgo-panel >/dev/null 2>&1 || true
 systemctl reset-failed ansgo-panel 2>/dev/null || true
 systemctl restart ansgo-panel || exit 1
 sleep 2
 systemctl is-active --quiet ansgo-panel || { err "面板未运行，检查 journalctl -u ansgo-panel"; exit 1; }
-URL_PATH=$(python3 -c 'import json;print(json.load(open("/etc/ansgo/panel.json"))["url_path"])')
-curl --noproxy "*" -kfsS --retry 3 --retry-connrefused --max-time 5 "https://127.0.0.1:$PANEL_PORT${URL_PATH}api/auth" >/dev/null || { err "面板 TLS 验证失败"; exit 1; }
+# 从实际 panel.json 读取运行端口/路径/账号/代理端口（重跑已有配置时不使用本次随机值）
+read -r ACTUAL_PORT URL_PATH ACTUAL_USER ACTUAL_DOMAIN ACTUAL_SS ACTUAL_ANYTLS ACTUAL_SOCKS ACTUAL_NAIVE < <(python3 -c '
+import json
+c = json.load(open("/etc/ansgo/panel.json"))
+print(c.get("panel_port",""), c.get("url_path","/"), c.get("admin_user","admin"),
+      c.get("domain",""), c.get("ss_port",""), c.get("anytls_port",""),
+      c.get("socks_port",""), c.get("naive_port",""))
+')
+ACTUAL_PORT="${ACTUAL_PORT:-$PANEL_PORT}"
+URL_PATH="${URL_PATH:-/}"
+ACTUAL_USER="${ACTUAL_USER:-$PANEL_USER}"
+ACTUAL_DOMAIN="${ACTUAL_DOMAIN:-$DOMAIN}"
+ACTUAL_SS="${ACTUAL_SS:-$SS_PORT}"
+ACTUAL_ANYTLS="${ACTUAL_ANYTLS:-$ANYTLS_PORT}"
+ACTUAL_SOCKS="${ACTUAL_SOCKS:-$SOCKS_PORT}"
+ACTUAL_NAIVE="${ACTUAL_NAIVE:-$NAIVE_PORT}"
+curl --noproxy "*" -kfsS --retry 3 --retry-connrefused --max-time 5 "https://127.0.0.1:${ACTUAL_PORT}${URL_PATH}api/auth" >/dev/null || { err "面板 TLS 验证失败"; exit 1; }
 
 # ---- 输出最终信息 ----
 hr "部署完成"
-URL_PATH=$(python3 -c "import json;print(json.load(open('/etc/ansgo/panel.json'))['url_path'])" 2>/dev/null)
 cat <<EOF
 
 ╔═══════════════════════════════════════════════════════════════╗
@@ -1492,16 +1595,16 @@ cat <<EOF
 ║  ⚠️  本次部署端口均为随机生成，请立即记录！
 ║  ─────────────────────────────────────────────────
 ║
-║  Web 面板:   https://${DOMAIN}:${PANEL_PORT}${URL_PATH:-/}
-║  用户名:     ${PANEL_USER}
-║  密码(仅此一次): ${PANEL_PW}
+║  Web 面板:   https://${ACTUAL_DOMAIN}:${ACTUAL_PORT}${URL_PATH}
+║  用户名:     ${ACTUAL_USER}
+║  密码(仅此一次): ${PANEL_PW:-（保留已有密码，如需重置请运行 ansgo-admin panel-pass）}
 ║
 ║  ──────── 代理服务端口（登录面板后启用） ────────
-║   • Shadowsocks : ${SS_PORT}
-║   • AnyTLS      : ${ANYTLS_PORT}
-║   • SOCKS5      : ${SOCKS_PORT}
-║   • NaiveProxy  : ${NAIVE_PORT}
-║   • 管理面板    : ${PANEL_PORT}
+║   • Shadowsocks : ${ACTUAL_SS}
+║   • AnyTLS      : ${ACTUAL_ANYTLS}
+║   • SOCKS5      : ${ACTUAL_SOCKS}
+║   • NaiveProxy  : ${ACTUAL_NAIVE}
+║   • 管理面板    : ${ACTUAL_PORT}
 ║
 ╠═══════════════════════════════════════════════════════════════╣
 ║  下一步：登录面板 →「服务管理」页，按需安装代理服务

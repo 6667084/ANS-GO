@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"os"
 	"os/exec"
@@ -24,6 +26,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	_ "embed"
 )
@@ -75,6 +78,9 @@ func adminCmdHint(args string) string {
 // ===================== 路由根 =====================
 
 func rootHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	c := configGet()
 	p := r.URL.Path
@@ -160,6 +166,12 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(landingDeleteHandler)(w, r)
 	case rel == "api/landings/regen":
 		requireAuth(landingRegenHandler)(w, r)
+	case rel == "api/landings/failover-switch":
+		requireAuth(landingFailoverSwitchHandler)(w, r)
+	case rel == "api/notify":
+		requireAuth(notifyHandler)(w, r)
+	case rel == "api/notify/test":
+		requireAuth(notifyTestHandler)(w, r)
 	case rel == "api/svc-install":
 		requireAuth(svcInstallHandler)(w, r)
 	case rel == "api/health":
@@ -213,9 +225,14 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "请求格式错误")
 		return
 	}
-	match := b.User == c.AdminUser &&
-		c.AdminPassHash != "" && !strings.HasPrefix(c.AdminPassHash, "PLACEHOLDER") &&
-		bcryptOK(c.AdminPassHash, b.Pass)
+	userOK := subtle.ConstantTimeCompare([]byte(b.User), []byte(c.AdminUser)) == 1
+	hasValidHash := c.AdminPassHash != "" && !strings.HasPrefix(c.AdminPassHash, "PLACEHOLDER")
+	hashToCheck := c.AdminPassHash
+	if !userOK || !hasValidHash {
+		hashToCheck = dummyBcryptHash
+	}
+	passOK := bcryptOK(hashToCheck, b.Pass)
+	match := userOK && hasValidHash && passOK
 	if match {
 		lockReset(ip)
 		tok, err := sessionCreate(ip, c.SessionHours)
@@ -233,6 +250,7 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if locked {
+		notifyMgr.EmitLoginLock(ip, c.LoginLockThreshold, c.LoginLockMinutes)
 		jerr(w, 429, fmt.Sprintf("连续错误达 %d 次，该 IP 已锁定 %d 分钟", c.LoginLockThreshold, c.LoginLockMinutes))
 		return
 	}
@@ -245,6 +263,10 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func logoutHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		jerr(w, 405, "方法不允许")
+		return
+	}
 	if cookie, err := r.Cookie("bv_sess"); err == nil {
 		sessionDelete(cookie.Value)
 	}
@@ -408,7 +430,7 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 				via = "ss-landing"
 			}
 		}
-		landings = append(landings, map[string]any{
+		entry := map[string]any{
 			"id":          L.ID,
 			"name":        L.Name,
 			"uri":         uris["landing-"+L.ID],
@@ -419,7 +441,15 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 			"host":        connHost,
 			"via":         via,
 			"remote_type": L.RemoteType,
-		})
+			"failover_id": L.FailoverID,
+		}
+		if st := failoverMgr.Snapshot(c, L); st != nil {
+			entry["failover_state"] = st
+			if st.FailedOver && st.ActiveName != "" {
+				entry["via"] = via + "（已转移 → " + st.ActiveName + "）"
+			}
+		}
+		landings = append(landings, entry)
 	}
 	resp := map[string]any{
 		"domain":         c.Domain,
@@ -435,6 +465,30 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // ===================== 服务控制 =====================
+
+func needCaddy(c Config) bool {
+	return c.CaddyEnable == "true" || c.SvcNaiveEnabled == "true"
+}
+
+func applyCaddyState(need bool) (string, error) {
+	out, gerr := command(binGenConf, "caddy").CombinedOutput()
+	if gerr != nil {
+		return "", fmt.Errorf("生成配置失败（正式配置未替换，服务未重启）: %w: %s", gerr, strings.TrimSpace(string(out)))
+	}
+	if need {
+		if enOut, err := command("systemctl", "enable", "caddy").CombinedOutput(); err != nil {
+			return "", commandError("systemctl enable caddy", enOut, err)
+		}
+		return restartVerify("caddy")
+	}
+	if stopOut, err := command("systemctl", "stop", "caddy").CombinedOutput(); err != nil {
+		return "", commandError("systemctl stop caddy", stopOut, err)
+	}
+	if disOut, err := command("systemctl", "disable", "caddy").CombinedOutput(); err != nil {
+		return "", commandError("systemctl disable caddy", disOut, err)
+	}
+	return "inactive", nil
+}
 
 func serviceHandler(w http.ResponseWriter, r *http.Request) {
 	configChangeMu.Lock()
@@ -452,34 +506,55 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "action 必须为 start/stop/restart")
 		return
 	}
-	if b.Target == "ss" || b.Target == "anytls" || b.Target == "socks" {
-		if b.Action == "stop" || b.Action == "start" {
-			c := configGet()
-			en := boolStr(b.Action == "start")
-			switch b.Target {
-			case "ss":
-				c.SvcSSEnabled = en
-			case "anytls":
-				c.SvcAnyTLSEnabled = en
-			case "socks":
-				c.SvcSocksEnabled = en
-			}
-			if err := configSet(c); err != nil {
-				jerr(w, 500, "保存配置失败: "+err.Error())
+	if (b.Target == "ss" || b.Target == "anytls" || b.Target == "socks" || b.Target == "naive") && (b.Action == "stop" || b.Action == "start") {
+		c := configGet()
+		original := cloneConfig(c)
+		en := boolStr(b.Action == "start")
+		switch b.Target {
+		case "ss":
+			c.SvcSSEnabled = en
+		case "anytls":
+			c.SvcAnyTLSEnabled = en
+		case "socks":
+			c.SvcSocksEnabled = en
+		case "naive":
+			c.SvcNaiveEnabled = en
+		}
+		if b.Action == "start" {
+			if msg := portConflicts(c); msg != "" {
+				jerr(w, 400, "端口冲突: "+msg)
 				return
 			}
-			command(binGenConf, "sing-box").Run()
-			needSB := c.SvcSSEnabled == "true" || c.SvcAnyTLSEnabled == "true" || c.SvcSocksEnabled == "true" || len(enabledLandings(c)) > 0
-			if needSB {
-				_ = command("systemctl", "enable", "sing-box").Run()
-				_ = systemctl("restart", "sing-box")
-			} else {
-				_ = command("systemctl", "stop", "sing-box").Run()
-				_ = command("systemctl", "disable", "sing-box").Run()
-			}
-			jwrite(w, 200, map[string]any{"ok": true, "target": b.Target, "action": b.Action})
+		}
+		if err := configSet(c); err != nil {
+			jerr(w, 500, "保存配置失败: "+err.Error())
 			return
 		}
+		var applyErr error
+		if b.Target == "naive" {
+			_, applyErr = applyCaddyState(needCaddy(c))
+		} else {
+			_, applyErr = applySingBoxState(needSingBox(c))
+		}
+		if applyErr != nil {
+			restoreErr := configSet(original)
+			var svcRestoreErr error
+			if restoreErr == nil {
+				if b.Target == "naive" {
+					_, svcRestoreErr = applyCaddyState(needCaddy(original))
+				} else {
+					_, svcRestoreErr = applySingBoxState(needSingBox(original))
+				}
+			}
+			if rerr := errors.Join(restoreErr, svcRestoreErr); rerr != nil {
+				jerr(w, 500, fmt.Sprintf("%v；旧配置恢复未完全成功: %v", applyErr, rerr))
+				return
+			}
+			jerr(w, 500, fmt.Sprintf("%v；已回滚服务开关与旧配置", applyErr))
+			return
+		}
+		jwrite(w, 200, map[string]any{"ok": true, "target": b.Target, "action": b.Action})
+		return
 	}
 	var svcs []string
 	switch b.Target {
@@ -541,6 +616,7 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 500, "保存配置失败: "+err.Error())
 			return
 		}
+		sessionDeleteAll()
 		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(b.Port)+" accept 2>/dev/null || true").Run()
 		newURL := fmt.Sprintf("https://%s:%d%s", c.Domain, b.Port, c.URLPath)
 		scheduleSelfRestart(3)
@@ -578,20 +654,21 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// applyProto: 写配置 + 重新生成服务配置 + 重启
+// applyProto: 快照旧配置 → 写配置 → genconf + restart + 验证 active；任一步失败完整回滚。
 func applyProto(c Config, confTarget string) error {
+	old := configGet()
 	if err := configSet(c); err != nil {
 		return err
 	}
-	if err := command(binGenConf, confTarget).Run(); err != nil {
-		return fmt.Errorf("生成配置失败: %w", err)
-	}
-	svc := "sing-box"
-	if confTarget == "caddy" {
-		svc = "caddy"
-	}
-	if err := systemctl("restart", svc); err != nil {
-		return fmt.Errorf("重启 %s 失败: %w", svc, err)
+	if _, err := genconfRestartVerify(confTarget); err != nil {
+		restoreErr := configSet(old)
+		if restoreErr == nil {
+			_, restoreErr = genconfRestartVerify(confTarget)
+		}
+		if restoreErr != nil {
+			return fmt.Errorf("%w；旧配置恢复未完全成功: %v", err, restoreErr)
+		}
+		return fmt.Errorf("%w；已恢复旧端口配置", err)
 	}
 	return nil
 }
@@ -673,10 +750,25 @@ func setSecret(key, value string) error {
 	return setSecretLocked(key, value)
 }
 
+// formatSecretValue 对首尾本身是成对相同引号的值用另一种引号包裹写入，
+// 保证与 secretValue 和 ansgo-genconf（仅剥离外层一对相同引号）精确无损往返。
+func formatSecretValue(value string) string {
+	if len(value) >= 2 && value[0] == value[len(value)-1] {
+		if value[0] == '"' {
+			return "'" + value + "'"
+		}
+		if value[0] == '\'' {
+			return `"` + value + `"`
+		}
+	}
+	return value
+}
+
 func setSecretLocked(key, value string) error {
 	if strings.ContainsAny(value, "\r\n\x00") {
 		return fmt.Errorf("凭证不能包含换行或 NUL")
 	}
+	encoded := formatSecretValue(value)
 	data, err := os.ReadFile(secretsPath)
 	if err != nil {
 		if !os.IsNotExist(err) {
@@ -694,14 +786,14 @@ func setSecretLocked(key, value string) error {
 		}
 		kv := strings.SplitN(trimmed, "=", 2)
 		if len(kv) == 2 && strings.TrimSpace(kv[0]) == key {
-			lines = append(lines, key+"="+value)
+			lines = append(lines, key+"="+encoded)
 			found = true
 		} else {
 			lines = append(lines, line)
 		}
 	}
 	if !found {
-		lines = append(lines, key+"="+value)
+		lines = append(lines, key+"="+encoded)
 	}
 	out := strings.Join(lines, "\n")
 	if !strings.HasSuffix(out, "\n") {
@@ -734,6 +826,15 @@ func cloneConfig(c Config) Config {
 	return out
 }
 
+func hasControlOrSpace(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // keyHandler 手动设置各协议密钥（与 regen 的随机生成互补）。
 // POST {target, method?, key?, pass?, user?}
 //   - ss      : 写 SS_METHOD + SS_KEY（校验 SS2022 密钥长度）
@@ -754,7 +855,13 @@ func keyHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "请求格式错误或请求体过大")
 		return
 	}
-	confTarget := ""
+	var (
+		confTarget string
+		nextCfg    = configGet()
+		oldCfg     = cloneConfig(nextCfg)
+		cfgChanged bool
+		secretOps  []struct{ k, v string }
+	)
 	switch b.Target {
 	case "ss":
 		method := strings.TrimSpace(b.Method)
@@ -766,29 +873,21 @@ func keyHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 400, msg)
 			return
 		}
-		if err := setSecret("SS_METHOD", method); err != nil {
-			jerr(w, 500, "写入 SS_METHOD 失败: "+err.Error())
-			return
-		}
-		if err := setSecret("SS_KEY", normKey); err != nil {
-			jerr(w, 500, "写入 SS_KEY 失败: "+err.Error())
-			return
-		}
-		c := configGet()
-		if c.SSMethod != method {
-			c.SSMethod = method
-			_ = configSet(c)
+		secretOps = append(secretOps,
+			struct{ k, v string }{"SS_METHOD", method},
+			struct{ k, v string }{"SS_KEY", normKey},
+		)
+		if nextCfg.SSMethod != method {
+			nextCfg.SSMethod = method
+			cfgChanged = true
 		}
 		confTarget = "sing-box"
 	case "anytls":
-		if strings.TrimSpace(b.Pass) == "" {
-			jerr(w, 400, "AnyTLS 密码不能为空")
+		if strings.TrimSpace(b.Pass) == "" || strings.ContainsAny(b.Pass, "\r\n\x00") {
+			jerr(w, 400, "AnyTLS 密码不能为空或包含换行")
 			return
 		}
-		if err := setSecret("ANYTLS_PASS", b.Pass); err != nil {
-			jerr(w, 500, "写入 ANYTLS_PASS 失败: "+err.Error())
-			return
-		}
+		secretOps = append(secretOps, struct{ k, v string }{"ANYTLS_PASS", b.Pass})
 		confTarget = "sing-box"
 	case "socks":
 		u := strings.TrimSpace(b.User)
@@ -801,14 +900,10 @@ func keyHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 400, "SOCKS5 用户名/密码不能包含冒号或空白字符")
 			return
 		}
-		if err := setSecret("SOCKS_USER", u); err != nil {
-			jerr(w, 500, "写入 SOCKS_USER 失败: "+err.Error())
-			return
-		}
-		if err := setSecret("SOCKS_PASS", pw); err != nil {
-			jerr(w, 500, "写入 SOCKS_PASS 失败: "+err.Error())
-			return
-		}
+		secretOps = append(secretOps,
+			struct{ k, v string }{"SOCKS_USER", u},
+			struct{ k, v string }{"SOCKS_PASS", pw},
+		)
 		confTarget = "sing-box"
 	case "naive":
 		u := strings.TrimSpace(b.User)
@@ -817,39 +912,79 @@ func keyHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 400, "NaiveProxy 用户名和密码均不能为空")
 			return
 		}
-		// v1.5.23：NaiveProxy 凭证写入 Caddyfile 的 basic_auth 指令，
-		// 含空格/制表符/换行/{ }  会破坏 Caddyfile 语法 → caddy 重启失败
-		// （用户表现为「改密码/重装后 Naive 无法运行」）。前端 🎲 生成的凭证
-		// 都是纯字母数字，此校验主要拦截用户手动输入的特殊字符。
-		if strings.ContainsAny(u, " \t\r\n{}") || strings.ContainsAny(pw, " \t\r\n{}") {
-			jerr(w, 400, "NaiveProxy 用户名/密码不能包含空格、制表符、换行或花括号 {}（会破坏 Caddyfile 语法）")
+		// NaiveProxy 凭证写入 Caddyfile basic_auth 指令：拒绝所有会破坏或注入
+		// Caddyfile 语法的空白、控制字符及特殊符号。
+		const forbiddenNaiveChars = "{}:\"'#\\$"
+		if hasControlOrSpace(u) || hasControlOrSpace(pw) ||
+			strings.ContainsAny(u, forbiddenNaiveChars) || strings.ContainsAny(pw, forbiddenNaiveChars) {
+			jerr(w, 400, "NaiveProxy 用户名/密码不能包含空白、控制字符或 {}:\"'#\\$ 等特殊字符（会破坏 Caddyfile 语法）")
 			return
 		}
-		if err := setSecret("NAIVE_USER", u); err != nil {
-			jerr(w, 500, "写入 NAIVE_USER 失败: "+err.Error())
-			return
-		}
-		if err := setSecret("NAIVE_PASS", pw); err != nil {
-			jerr(w, 500, "写入 NAIVE_PASS 失败: "+err.Error())
-			return
-		}
+		secretOps = append(secretOps,
+			struct{ k, v string }{"NAIVE_USER", u},
+			struct{ k, v string }{"NAIVE_PASS", pw},
+		)
 		confTarget = "caddy"
 	default:
 		jerr(w, 400, "target 必须为 ss/anytls/socks/naive（落地服务密钥请用 api/landings/regen）")
 		return
 	}
-	// v1.5.24：改为同步 genconf + restart + 验证 active（替代旧的 fire-and-forget）。
-	// 旧版异步执行且忽略错误，caddy 重启失败（deactivating）或 genconf 失败时
-	// 用户仍收到 {ok:true}，导致 secrets.env 已改但 Caddyfile 没跟上 → 不一致。
-	// NaiveProxy 的 probe_resistance 会让这种不一致极具迷惑性：
-	// 「反代网站能打开（伪装生效）但代理不能用（凭证不匹配静默走伪装）」。
-	// 现在同步执行并返回真实结果，失败时给出明确诊断。
+
+	secSnap, err := snapshot(secretsPath)
+	if err != nil {
+		jerr(w, 500, "读取旧凭证快照失败: "+err.Error())
+		return
+	}
+	rollback := func(reapply bool) error {
+		var rerr error
+		rerr = errors.Join(rerr, secSnap.restore())
+		if cfgChanged {
+			rerr = errors.Join(rerr, configSet(oldCfg))
+		}
+		if reapply && rerr == nil {
+			_, applyErr := genconfRestartVerify(confTarget)
+			rerr = errors.Join(rerr, applyErr)
+		}
+		return rerr
+	}
+
+	for _, op := range secretOps {
+		if err := setSecret(op.k, op.v); err != nil {
+			rerr := rollback(false)
+			msg := fmt.Sprintf("写入 %s 失败: %v", op.k, err)
+			if rerr != nil {
+				msg += fmt.Sprintf("；回滚失败: %v", rerr)
+			}
+			jerr(w, 500, msg)
+			return
+		}
+	}
+	if cfgChanged {
+		if err := configSet(nextCfg); err != nil {
+			rerr := rollback(false)
+			msg := fmt.Sprintf("保存配置失败: %v", err)
+			if rerr != nil {
+				msg += fmt.Sprintf("；回滚失败: %v", rerr)
+			}
+			jerr(w, 500, msg)
+			return
+		}
+	}
+
+	// 同步 genconf + restart + 验证 active；失败必须回滚 secrets.env 与 panel.json。
 	if active, err := genconfRestartVerify(confTarget); err != nil {
 		log.Printf("keyHandler: 应用 %s 配置失败: %v（active=%s）", confTarget, err, active)
+		rerr := rollback(true)
+		errMsg := err.Error()
+		if rerr != nil {
+			errMsg = fmt.Sprintf("%s；旧配置与凭证恢复未完全成功: %v", errMsg, rerr)
+		} else {
+			errMsg = fmt.Sprintf("%s；已回滚旧配置与凭证", errMsg)
+		}
 		jwrite(w, 500, map[string]any{
 			"ok":    false,
-			"error": err.Error(),
-			"hint":  "凭证已保存到 secrets.env 但服务未能正常重启应用新配置。请通过 SSH 执行 " + adminCmdHint("logs "+confTarget) + " 检查错误日志。",
+			"error": errMsg,
+			"hint":  "应用新凭证失败，已回滚旧配置与凭证。请通过 SSH 执行 " + adminCmdHint("logs "+confTarget) + " 检查错误日志。",
 			"uris":  buildURIs(configGet(), readSecrets()),
 		})
 		return
@@ -878,17 +1013,60 @@ func acmeEmailOrDefault(c Config) string {
 	return "admin@example.com"
 }
 
+// shellSingleQuote 使用 POSIX 单引号转义（' -> '\''），确保写入 account.conf 时绝不发生 shell 注入。
+func shellSingleQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+// validateAcmeCred 严格校验写入 acme.sh account.conf 的 Dynu 凭证：
+// 允许空串（未填/清空），非空时拒绝控制字符、空白以及 shell 元字符。
+func validateAcmeCred(label, v string) string {
+	if v == "" {
+		return ""
+	}
+	if len(v) > 256 {
+		return label + " 长度不得超过 256 字符"
+	}
+	const forbidden = "'\"`$\\;|&<>()"
+	if hasControlOrSpace(v) || strings.ContainsAny(v, forbidden) {
+		return label + " 不能包含空白、控制字符或引号/反引号/$/\\ 等 shell 特殊字符"
+	}
+	return ""
+}
+
+// validateAcmeEmail 严格校验 ACME 注册邮箱格式与 shell 安全性。
+func validateAcmeEmail(v string) string {
+	if v == "" {
+		return ""
+	}
+	if len(v) > 254 {
+		return "acme_email 长度不得超过 254 字符"
+	}
+	if msg := validateAcmeCred("acme_email", v); msg != "" {
+		return msg
+	}
+	addr, err := mail.ParseAddress(v)
+	if err != nil || addr.Address != v {
+		return "acme_email 邮箱格式无效"
+	}
+	at := strings.IndexByte(v, '@')
+	if at <= 0 || at >= len(v)-1 || strings.Count(v, "@") != 1 {
+		return "acme_email 邮箱格式无效"
+	}
+	domain := v[at+1:]
+	if !strings.Contains(domain, ".") || strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return "acme_email 邮箱域名格式无效"
+	}
+	return ""
+}
+
 // writeAcmeAccountConf 把 Dynu 凭证 + 邮箱写进 acme.sh 的 account.conf，
 // 使续期 cron（不带环境变量）也能读到凭证。
 //
 // account.conf 是 KEY='VALUE' 的 shell 脚本片段（acme.sh 用 source 加载）。
-// 本函数：读取现有内容 → 按行 upsert 指定键 → 原子写回。
+// 本函数：读取现有内容 → 按行 upsert 指定键（POSIX 单引号转义）→ 原子写回。
 // 空字段不写（保留 acme.sh 已持久化的旧值，不主动清除）。
 func writeAcmeAccountConf(c Config) error {
-	if _, err := os.Stat(acmeAccountConf); err != nil {
-		// account.conf 不存在通常意味着 acme.sh 未安装；交给 issue 流程安装后再写。
-		// 不在此报错——issue 流程内部会安装 acme.sh。
-	}
 	kv := map[string]string{}
 	if v := strings.TrimSpace(c.AcmeEmail); v != "" {
 		kv["ACCOUNT_EMAIL"] = v
@@ -905,6 +1083,11 @@ func writeAcmeAccountConf(c Config) error {
 	if len(kv) == 0 {
 		return nil
 	}
+	for k, v := range kv {
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return fmt.Errorf("%s 不能包含换行或 NUL", k)
+		}
+	}
 	data, _ := os.ReadFile(acmeAccountConf)
 	lines := strings.Split(string(data), "\n")
 	written := make(map[string]bool)
@@ -915,23 +1098,18 @@ func writeAcmeAccountConf(c Config) error {
 			key = strings.TrimSpace(ln[:eq])
 		}
 		if newv, ok := kv[key]; ok {
-			out = append(out, fmt.Sprintf("%s='%s'", key, newv))
+			out = append(out, fmt.Sprintf("%s=%s", key, shellSingleQuote(newv)))
 			written[key] = true
 			continue
 		}
 		out = append(out, ln)
 	}
-	// 追加新增键（原文件没有的）
-	keys := make([]string, 0, len(kv))
-	for k := range kv {
-		keys = append(keys, k)
-	}
-	// 稳定顺序：ACCOUNT_EMAIL, DYNU_API_KEY, Dynu_ClientId, Dynu_Secret
+	// 追加新增键（稳定顺序：ACCOUNT_EMAIL, DYNU_API_KEY, Dynu_ClientId, Dynu_Secret）
 	order := []string{"ACCOUNT_EMAIL", "DYNU_API_KEY", "Dynu_ClientId", "Dynu_Secret"}
 	seen := map[string]bool{}
 	for _, k := range order {
 		if _, ok := kv[k]; ok && !written[k] && !seen[k] {
-			out = append(out, fmt.Sprintf("%s='%s'", k, kv[k]))
+			out = append(out, fmt.Sprintf("%s=%s", k, shellSingleQuote(kv[k])))
 			seen[k] = true
 		}
 	}
@@ -1222,6 +1400,10 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if r.Method != "POST" {
+		jerr(w, 405, "方法不允许")
+		return
+	}
 	// POST
 	var b struct {
 		Mode          *string `json:"mode"`
@@ -1238,7 +1420,7 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "请求格式错误或请求体过大")
 		return
 	}
-	dynuChanged := false
+	acmeAccountChanged := false
 	if b.Mode != nil {
 		m := strings.TrimSpace(*b.Mode)
 		if m != "acme" && m != "manual" {
@@ -1260,25 +1442,48 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 		c.CertHostPrivkey = strings.TrimSpace(*b.HostPrivkey)
 	}
 	if b.DynuAPIKey != nil {
-		if v := strings.TrimSpace(*b.DynuAPIKey); v != c.DynuAPIKey {
-			dynuChanged = true
+		v := strings.TrimSpace(*b.DynuAPIKey)
+		if msg := validateAcmeCred("dynu_api_key", v); msg != "" {
+			jerr(w, 400, msg)
+			return
 		}
-		c.DynuAPIKey = strings.TrimSpace(*b.DynuAPIKey)
+		if v != c.DynuAPIKey {
+			acmeAccountChanged = true
+		}
+		c.DynuAPIKey = v
 	}
 	if b.DynuClientID != nil {
-		if v := strings.TrimSpace(*b.DynuClientID); v != c.DynuClientID {
-			dynuChanged = true
+		v := strings.TrimSpace(*b.DynuClientID)
+		if msg := validateAcmeCred("dynu_client_id", v); msg != "" {
+			jerr(w, 400, msg)
+			return
 		}
-		c.DynuClientID = strings.TrimSpace(*b.DynuClientID)
+		if v != c.DynuClientID {
+			acmeAccountChanged = true
+		}
+		c.DynuClientID = v
 	}
 	if b.DynuSecret != nil {
-		if v := strings.TrimSpace(*b.DynuSecret); v != c.DynuSecret {
-			dynuChanged = true
+		v := strings.TrimSpace(*b.DynuSecret)
+		if msg := validateAcmeCred("dynu_secret", v); msg != "" {
+			jerr(w, 400, msg)
+			return
 		}
-		c.DynuSecret = strings.TrimSpace(*b.DynuSecret)
+		if v != c.DynuSecret {
+			acmeAccountChanged = true
+		}
+		c.DynuSecret = v
 	}
 	if b.AcmeEmail != nil {
-		c.AcmeEmail = strings.TrimSpace(*b.AcmeEmail)
+		v := strings.TrimSpace(*b.AcmeEmail)
+		if msg := validateAcmeEmail(v); msg != "" {
+			jerr(w, 400, msg)
+			return
+		}
+		if v != c.AcmeEmail {
+			acmeAccountChanged = true
+		}
+		c.AcmeEmail = v
 	}
 	if original.CertMode == "manual" && c.CertMode == "acme" {
 		issueAndActivateCert(w, c)
@@ -1333,8 +1538,8 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// v1.5.27：acme 模式且凭证有变更 → 同步写进 account.conf，确保续期 cron 可用。
-	if c.CertMode == "acme" && dynuChanged && dynuConfigured(c) {
+	// v1.5.27：acme 模式且凭证或注册邮箱有变更 → 同步写进 account.conf，确保续期 cron 可用。
+	if c.CertMode == "acme" && acmeAccountChanged {
 		if err := writeAcmeAccountConf(c); err != nil {
 			// 写 account.conf 失败不阻断主流程（issue 时还会再写一次），仅记录。
 			log.Printf("certConfig: 写 account.conf 警告: %v", err)
@@ -1378,16 +1583,87 @@ func certIssueHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "请求格式错误")
 		return
 	}
-	for dest, value := range map[*string]*string{&c.DynuAPIKey: body.DynuAPIKey, &c.DynuClientID: body.DynuClientID,
-		&c.DynuSecret: body.DynuSecret, &c.AcmeEmail: body.AcmeEmail} {
-		if value != nil {
-			*dest = strings.TrimSpace(*value)
+	if body.DynuAPIKey != nil {
+		v := strings.TrimSpace(*body.DynuAPIKey)
+		if msg := validateAcmeCred("dynu_api_key", v); msg != "" {
+			jerr(w, 400, msg)
+			return
 		}
+		c.DynuAPIKey = v
+	}
+	if body.DynuClientID != nil {
+		v := strings.TrimSpace(*body.DynuClientID)
+		if msg := validateAcmeCred("dynu_client_id", v); msg != "" {
+			jerr(w, 400, msg)
+			return
+		}
+		c.DynuClientID = v
+	}
+	if body.DynuSecret != nil {
+		v := strings.TrimSpace(*body.DynuSecret)
+		if msg := validateAcmeCred("dynu_secret", v); msg != "" {
+			jerr(w, 400, msg)
+			return
+		}
+		c.DynuSecret = v
+	}
+	if body.AcmeEmail != nil {
+		v := strings.TrimSpace(*body.AcmeEmail)
+		if msg := validateAcmeEmail(v); msg != "" {
+			jerr(w, 400, msg)
+			return
+		}
+		c.AcmeEmail = v
 	}
 	issueAndActivateCert(w, c)
 }
 
 // ===================== 面板设置 =====================
+
+// validateDisguise 严格校验写入 Caddyfile 的伪装站配置，防止 Caddyfile 注入。
+func validateDisguise(v string) bool {
+	if v == "page" || v == "file" || v == "file_server" {
+		return true
+	}
+	if !strings.HasPrefix(v, "proxy:") {
+		return false
+	}
+	rawURL := strings.TrimPrefix(v, "proxy:")
+	if rawURL == "" || len(rawURL) > 512 {
+		return false
+	}
+	if hasControlOrSpace(rawURL) || strings.ContainsAny(rawURL, "{}#\"'\\$") {
+		return false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if u.Host == "" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	if p := u.Port(); p != "" {
+		pn, err := strconv.Atoi(p)
+		if err != nil || !validPort(pn) {
+			return false
+		}
+	}
+	host := u.Hostname()
+	if net.ParseIP(host) == nil {
+		for _, r := range host {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-') {
+				return false
+			}
+		}
+		if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.HasPrefix(host, "-") || strings.Contains(host, "..") {
+			return false
+		}
+	}
+	return true
+}
 
 func settingsHandler(w http.ResponseWriter, r *http.Request) {
 	configChangeMu.Lock()
@@ -1416,6 +1692,10 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 			"cert_days_left": certInfoFull(c)["days_left"],
 			"backup_keep":    backupKeep(c),
 		})
+		return
+	}
+	if r.Method != "POST" {
+		jerr(w, 405, "方法不允许")
 		return
 	}
 	var b struct {
@@ -1494,9 +1774,6 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 	if b.LoginLockMinutes != nil {
 		c.LoginLockMinutes = clamp(*b.LoginLockMinutes, 1, 1440)
 	}
-	validateDisguise := func(v string) bool {
-		return strings.HasPrefix(v, "proxy:http") || v == "page" || v == "file" || v == "file_server"
-	}
 	if b.DisguisePanel != nil && *b.DisguisePanel != "" {
 		if !validateDisguise(*b.DisguisePanel) {
 			jerr(w, 400, "直访伪装格式错误：应为 proxy:<URL> 或 page")
@@ -1536,6 +1813,8 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		c.ServerIP = ip
 	}
+	// 写回前记录完整快照，以便 Caddy 重载失败时将 panel.json 完整回滚。
+	prev := configGet()
 	// 写回走锁内重放（configSetApplySettings）：以最新内存配置为 base 只覆盖
 	// 设置页字段；请求处理期间并发落盘的探测 server_ip / 落地 / 端口 / 证书
 	// 变更不被旧快照抹掉。ServerIP 仅在请求显式提交时才重放。
@@ -1543,14 +1822,22 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 500, "保存失败: "+err.Error())
 		return
 	}
-	if b.PanelPort != nil && c.PanelPort != originalPanelPort {
-		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(c.PanelPort)+" accept 2>/dev/null || true").Run()
-	}
 	if needCaddyReload {
 		if _, err := genconfRestartVerify("caddy"); err != nil {
-			jerr(w, 500, err.Error())
+			restoreErr := configSet(prev)
+			if restoreErr == nil {
+				_, restoreErr = genconfRestartVerify("caddy")
+			}
+			if restoreErr != nil {
+				jerr(w, 500, fmt.Sprintf("%v；旧配置恢复未完全成功: %v", err, restoreErr))
+				return
+			}
+			jerr(w, 500, fmt.Sprintf("%v；已回滚伪装与面板设置", err))
 			return
 		}
+	}
+	if b.PanelPort != nil && c.PanelPort != originalPanelPort {
+		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(c.PanelPort)+" accept 2>/dev/null || true").Run()
 	}
 	if needRestart {
 		newURL := fmt.Sprintf("https://%s:%d%s", c.Domain, c.PanelPort, c.URLPath)
@@ -1567,6 +1854,10 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 // 响应限长、拒绝内网/非法地址），区别是本接口只把候选 IP 返回给前端，
 // 由用户确认后在「💾 保存」里提交，绝不直接写配置。
 func detectPublicIPHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" {
+		jerr(w, 405, "方法不允许")
+		return
+	}
 	ip, source, err := fetchPublicIP(r.Context(), false, publicIPProbeTimeout)
 	if err != nil {
 		log.Printf("手动公网 IP 检测失败: %v", err)
@@ -1790,7 +2081,7 @@ func currentTimeDiag() *timeDiag {
 	defer cancel()
 	out, err := commandContext(ctx, "timedatectl", "show", "-p", "Timezone", "-p", "NTPSynchronized", "--value").Output()
 	if err != nil {
-		if _, statErr := os.Stat("/.dockerenv"); statErr == nil {
+		if isDockerMode() {
 			d.NTPSynchronized = "host"
 			d.Detail = "当前为 Docker 容器，容器共享宿主内核时间；NTP 同步状态请在宿主机检查"
 		} else {
@@ -2134,7 +2425,11 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	case "panel":
 		info = svcInfo{"ansgo-panel", strconv.Itoa(c.PanelPort), true}
 	case "caddy":
-		info = svcInfo{"caddy", "443", caddyActive}
+		port := "443"
+		if c.CaddyEnable != "true" && c.SvcNaiveEnabled == "true" {
+			port = strconv.Itoa(c.NaivePort)
+		}
+		info = svcInfo{"caddy", port, caddyActive}
 	case "anytls2":
 		// v1.5.26 兼容：旧前端书签可能仍用 anytls2，映射到 landings[0]
 		if len(c.Landings) > 0 {
@@ -2198,6 +2493,10 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	landingRemote := landingProbe.Status
 	landingRemoteMs := landingProbe.MS
 	landingRemoteAddr := landingProbe.Addr
+	var landingFailover *failoverState
+	if landingForProbe != nil {
+		landingFailover = failoverMgr.Snapshot(c, *landingForProbe)
+	}
 	summary := "正常"
 	if !info.enabled {
 		summary = "服务未启用（请先在服务管理页安装）"
@@ -2208,7 +2507,11 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	} else if tcpConnect != "yes" {
 		summary = "端口监听但 TCP 握手失败（防火墙或服务异常）"
 	} else if landingForProbe != nil && landingForProbe.RemoteEnabled && landingRemote != "yes" {
-		summary = "本机落地入站正常，但远端落地出口异常（" + landingRemoteAddr + "）：" + landingProbe.Reason
+		if landingFailover != nil && landingFailover.FailedOver && !landingFailover.AllDown && landingFailover.ActiveName != "" {
+			summary = "主远端出口异常（" + landingRemoteAddr + "），当前已自动故障转移至「" + landingFailover.ActiveName + "」：" + landingProbe.Reason
+		} else {
+			summary = "本机落地入站正常，但远端落地出口异常（" + landingRemoteAddr + "）：" + landingProbe.Reason
+		}
 	} else if landingForProbe != nil && landingForProbe.RemoteEnabled && landingProbe.Protocol == "ss" && landingProbe.Reason != "" {
 		summary = landingProbe.Reason + "；提示：时区只影响显示，Shadowsocks 2022 依赖系统时间/NTP 同步"
 	} else if b.Target == "ss" && serviceTimeDiag != nil && serviceTimeDiag.NTPSynchronized == "no" {
@@ -2218,7 +2521,11 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	if timeForResp == nil {
 		timeForResp = serviceTimeDiag
 	}
-	jwrite(w, 200, map[string]any{"ok": true, "target": b.Target, "unit": info.unit, "enabled": info.enabled, "active": active, "port": info.port, "port_listening": portListening, "tcp_connect": tcpConnect, "tcp_ms": tcpMs, "landing_remote": landingRemote, "landing_remote_ms": landingRemoteMs, "landing_remote_addr": landingRemoteAddr, "landing_remote_protocol": landingProbe.Protocol, "landing_remote_reason": landingProbe.Reason, "time_diag": timeForResp, "summary": summary})
+	resp := map[string]any{"ok": true, "target": b.Target, "unit": info.unit, "enabled": info.enabled, "active": active, "port": info.port, "port_listening": portListening, "tcp_connect": tcpConnect, "tcp_ms": tcpMs, "landing_remote": landingRemote, "landing_remote_ms": landingRemoteMs, "landing_remote_addr": landingRemoteAddr, "landing_remote_protocol": landingProbe.Protocol, "landing_remote_reason": landingProbe.Reason, "time_diag": timeForResp, "summary": summary}
+	if landingFailover != nil {
+		resp["failover_state"] = landingFailover
+	}
+	jwrite(w, 200, resp)
 }
 
 // repairHandler 一键修复代理服务配置（v1.5.24）。
@@ -2348,6 +2655,9 @@ func portConflicts(c Config) string {
 		if L.Enabled {
 			add(L.Port, "landing-"+L.ID+"("+L.Name+")(sing-box)")
 		}
+	}
+	if hasActiveFailover(c) {
+		add(effectiveSingBoxAPIPort(c), "sing-box-api(127.0.0.1)")
 	}
 	var errs []string
 	for port, names := range ports {
@@ -2484,7 +2794,7 @@ func buildURIs(c Config, s secretData) map[string]string {
 		u["ss"] = fmt.Sprintf("ss://%s@%s:%d#%s", ui, host, c.SSPort, nodeFragment(c, "SS"))
 	}
 	if s.AnyTLSPass != "" {
-		u["anytls"] = fmt.Sprintf("anytls://%s@%s:%d/?sni=%s#%s", s.AnyTLSPass, host, c.AnyTLSPort, c.Domain, nodeFragment(c, "AT"))
+		u["anytls"] = fmt.Sprintf("anytls://%s@%s:%d/?sni=%s#%s", url.User(s.AnyTLSPass).String(), host, c.AnyTLSPort, c.Domain, nodeFragment(c, "AT"))
 	}
 	if s.SocksUser != "" {
 		u["socks"] = fmt.Sprintf("socks5://%s:%s@%s:%d#%s", url.QueryEscape(s.SocksUser), url.QueryEscape(s.SocksPass), host, c.SocksPort, nodeFragment(c, "SK"))
@@ -2507,7 +2817,7 @@ func buildURIs(c Config, s secretData) map[string]string {
 			name = L.ID
 		}
 		frag := nodeFragment(c, "LD-"+name)
-		u["landing-"+L.ID] = fmt.Sprintf("anytls://%s@%s:%d/?sni=%s#%s", pass, host, L.Port, c.Domain, frag)
+		u["landing-"+L.ID] = fmt.Sprintf("anytls://%s@%s:%d/?sni=%s#%s", url.User(pass).String(), host, L.Port, c.Domain, frag)
 	}
 	return u
 }
@@ -2530,26 +2840,77 @@ func sanitizeLandingName(name string) string {
 }
 
 // ---- 系统指标 ----
+var (
+	procMemInfoPath = "/proc/meminfo"
+	cgroupV2MaxPath = "/sys/fs/cgroup/memory.max"
+	cgroupV2CurPath = "/sys/fs/cgroup/memory.current"
+	cgroupV1LimPath = "/sys/fs/cgroup/memory/memory.limit_in_bytes"
+	cgroupV1UsePath = "/sys/fs/cgroup/memory/memory.usage_in_bytes"
+	procNetTCPPaths = []string{"/proc/net/tcp", "/proc/net/tcp6"}
+)
+
+func readCgroupPairKB(limitPath, usagePath string, hostTotalKB int64) (totalKB, usedKB int64, ok bool) {
+	limRaw, err := os.ReadFile(limitPath)
+	if err != nil {
+		return 0, 0, false
+	}
+	limStr := strings.TrimSpace(string(limRaw))
+	if limStr == "" || limStr == "max" {
+		return 0, 0, false
+	}
+	limBytes, err := strconv.ParseInt(limStr, 10, 64)
+	if err != nil || limBytes <= 0 || limBytes >= (1<<60) {
+		return 0, 0, false
+	}
+	totalKB = limBytes / 1024
+	if totalKB <= 0 || (hostTotalKB > 0 && totalKB >= hostTotalKB) {
+		return 0, 0, false
+	}
+	useRaw, err := os.ReadFile(usagePath)
+	if err != nil {
+		return 0, 0, false
+	}
+	useBytes, err := strconv.ParseInt(strings.TrimSpace(string(useRaw)), 10, 64)
+	if err != nil || useBytes < 0 {
+		return 0, 0, false
+	}
+	usedKB = useBytes / 1024
+	if usedKB > totalKB {
+		usedKB = totalKB
+	}
+	return totalKB, usedKB, true
+}
+
 func memInfo() map[string]int64 {
 	m := map[string]int64{}
-	f, err := os.Open("/proc/meminfo")
-	if err != nil {
-		return m
+	if f, err := os.Open(procMemInfoPath); err == nil {
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			var k string
+			var v int64
+			fmt.Sscanf(sc.Text(), "%s %d", &k, &v)
+			switch k {
+			case "MemTotal:":
+				m["total"] = v
+			case "MemAvailable:":
+				m["avail"] = v
+			}
+		}
+		f.Close()
+		m["used"] = m["total"] - m["avail"]
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		var k string
-		var v int64
-		fmt.Sscanf(sc.Text(), "%s %d", &k, &v)
-		switch k {
-		case "MemTotal:":
-			m["total"] = v
-		case "MemAvailable:":
-			m["avail"] = v
+	if isDockerMode() {
+		hostTotal := m["total"]
+		if cgTotal, cgUsed, ok := readCgroupPairKB(cgroupV2MaxPath, cgroupV2CurPath, hostTotal); ok {
+			m["total"] = cgTotal
+			m["used"] = cgUsed
+			m["avail"] = cgTotal - cgUsed
+		} else if cgTotal, cgUsed, ok := readCgroupPairKB(cgroupV1LimPath, cgroupV1UsePath, hostTotal); ok {
+			m["total"] = cgTotal
+			m["used"] = cgUsed
+			m["avail"] = cgTotal - cgUsed
 		}
 	}
-	m["used"] = m["total"] - m["avail"]
 	return m
 }
 
@@ -2582,25 +2943,27 @@ func uptimeHours() float64 {
 	return 0
 }
 
-// 统计 ESTABLISHED 的 TCP 连接数（/proc/net/tcp 状态 01）
+// 统计 ESTABLISHED 的 TCP 连接数（/proc/net/tcp + /proc/net/tcp6 状态 01）
 func tcpEstabCount() int {
-	f, err := os.Open("/proc/net/tcp")
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
 	n := 0
-	first := true
-	for sc.Scan() {
-		if first {
-			first = false
+	for _, path := range procNetTCPPaths {
+		f, err := os.Open(path)
+		if err != nil {
 			continue
 		}
-		fields := strings.Fields(sc.Text())
-		if len(fields) >= 4 && fields[3] == "01" {
-			n++
+		sc := bufio.NewScanner(f)
+		first := true
+		for sc.Scan() {
+			if first {
+				first = false
+				continue
+			}
+			fields := strings.Fields(sc.Text())
+			if len(fields) >= 4 && fields[3] == "01" {
+				n++
+			}
 		}
+		f.Close()
 	}
 	return n
 }
@@ -2658,6 +3021,10 @@ func certInfoFull(c Config) map[string]any {
 
 // landingToMap 把一个 LandingService 转成 API 响应用的 map（含从 secrets 读出的 password/uuid）。
 func landingToMap(L LandingService) map[string]any {
+	return landingToMapForConfig(configGet(), L)
+}
+
+func landingToMapForConfig(c Config, L LandingService) map[string]any {
 	normalizeLanding(&L)
 	pass, uuid, found := readLandingSecrets(L.ID)
 	// v1.5.35: remote_via 给前端一个明确的「出口方式」描述，避免「填了字段但开关没开」时
@@ -2670,7 +3037,7 @@ func landingToMap(L LandingService) map[string]any {
 			remoteVia = "ss-landing"
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"id":              L.ID,
 		"name":            L.Name,
 		"enabled":         L.Enabled,
@@ -2688,7 +3055,13 @@ func landingToMap(L LandingService) map[string]any {
 		"remote_password": L.RemotePassword,
 		"remote_user":     L.RemoteUser,
 		"remote_via":      remoteVia,
+		"failover_id":     L.FailoverID,
 	}
+	if chain := resolveLandingFailoverChain(c, L); len(chain) >= 2 {
+		out["failover_chain"] = chain
+		out["failover_state"] = failoverMgr.Snapshot(c, L)
+	}
+	return out
 }
 
 // removeSecretsByPrefix 删除 secrets.env 里所有以指定前缀开头的 key 行（如 LANDING_1_）。

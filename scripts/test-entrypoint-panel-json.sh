@@ -31,7 +31,7 @@ extract_fn(){
 }
 
 echo "== E1 entrypoint 可测函数可提取 =="
-for FN in ansgo_json_escape ansgo_pct_decode entrypoint_ensure_panel_json; do
+for FN in ansgo_json_escape ansgo_pct_decode entrypoint_ensure_panel_json entrypoint_parse_services; do
   DEF="$(extract_fn "$ENTRY" "$FN")"
   if [ -n "$DEF" ] && printf '%s' "$DEF" | tail -1 | grep -q '^}$'; then ok "entrypoint.sh 可提取函数 $FN"; else no "entrypoint.sh 无法提取函数 $FN"; fi
 done
@@ -175,6 +175,43 @@ assert c['panel_port']==23456
 " 2>/dev/null; then ok "全链路还原：CLI 可读标题（含 \$ # 引号）经 ansgo.env ENCODED -> entrypoint 解码 -> panel.json 可读值一致"; else no "端到端值不一致（env 语义在某层丢失）"; fi
 else
   no "install.sh docker_gen_ansgo_env 不可用，E5 跳过（install 测试另有覆盖）"
+fi
+
+echo "== E6 服务开关解析（缺失旧字段/布尔值/set -Eeuo pipefail 兼容）与 manual 证书回退 =="
+if eval "$(extract_fn "$ENTRY" entrypoint_parse_services)" 2>/dev/null && command -v entrypoint_parse_services >/dev/null; then
+  printf '{}\n' > "$TMP/legacy-missing.json"
+  OUT_LEGACY="$(bash -Eeuo pipefail -c "$(extract_fn "$ENTRY" entrypoint_parse_services)"'; eval "$(entrypoint_parse_services "$1")"; printf "%s:%s:%s" "$NO_CADDY_MODE" "$NAIVE_ON" "$SB_NEED"' _ "$TMP/legacy-missing.json")"
+  if [ "$OUT_LEGACY" = "0:true:1" ]; then
+    ok "缺失全部旧开关字段在 set -Eeuo pipefail 下不崩溃且默认值对齐 Go (0:true:1)"
+  else
+    no "缺失旧字段解析结果异常: $OUT_LEGACY"
+  fi
+  printf '{"caddy_enable":"false","svc_ss_enabled":false,"svc_anytls_enabled":"false","svc_naive_enabled":false,"landings":[]}\n' > "$TMP/all-off.json"
+  OUT_OFF="$(bash -Eeuo pipefail -c "$(extract_fn "$ENTRY" entrypoint_parse_services)"'; eval "$(entrypoint_parse_services "$1")"; printf "%s:%s:%s" "$NO_CADDY_MODE" "$NAIVE_ON" "$SB_NEED"' _ "$TMP/all-off.json")"
+  if [ "$OUT_OFF" = "1:false:0" ]; then
+    ok "布尔/字符串关闭开关正确解析 (1:false:0)"
+  else
+    no "关闭开关解析结果异常: $OUT_OFF"
+  fi
+  printf '{"caddy_enable":"false","svc_ss_enabled":"false","svc_anytls_enabled":"false","svc_naive_enabled":"true","landings":[{"id":"1","enabled":true}]}\n' > "$TMP/landing-on.json"
+  OUT_LAND="$(bash -Eeuo pipefail -c "$(extract_fn "$ENTRY" entrypoint_parse_services)"'; eval "$(entrypoint_parse_services "$1")"; printf "%s:%s:%s" "$NO_CADDY_MODE" "$NAIVE_ON" "$SB_NEED"' _ "$TMP/landing-on.json")"
+  if [ "$OUT_LAND" = "1:true:1" ]; then
+    ok "no-caddy + naive=true + landing=true 正确解析 (1:true:1)"
+  else
+    no "landing 启用解析结果异常: $OUT_LAND"
+  fi
+else
+  no "entrypoint_parse_services 不可用，E6 跳过"
+fi
+if grep -q 'systemctl disable sing-box.service' "$ENTRY"; then
+  ok "SB_NEED=0 时显式 disable sing-box.service"
+else
+  no "SB_NEED=0 缺少 systemctl disable sing-box.service"
+fi
+if grep -q '从旧挂载路径原子复制 manual 证书' "$ENTRY"; then
+  ok "manual 模式旧挂载路径回退会先原子复制到 CERTDIR"
+else
+  no "manual 模式旧挂载路径回退缺少原子复制逻辑"
 fi
 
 echo

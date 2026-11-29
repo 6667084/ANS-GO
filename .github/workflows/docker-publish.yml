@@ -40,8 +40,39 @@ permissions:
   packages: write
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: deploy/panel/go.mod
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Go 面板单元测试
+        run: cd deploy/panel && go test -v ./...
+
+      - name: 运维脚本与前端 UI 回归测试
+        run: |
+          bash scripts/test-admin-hints.sh
+          bash scripts/test-install-params.sh
+          bash scripts/test-entrypoint-panel-json.sh
+          bash scripts/test-prune-limits.sh
+          bash scripts/test-upgrade.sh
+          python3 scripts/test-genconf-landings.py
+          python3 scripts/test-download-sources.py
+          python3 scripts/test-uninstall.py
+          node scripts/test-panel-ui.mjs
+
   build-push:
     runs-on: ubuntu-latest
+    needs: test
     steps:
       - uses: actions/checkout@v4
         with:
@@ -100,6 +131,7 @@ jobs:
   # ---------------------------------------------------------------------------
   release-assets:
     runs-on: ubuntu-latest
+    needs: test
     strategy:
       fail-fast: false
       matrix:

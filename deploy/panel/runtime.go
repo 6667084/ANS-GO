@@ -48,14 +48,24 @@ func command(name string, args ...string) *limitedCommand {
 	return commandContext(context.Background(), name, args...)
 }
 
-func commandContext(parent context.Context, name string, args ...string) *limitedCommand {
+func commandTimeout(name string, args ...string) time.Duration {
 	timeout := 60 * time.Second
 	if name == binGenConf {
 		timeout = 90 * time.Second
 	}
-	if name == binAcme || name == binCertIssue || (len(args) > 0 && args[0] == binCertIssue) {
+	if name == binAcme {
 		timeout = 300 * time.Second
 	}
+	// 高于 ansgo-cert-issue.sh 内部的 setsid timeout --kill-after=5s 300s，
+	// 避免外层先被 Go 终止而把 setsid 会话里的 acme.sh 变成孤儿进程。
+	if name == binCertIssue || (len(args) > 0 && args[0] == binCertIssue) {
+		timeout = 330 * time.Second
+	}
+	return timeout
+}
+
+func commandContext(parent context.Context, name string, args ...string) *limitedCommand {
+	timeout := commandTimeout(name, args...)
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

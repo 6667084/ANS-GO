@@ -17,14 +17,18 @@ umask 077
 # 自身即 300s 总期限的父进程；避免调用方再包一层导致信号/清理语义不一。
 DOMAIN="${DOMAIN:-your-domain.com}"
 EMAIL="${EMAIL:-admin@${DOMAIN}}"
-CERTDIR="/etc/ssl/ansgo"
-STATUS_FILE="/etc/ansgo-cert.status"
-ACME="/root/.acme.sh/acme.sh"
-CERT_LOG=/var/log/ansgo/cert-issue.log
+CERTDIR="${CERTDIR:-/etc/ssl/ansgo}"
+STATUS_FILE="${STATUS_FILE:-/etc/ansgo-cert.status}"
+ACME_HOME="${ACME_HOME:-/root/.acme.sh}"
+ACME="${ACME:-${ACME_HOME}/acme.sh}"
+CERT_LOG="${CERT_LOG:-/var/log/ansgo/cert-issue.log}"
+LOCK_FILE="${LOCK_FILE:-/etc/ansgo-cert.lock}"
+DEPLOY_DIR="${ANSGO_DEPLOY_DIR:-/etc/ansgo-deploy}"
+RELOAD_BIN="${ANSGO_RELOAD_BIN:-/usr/local/bin/ansgo-cert-reload}"
 
 # 所有入口共享同一把锁；外层限时进程先持锁，内层子进程继承后不再重复加锁。
 if [ "${_ANSGO_CERT_LOCK_HELD:-0}" != 1 ]; then
-  exec 8>/etc/ansgo-cert.lock
+  exec 8>"$LOCK_FILE"
   flock -n 8 || { echo '已有证书签发任务运行'; exit 1; }
   rm -f "$STATUS_FILE"
 fi
@@ -69,7 +73,11 @@ WORK=$(mktemp -d)
 cert_cleanup(){
   local rc=$?
   rm -rf "$WORK"
-  if [ "$rc" -ne 0 ]; then printf 'FAILED:exit-%s\n' "$rc" > "$STATUS_FILE"; fi
+  if [ "$rc" -ne 0 ]; then
+    if [ ! -f "$STATUS_FILE" ] || ! grep -E '^FAILED' "$STATUS_FILE" >/dev/null 2>&1; then
+      printf 'FAILED:exit-%s\n' "$rc" > "$STATUS_FILE"
+    fi
+  fi
 }
 trap cert_cleanup EXIT
 trap 'exit 130' INT
@@ -86,10 +94,10 @@ elif [ -n "${ACME_TARBALL:-}" ] && [ -f "$ACME_TARBALL" ]; then
   log "从 vendored 快照安装 acme.sh: $ACME_TARBALL"
   tar xzf "$ACME_TARBALL" -C "$WORK"
   ACME_SRC=$(find "$WORK" -type f -name acme.sh | head -1)
-  [ -n "$ACME_SRC" ] && (cd "$(dirname "$ACME_SRC")" && bash ./acme.sh --install --home /root/.acme.sh --accountemail "$EMAIL")
+  [ -n "$ACME_SRC" ] && (cd "$(dirname "$ACME_SRC")" && bash ./acme.sh --install --home "$ACME_HOME" --accountemail "$EMAIL")
   [ -x "$ACME" ] || { log "FATAL: vendored acme.sh 安装失败"; echo "FAILED:install" > "$STATUS_FILE"; exit 1; }
 else
-  if curl --connect-timeout 10 --max-time 60 -fsSL https://get.acme.sh -o "$WORK/install-acme.sh" && sh "$WORK/install-acme.sh" "email=${EMAIL}" --home /root/.acme.sh; then
+  if curl --connect-timeout 10 --max-time 60 -fsSL https://get.acme.sh -o "$WORK/install-acme.sh" && sh "$WORK/install-acme.sh" "email=${EMAIL}" --home "$ACME_HOME"; then
     log "acme.sh 安装完成（官方源）。"
   else
     log "FATAL: acme.sh 安装失败"; echo "FAILED:install" > "$STATUS_FILE"; exit 1
@@ -100,21 +108,36 @@ acme --set-default-ca --server letsencrypt >/dev/null 2>&1
 acme --register-account -m "${EMAIL}" --server letsencrypt >/dev/null 2>&1 || log "register-account: 已注册或忽略"
 
 # ---- 部署重载助手 + 钩子 ----
-install -m 0755 /etc/ansgo-deploy/ansgo-cert-reload /usr/local/bin/ansgo-cert-reload
-mkdir -p /root/.acme.sh/dnsapi
-install -m 0644 /etc/ansgo-deploy/dns_dynukey.sh /root/.acme.sh/dnsapi/dns_dynukey.sh
+install -m 0755 "${DEPLOY_DIR}/ansgo-cert-reload" "$RELOAD_BIN"
+mkdir -p "${ACME_HOME}/dnsapi"
+install -m 0644 "${DEPLOY_DIR}/dns_dynukey.sh" "${ACME_HOME}/dnsapi/dns_dynukey.sh"
 log "已部署 ansgo-cert-reload 与 dns_dynukey.sh 钩子。"
 
 # ---- 步骤3: 签发（路径A 默认，失败降级B）----
+acme_issue_ok(){
+  local rc="$1" local_cer="${ACME_HOME}/${DOMAIN}_ecc/fullchain.cer"
+  [ "$rc" -eq 0 ] && return 0
+  if [ "$rc" -eq 2 ] && [ -s "$local_cer" ] && openssl x509 -in "$local_cer" -noout -checkend 0 >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
 USED=""
 if [ -n "${DYNU_API_KEY:-}" ]; then
   log "=== 步骤3A: 路径A（API Key）签发 ==="
   export DYNU_API_KEY
-  if acme --issue --dns dns_dynukey -d "$DOMAIN" --keylength ec-256 --server letsencrypt; then
+  issue_rc=0
+  acme --issue --dns dns_dynukey -d "$DOMAIN" --keylength ec-256 --server letsencrypt || issue_rc=$?
+  if acme_issue_ok "$issue_rc"; then
     USED="A"
-    log "路径A 签发成功。"
+    if [ "$issue_rc" -eq 2 ]; then
+      log "路径A 证书未到期跳过续签且本地证书有效，继续安装。"
+    else
+      log "路径A 签发成功。"
+    fi
   else
-    log "路径A 签发失败，准备降级路径B。"
+    log "路径A 签发失败（退出码=${issue_rc}），准备降级路径B。"
   fi
 else
   log "未提供 DYNU_API_KEY，跳过路径A。"
@@ -124,11 +147,17 @@ if [ -z "$USED" ] && [ -n "${DYNU_CLIENT_ID:-}" ] && [ -n "${DYNU_SECRET:-}" ]; 
   log "=== 步骤3B: 路径B（OAuth2）签发 ==="
   export Dynu_ClientId="$DYNU_CLIENT_ID"
   export Dynu_Secret="$DYNU_SECRET"
-  if acme --issue --dns dns_dynu -d "$DOMAIN" --keylength ec-256 --server letsencrypt; then
+  issue_rc=0
+  acme --issue --dns dns_dynu -d "$DOMAIN" --keylength ec-256 --server letsencrypt || issue_rc=$?
+  if acme_issue_ok "$issue_rc"; then
     USED="B"
-    log "路径B 签发成功。"
+    if [ "$issue_rc" -eq 2 ]; then
+      log "路径B 证书未到期跳过续签且本地证书有效，继续安装。"
+    else
+      log "路径B 签发成功。"
+    fi
   else
-    log "路径B 签发也失败。"
+    log "路径B 签发也失败（退出码=${issue_rc}）。"
   fi
 fi
 
@@ -143,7 +172,7 @@ log "=== 安装证书到 ${CERTDIR}（reloadcmd=ansgo-cert-reload）==="
 if acme --install-cert -d "$DOMAIN" --ecc \
     --key-file       "${CERTDIR}/privkey.pem" \
     --fullchain-file "${CERTDIR}/fullchain.pem" \
-    --reloadcmd      "/usr/local/bin/ansgo-cert-reload"; then
+    --reloadcmd      "$RELOAD_BIN"; then
   log "证书安装完成。"
 else
   log "FATAL: install-cert 失败"; echo "FAILED:install-cert" > "$STATUS_FILE"; exit 1

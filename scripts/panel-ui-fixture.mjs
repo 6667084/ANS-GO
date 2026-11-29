@@ -10,11 +10,11 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
   const domain = 'your-domain.com', ip = '203.0.113.7', password = 'fake-password', ssKey = 'AAAAAAAAAAAAAAAAAAAAAA==';
   const cert = { subject: domain, issuer: "Let's Encrypt", issuer_org: "Let's Encrypt", not_before: '2026-10-01', not_after: '2026-12-30', days_left: 67 };
   const landings = [
-    { id: '1', name: '远端出口', enabled: true, port: 23461, has_keys: true, password, uuid: 'fake-uuid', remote_enabled: true, remote_type: 'ss', remote_ss: { host: '203.0.113.20', port: 8388, method: '2022-blake3-aes-128-gcm', password: ssKey }, remote_socks: { host: '203.0.113.21', port: 1080, user: 'fake-user', password: 'fake-socks-password' }, remote_via: 'ss-landing' },
-    { id: '2', name: '备用线路', enabled: false, port: 23462, has_keys: true, password, uuid: 'fake-uuid-2', remote_enabled: false, remote_type: 'socks', remote_ss: {}, remote_socks: {}, remote_via: 'direct' },
+    { id: '1', name: '远端出口', enabled: true, port: 23461, has_keys: true, password, uuid: 'fake-uuid', remote_enabled: true, remote_type: 'ss', failover_id: '', remote_ss: { host: '203.0.113.20', port: 8388, method: '2022-blake3-aes-128-gcm', password: ssKey }, remote_socks: { host: '203.0.113.21', port: 1080, user: 'fake-user', password: 'fake-socks-password' }, remote_via: 'ss-landing' },
+    { id: '2', name: '备用线路', enabled: false, port: 23462, has_keys: true, password, uuid: 'fake-uuid-2', remote_enabled: false, remote_type: 'socks', failover_id: '', remote_ss: {}, remote_socks: {}, remote_via: 'direct' },
   ];
   const data = {
-    auth: { authed: true, user: 'admin', version: '1.6.0-dev' },
+    auth: { authed: true, user: 'admin', version: '1.7.0-dev' },
     dashboard: {
       services: { anytls: 'active', naive: 'active', ss: 'active', socks: 'inactive', panel: 'active', caddy: 'active', 'sing-box': 'active' },
       svc_enabled: { anytls: true, naive: true, ss: true, socks: false },
@@ -33,8 +33,14 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     'cert/config': { mode: certMode, docker_mode: docker, domain, fullchain: '/etc/ssl/ansgo/fullchain.pem', privkey: '/etc/ssl/ansgo/privkey.pem', host_fullchain: '/etc/letsencrypt/live/your-domain.com/fullchain.pem', host_privkey: '/etc/letsencrypt/live/your-domain.com/privkey.pem', runtime_fullchain: '/etc/ssl/ansgo/fullchain.pem', runtime_privkey: '/etc/ssl/ansgo/privkey.pem', cert_info: cert, dynu: { has_api_key: ['apikey', 'both'].includes(dynu), has_oauth: ['oauth', 'both'].includes(dynu) }, acme_email: 'admin@your-domain.com' },
     'detect-public-ip': { ok: true, ip, source: 'fixture' },
     logs: { logs: 'Oct 24 12:00:01 ansgo-panel: 面板已启动（本地假数据）\nOct 24 12:00:02 sing-box: AnyTLS inbound ready\nOct 24 12:00:03 caddy: TLS certificate loaded' },
-    'system/info': { version: 'v1.6.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
+    'system/info': { version: 'v1.7.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
     'system/upgrade-status': { running: false, result: '', log: '' },
+    notify: {
+      configured: true, enabled: true, on_failover: true, on_service: true, on_cert_expiry: true, on_login_lock: true, on_upgrade: true, cert_days_warn: 14,
+      tg_enabled: true, has_tg_token: true, tg_chat_id: '-100123456789', tg_api_base: '',
+      email_enabled: false, smtp_host: 'smtp.example.com', smtp_port: 465, smtp_tls: 'auto', smtp_user: 'ops@example.com', has_smtp_pass: false, email_from: '', email_to: 'alert@example.com',
+      history: [{ id: 1, created: 1795860000, event: 'failover', channel: 'telegram', title: '[Demo | your-domain.com] 落地故障已自动转移', ok: true, detail: '已发送' }],
+    },
   };
   let nextId = 3, upgradeStep = -1;
   function syncNodes() {
@@ -81,8 +87,52 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
         if (index < 0) return response({ error: '落地不存在' }, 404);
         if (key.endsWith('delete')) landings.splice(index, 1);
         else if (key.endsWith('regen')) landings[index].password = 'fake-regenerated-password';
-        else Object.assign(landings[index], body);
+        else {
+          Object.assign(landings[index], body);
+          const cur = landings[index];
+          if (cur.remote_enabled && cur.failover_id) {
+            const target = cur.failover_id === 'direct'
+              ? { id: 'direct', name: '本机直连', tag: 'direct' }
+              : (() => { const t = landings.find(x => x.id === cur.failover_id); return t ? { id: t.id, name: t.name, tag: 'landing-out-' + t.id } : null; })();
+            if (target) {
+              cur.failover_state = {
+                landing_id: cur.id, active_tag: 'landing-out-' + cur.id, active_id: cur.id, active_name: cur.name,
+                failed_over: false, all_down: false, last_check: Math.floor(Date.now() / 1000),
+                nodes: [
+                  { id: cur.id, name: cur.name, tag: 'landing-out-' + cur.id, healthy: true, checked: true, delay_ms: 28 },
+                  { ...target, healthy: true, checked: true, delay_ms: target.id === 'direct' ? 0 : 46 },
+                ],
+              };
+            }
+          } else {
+            delete cur.failover_state;
+          }
+        }
         syncNodes(); return response({ ok: true, landing: landings[index] });
+      }
+      case 'landings/failover-switch': {
+        const cur = landings.find(l => l.id === String(body.id));
+        if (!cur || !cur.failover_state) return response({ error: '该落地未启用故障转移' }, 400);
+        const targetTag = body.target || cur.failover_state.active_tag;
+        const targetNode = cur.failover_state.nodes.find(n => n.tag === targetTag) || cur.failover_state.nodes[0];
+        cur.failover_state.active_tag = targetNode.tag;
+        cur.failover_state.active_id = targetNode.id;
+        cur.failover_state.active_name = targetNode.name;
+        cur.failover_state.failed_over = targetNode.tag !== 'landing-out-' + cur.id;
+        cur.failover_state.last_check = Math.floor(Date.now() / 1000);
+        return response({ ok: true, failover_state: cur.failover_state });
+      }
+      case 'notify': {
+        const { tg_bot_token, smtp_pass, ...fields } = body;
+        Object.assign(data.notify, fields, { configured: true });
+        if (tg_bot_token) data.notify.has_tg_token = true;
+        if (smtp_pass) data.notify.has_smtp_pass = true;
+        return response({ ok: true, ...data.notify });
+      }
+      case 'notify/test': {
+        const ch = body.channel === 'email' ? 'email' : 'telegram';
+        data.notify.history.unshift({ id: data.notify.history.length + 1, created: Math.floor(Date.now() / 1000), event: 'test', channel: ch, title: '[Demo] 测试提醒', ok: true, detail: '测试发送成功' });
+        return response({ ok: true, results: { [ch]: { ok: true } }, history: data.notify.history });
       }
       case 'port': data.dashboard.ports[body.target] = body.port; if (data.node[body.target]) data.node[body.target].port = body.port; break;
       case 'key': {

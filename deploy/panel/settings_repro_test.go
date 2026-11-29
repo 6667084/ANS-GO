@@ -223,6 +223,12 @@ func TestKeyHandler_RejectsNaiveCaddyfileBreakingChars(t *testing.T) {
 		{"password with newline", "okuser", "my\npass"},
 		{"password with {", "okuser", "p{ass"},
 		{"password with }", "okuser", "p}ass"},
+		{"password with :", "okuser", "p:ass"},
+		{"password with double quote", "okuser", `p"ass`},
+		{"password with single quote", "okuser", "p'ass"},
+		{"password with #", "okuser", "p#ass"},
+		{"password with backslash", "okuser", `p\ass`},
+		{"password with $", "okuser", "p$ass"},
 	}
 	for _, tc := range cases {
 		body, _ := json.Marshal(map[string]any{"target": "naive", "user": tc.user, "pass": tc.pass})
@@ -237,8 +243,8 @@ func TestKeyHandler_RejectsNaiveCaddyfileBreakingChars(t *testing.T) {
 		out, _ := io.ReadAll(resp.Body)
 		var got map[string]any
 		json.Unmarshal(out, &got)
-		if resp.StatusCode == 200 {
-			t.Errorf("case %q: expected 400 rejection, got 200 (would break Caddyfile). body=%s", tc.name, string(out))
+		if resp.StatusCode != 400 {
+			t.Errorf("case %q: expected 400 rejection, got %d (would break Caddyfile). body=%s", tc.name, resp.StatusCode, string(out))
 		}
 		if resp.StatusCode == 400 && got["error"] == nil {
 			t.Errorf("case %q: 400 but no error message", tc.name)
@@ -246,11 +252,8 @@ func TestKeyHandler_RejectsNaiveCaddyfileBreakingChars(t *testing.T) {
 		t.Logf("case %q: status=%d (correctly rejected)", tc.name, resp.StatusCode)
 	}
 
-	// Sanity: a clean alphanumeric password passes validation (not rejected with 400).
-	// Note: in the test env there's no ansgo-genconf/systemctl, so genconfRestartVerify
-	// returns 500 — that's expected. We only assert the password was NOT rejected at the
-	// validation layer (i.e. status != 400). A 500 here means "passed validation, tried
-	// to apply, genconf missing in test env" which is the correct outcome.
+	// Clean alphanumeric password when genconf/systemctl fails -> validation passes (500, not 400)
+	// AND secrets.env is rolled back cleanly instead of leaving partial credentials.
 	body, _ := json.Marshal(map[string]any{"target": "naive", "user": "gooduser", "pass": "GoodPass2026"})
 	req, _ := http.NewRequest("POST", srv.URL+"/admin/api/key", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -261,16 +264,40 @@ func TestKeyHandler_RejectsNaiveCaddyfileBreakingChars(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
-	var got2 map[string]any
-	json.Unmarshal(out, &got2)
-	if resp.StatusCode == 400 {
-		t.Errorf("clean alphanumeric password should pass validation (not 400), got %d: %s", resp.StatusCode, string(out))
+	if resp.StatusCode != 500 {
+		t.Errorf("clean alphanumeric password without genconf should return 500, got %d: %s", resp.StatusCode, string(out))
 	}
-	// Verify the credential was actually written to secrets.env (proves validation passed + setSecret ran)
+	if sec := readSecrets(); sec.NaiveUser != "" || sec.NaivePass != "" {
+		t.Errorf("failed genconf should roll back secrets.env, got user=%q pass=%q", sec.NaiveUser, sec.NaivePass)
+	}
+
+	// With working mock genconf + systemctl, clean password returns 200 and persists to secrets.env.
+	mockDir := t.TempDir()
+	oldGen := binGenConf
+	binGenConf = filepath.Join(mockDir, "ansgo-genconf")
+	t.Cleanup(func() { binGenConf = oldGen })
+	if err := os.WriteFile(binGenConf, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mockDir, "systemctl"), []byte("#!/bin/sh\nif [ \"$1\" = is-active ]; then echo active; fi\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", mockDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	req2, _ := http.NewRequest("POST", srv.URL+"/admin/api/key", bytes.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.AddCookie(&http.Cookie{Name: "bv_sess", Value: cookie})
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("clean password POST with mock: %v", err)
+	}
+	defer resp2.Body.Close()
+	out2, _ := io.ReadAll(resp2.Body)
+	if resp2.StatusCode != 200 {
+		t.Fatalf("clean password with working genconf should return 200, got %d: %s", resp2.StatusCode, string(out2))
+	}
 	sec := readSecrets()
 	if sec.NaiveUser != "gooduser" || sec.NaivePass != "GoodPass2026" {
 		t.Errorf("clean password not persisted to secrets.env: user=%q pass=%q", sec.NaiveUser, sec.NaivePass)
-	} else {
-		t.Logf("clean password passed validation + persisted to secrets.env ✓ (status %d = genconf missing in test env, expected)", resp.StatusCode)
 	}
 }

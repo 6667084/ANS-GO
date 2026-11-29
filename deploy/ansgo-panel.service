@@ -9,7 +9,6 @@ StartLimitBurst=10
 Type=simple
 User=root
 ExecStart=/usr/local/bin/ansgo-panel
-ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65535

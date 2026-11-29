@@ -15,7 +15,7 @@
 #     -t ghcr.io/6667084/ansgo:latest -f deploy/Dockerfile.allinone . --push
 #
 # 国内本地构建（需代理下载二进制）：
-#   HTTPS_PROXY=http://127.0.0.1:1666 docker build \
+#   HTTPS_PROXY=http://<PROXY_HOST>:<PROXY_PORT> docker build \
 #     -t ghcr.io/6667084/ansgo:latest -f deploy/Dockerfile.allinone .
 # =============================================================================
 
@@ -28,7 +28,7 @@ COPY deploy/panel/go.mod deploy/panel/go.sum ./
 RUN go mod download
 COPY deploy/panel/ .
 # 默认值与 main.go 的 version 一致；CI/buildx 应通过 --build-arg PANEL_VERSION 覆盖
-ARG PANEL_VERSION=1.6.0
+ARG PANEL_VERSION=1.7.0
 RUN mkdir -p /out && CGO_ENABLED=0 GOOS=linux \
     go build -trimpath -ldflags "-s -w -X main.version=${PANEL_VERSION}" -o /out/ansgo-panel .
 
@@ -115,7 +115,7 @@ RUN mkdir -p /etc/ansgo-deploy && \
 COPY deploy/systemd/sing-box.service deploy/systemd/caddy.service /etc/systemd/system/
 COPY deploy/ansgo-panel.service /etc/systemd/system/
 # timer 仅裸金属支持，镜像不启用自动升级。
-ARG PANEL_VERSION=1.6.0
+ARG PANEL_VERSION=1.7.0
 RUN mkdir -p /usr/local/share && printf 'v%s\n' "$PANEL_VERSION" > /usr/local/share/ansgo-version
 # 容器内 drop-in：解除 network-online.target 依赖（容器无 networkd，否则该 target 永不 active）
 RUN for s in caddy sing-box ansgo-panel; do \
@@ -132,12 +132,12 @@ COPY deploy/docker/entrypoint.sh /usr/local/bin/ansgo-entrypoint
 RUN chmod +x /usr/local/bin/ansgo-entrypoint
 
 # 持久化目录占位（实际由 volume 覆盖）
-RUN mkdir -p /etc/ansgo /etc/ssl/ansgo /etc/sing-box /etc/caddy /var/www/html /root/.acme.sh /var/log/ansgo
+RUN mkdir -p /etc/ansgo /etc/ssl/ansgo /etc/sing-box /etc/caddy /var/www/html /root/.acme.sh /var/log/ansgo /etc/ansgo-backup
 
 # host 网络：端口直连宿主
-EXPOSE 80 443 15608 23456 8443 10808 33899 44333 21111 21112
+EXPOSE 80 443 15608 23456 8443 10808 44333
 
-VOLUME ["/etc/ansgo", "/etc/ssl/ansgo", "/etc/sing-box", "/etc/caddy", "/root/.acme.sh"]
+VOLUME ["/etc/ansgo", "/etc/ssl/ansgo", "/etc/sing-box", "/etc/caddy", "/root/.acme.sh", "/etc/ansgo-backup"]
 
 # systemd 容器标准停止信号
 STOPSIGNAL SIGRTMIN+3
