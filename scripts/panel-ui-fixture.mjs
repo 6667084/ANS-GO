@@ -14,7 +14,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     { id: '2', name: '备用线路', enabled: false, port: 23462, has_keys: true, password, uuid: 'fake-uuid-2', remote_enabled: false, remote_type: 'socks', failover_id: '', failover_remotes: [], remote_ss: {}, remote_socks: {}, remote_via: 'direct' },
   ];
   const data = {
-    auth: { authed: true, user: 'admin', version: '1.7.4-dev' },
+    auth: { authed: true, user: 'admin', version: '1.7.5-dev' },
     dashboard: {
       services: { anytls: 'active', naive: 'active', ss: 'active', socks: 'inactive', panel: 'active', caddy: 'active', 'sing-box': 'active' },
       svc_enabled: { anytls: true, naive: true, ss: true, socks: false },
@@ -33,7 +33,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     'cert/config': { mode: certMode, docker_mode: docker, domain, fullchain: '/etc/ssl/ansgo/fullchain.pem', privkey: '/etc/ssl/ansgo/privkey.pem', host_fullchain: '/etc/letsencrypt/live/your-domain.com/fullchain.pem', host_privkey: '/etc/letsencrypt/live/your-domain.com/privkey.pem', runtime_fullchain: '/etc/ssl/ansgo/fullchain.pem', runtime_privkey: '/etc/ssl/ansgo/privkey.pem', cert_info: cert, dynu: { has_api_key: ['apikey', 'both'].includes(dynu), has_oauth: ['oauth', 'both'].includes(dynu) }, acme_email: 'admin@your-domain.com' },
     'detect-public-ip': { ok: true, ip, source: 'fixture' },
     logs: { logs: 'Oct 24 12:00:01 ansgo-panel: 面板已启动（本地假数据）\nOct 24 12:00:02 sing-box: AnyTLS inbound ready\nOct 24 12:00:03 caddy: TLS certificate loaded' },
-    'system/info': { version: 'v1.7.4-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
+    'system/info': { version: 'v1.7.5-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
     'system/upgrade-status': { running: false, result: '', log: '' },
     notify: {
       configured: true, enabled: true, on_failover: true, on_service: true, on_cert_expiry: true, on_login_lock: true, on_upgrade: true, cert_days_warn: 14,
@@ -220,7 +220,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       case 'regen': data.node[body.target].password = 'fake-regenerated-password'; break;
       case 'repair': return response({ ok: true, results: { 'sing-box': { ok: true, active: 'active' }, caddy: { ok: true, active: 'active' } } });
       case 'health': return response({ ok: true, target: body.target, unit: body.target === 'naive' ? 'caddy' : 'sing-box', enabled: true, active: 'active', port: '23458', port_listening: 'yes', tcp_connect: 'yes', tcp_ms: 3, landing_remote: body.target.startsWith('landing-') ? 'skip' : '', time_diag: { now_local: '2026-10-24 12:00:00', now_utc: '2026-10-24 04:00:00', timezone: 'Asia/Singapore', offset: '+08:00', ntp_synchronized: docker ? 'host' : 'yes' }, summary: '假数据：入口与 TCP 握手正常' });
-      case 'system/check-update': return response({ ok: true, current: 'v1.6.0-dev', latest: 'v1.6.0', has_update: true, url: '' });
+      case 'system/check-update': return response({ ok: true, current: 'v1.7.5-dev', latest: 'v1.7.5', has_update: true, url: '' });
       case 'system/upgrade': if (docker) return response({ ok: false, error: 'Docker 请在宿主升级', hint: '使用宿主升级命令' }); upgradeStep = 0; return response({ ok: true, started: true });
       case 'system/auto-upgrade': if (docker) return response({ ok: false, error: 'Docker 不支持自动升级' }); data['system/info'].auto_upgrade = body.enabled; return response({ ok: true, enabled: body.enabled });
       case 'system/cleanup': data['system/info'].usage.backups_bytes = 20 * 1024 ** 2; return response({ ok: true, freed_bytes: 22 * 1024 ** 2, log: 'fixture：清理旧备份和过期日志完成' });
@@ -245,7 +245,7 @@ export function startFixture(port = Number(process.env.PORT || 8788)) {
     req.on('data', c => { body += c; if (body.length > 65536) req.destroy(); });
     req.on('end', () => { try { const r = fixture.request(path.slice(5), req.method, body ? JSON.parse(body) : {}); send(r.status, r.body); } catch { send(400, { error: '无效 JSON' }); } });
   });
-  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.6.0 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
+  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.7.5 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
   return server;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) startFixture();

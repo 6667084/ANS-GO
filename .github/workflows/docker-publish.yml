@@ -3,14 +3,14 @@
 #
 # 触发：
 #   1. 推送 v* tag 自动触发（标准发版路径）
-#   2. 手动 workflow_dispatch（可指定 version 输入，如 v1.5.36；用于补资产/补镜像）
+#   2. 手动 workflow_dispatch（可指定 version 输入，如 v1.7.5；用于补资产/补镜像）
 #
 # 背景（v1.5.36 教训）：v1.5.17~v1.5.35 连续 19 个版本 release 漏传 caddy/sing-box
 # 资产（全新裸金属部署 caddy 必 404 → xcaddy 现场编译 → 低配机必败），根因是发版
 # 依赖开发机手动三件套（release + 6 资产 + buildx --push），任何一步遗漏都会让
 # 服务器升级拿不到产物。本流水线用仓库 GITHUB_TOKEN 自动完成：
 #   build-push      → all-in-one 镜像（amd64+arm64 → ghcr.io/6667084/ansgo）
-#   release-assets  → 6 资产（panel 编译与镜像同源 golang:1.26-alpine，md5 可对齐；
+#   release-assets  → 6 资产（panel 编译与镜像同源 golang:1.27-alpine，md5 可对齐；
 #                     caddy 复用 v1.5.16 二进制；sing-box 从 SagerNet 官方转传）
 #                     自动 gh release upload --clobber（release 不存在则创建）
 #
@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本 tag（如 v1.5.36；留空则取 ref 名）"
+        description: "版本 tag（如 v1.7.5；留空则取 ref 名）"
         required: false
         default: ""
   push:
@@ -125,7 +125,7 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # release 资产：6 件套（panel/caddy/sing-box × amd64/arm64）
-  # panel 在 golang:1.26-alpine 内编译——与 Dockerfile.allinone 的镜像构建同源，
+  # panel 在 golang:1.27-alpine 内编译——与 Dockerfile.allinone 的镜像构建同源，
   # 保证 release 资产与镜像内二进制 md5 一致（排查"升级没生效"时可比对）。
   # caddy 复用 v1.5.16 资产（klzgrad/forwardproxy naive 分支二进制无版本耦合）；
   # sing-box 从 SagerNet 官方 release 下载并按本项目命名转传。
@@ -153,10 +153,10 @@ jobs:
           echo "tag=$V"      >> "$GITHUB_OUTPUT"
           echo "version=$NV" >> "$GITHUB_OUTPUT"
 
-      - name: 编译 ansgo-panel（与镜像构建同源 golang:1.26-alpine）
+      - name: 编译 ansgo-panel（与镜像构建同源 golang:1.27-alpine）
         run: |
           docker run --rm -v "$PWD":/src -w /src \
-            golang:1.26-alpine sh -c '
+            golang:1.27-alpine sh -c '
               cd deploy/panel &&
               CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} \
               go build -trimpath -ldflags "-s -w -X main.version=${{ steps.ver.outputs.version }}" \
@@ -171,7 +171,7 @@ jobs:
 
       - name: 下载 sing-box 并按项目命名转传（SagerNet 官方）
         run: |
-          SBV=1.13.13
+          SBV=1.14.6
           curl -fsSL --retry 3 -o sb.tgz \
             "https://github.com/SagerNet/sing-box/releases/download/v${SBV}/sing-box-${SBV}-linux-${{ matrix.arch }}.tar.gz"
           mkdir -p sbx && tar xzf sb.tgz -C sbx
@@ -192,6 +192,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: [release-assets]
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version || github.ref }}
+
       - name: 计算版本号
         id: ver
         env:
@@ -225,9 +229,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ steps.ver.outputs.tag }}"
+          NOTES_FILE="docs/release-${TAG}.md"
           if ! gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create "$TAG" -R "${{ github.repository }}" \
-              --title "$TAG" --notes "（CI 自动补齐资产；完整 release notes 见 AGENTS.md / 历史版本格式，可手动编辑本页）"
+            if [ -f "$NOTES_FILE" ]; then
+              gh release create "$TAG" -R "${{ github.repository }}" \
+                --title "$TAG" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" -R "${{ github.repository }}" \
+                --title "$TAG" --notes "（CI 自动补齐资产；完整发布说明见 docs/release-${TAG}.md）"
+            fi
           fi
           gh release upload "$TAG" -R "${{ github.repository }}" \
             assets/ansgo-panel-linux-amd64 assets/ansgo-panel-linux-arm64 \

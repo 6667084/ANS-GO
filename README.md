@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.4-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.5-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.4**，Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.4` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.5**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.5` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,15 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.4
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.5
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.7.4
+  | bash -s -- --docker --yes --ver v1.7.5
+
+# 查询并升级至最新稳定版（含同版本修复重装）
+curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
+  | bash -s -- --latest --yes
 
 # 仅裸金属：自动升级 timer 默认关闭
 systemctl enable --now ansgo-autoupgrade.timer
@@ -197,12 +201,12 @@ systemctl disable --now ansgo-autoupgrade.timer
 
 ## ✨ 核心特性
 
-- Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 可按需启用；未使用的协议不占监听端口和常驻内存。
-- 多落地服务为 SS 与 SOCKS5 分别保存远端草稿，并支持**落地故障自动转移**（A 节点故障零重启无痛切换至 B 节点或直连，恢复后平滑回切）。
-- 后台内置**消息提醒**（支持 Telegram Bot 与邮箱 SMTP），实时推送落地故障转移、服务异常、证书临期、登录锁定与系统升级结果。
-- 极简暗/亮双主题控制台（默认跟随系统外观并实时联动，可三态切换），支持移动端抽屉、未保存提示、统一错误反馈、健康检查和系统维护。
-- 裸金属服务与 Docker 容器均有内存、进程数、日志和备份保留边界，适配低配主机。
-- ACME Dynu DNS-01 与已有证书 manual 模式二选一；升级采用“暂存校验 → 备份 → 切换验证 → 失败回滚”。
+- Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 按需启用（未使用的协议不占端口与常驻内存）；安装时显式指定服务参数或 `--services` 会自动启用并启动，安装完成直接输出面板地址与首次凭证。
+- 多落地服务支持**一步创建**与 `ss://` / `socks5://` URI 一键导入，为 SS 与 SOCKS5 分别保存远端草稿；支持每条落地最多 16 个内联远端备节点及跨落地级联 / 直连兜底的**零重启故障自动转移**，故障热切、恢复平滑回切。
+- **主备全链路运行检测**：节点信息页与落地服务页一键并发检测本机入站、主节点与全部备用节点（含 RFC 1928/1929 SOCKS5 协议级鉴权与代理连通性探测），并支持保存前草稿预试测。
+- 后台内置**消息提醒**（支持 Telegram Bot 与邮箱 SMTP），实时推送落地故障转移/恢复、核心服务异常、证书临期、登录锁定与系统升级结果。
+- 极简暗/亮双主题控制台（默认跟随系统外观并实时联动，可三态切换），支持移动端抽屉、未保存提示、统一错误反馈与系统维护。
+- 裸金属服务与 Docker 容器均有内存、进程数、日志和备份保留边界，适配低配主机；ACME Dynu DNS-01 与已有证书 `manual` 模式二选一（存量 Docker 遇证书过期自动降级启动避免重启死循环）；升级采用“暂存校验 → 备份 → 切换验证 → 失败回滚”并支持恢复异常容器。
 
 <details>
 <summary>安装详细说明</summary>
@@ -253,7 +257,7 @@ systemctl disable --now ansgo-autoupgrade.timer
 | `--landing --port <PORT>` | 切换为独立 Shadowsocks 落地机安装。 |
 | `--uninstall`、`--purge` | 卸载；`--purge` 仅与 `--uninstall` 同用。 |
 
-升级器参数：`--metal` / `--docker` 强制形态，`--ver vX.Y.Z` 指定版本，`--yes` 跳过确认，`--auto` 只供裸金属自动升级 timer 查询最新稳定版。
+升级器参数：`--metal` / `--docker` 强制形态，`--ver vX.Y.Z` 指定版本，`--latest` 查询最新稳定版并升级（含同版本修复重装），`--yes` 跳过确认，`--auto` 供裸金属自动升级 timer 仅在发现更新时升级。
 
 </details>
 
@@ -262,13 +266,14 @@ systemctl disable --now ansgo-autoupgrade.timer
 
 | 页面 | 用途 |
 |---|---|
-| 仪表盘 | 汇总内存、负载、运行时长、TCP、证书与服务状态。 |
-| 节点信息 | 显示已启用服务的地址、端口、凭证、URI 和二维码。 |
+| 仪表盘 | 汇总内存、负载、运行时长、TCP、证书与服务运行状态，支持快捷健康检测。 |
+| 节点信息 | 显示已启用协议与落地节点的地址、端口、凭证、URI 和二维码，支持逐卡一键健康检测。 |
 | 服务管理 | 安装、卸载、启停、重启、修复、检测并编辑四种代理服务。 |
-| 落地服务 | 创建多个 AnyTLS 入站，分别维护 SS / SOCKS5 远端草稿。 |
-| 证书管理 | 切换 acme/manual、配置 Dynu、签发、续期、重载及 Docker manual 同步。 |
-| 系统维护 | 查看资源、磁盘、备份和日志；裸金属可升级、管理自动升级和清理空间。 |
-| 面板设置 / 运行日志 | 管理入口与安全参数，或按服务查看最近日志。 |
+| 落地服务 | 一步创建多个 AnyTLS 入站（支持端口/密码留空自动生成与 `ss://`/`socks5://` URI 导入），维护 SS / SOCKS5 双草稿与多远端故障转移，支持主备全链路健康检测与保存前草稿试测。 |
+| 证书管理 | 切换 `acme`/`manual`、配置 Dynu、签发、续期、重载及 Docker manual 同步指引。 |
+| 消息提醒 | 配置 Telegram Bot 与邮箱 SMTP 渠道，按需开关 5 类运维告警事件，支持即时测试发送与最近 50 条发送记录。 |
+| 系统维护 | 查看资源、磁盘、备份和日志；裸金属可在线升级、管理自动升级和清理空间，Docker 提供更新检查与宿主机升级命令。 |
+| 面板设置 / 运行日志 | 管理节点信息基础名、入口 IP、端口/路径、登录锁定与伪装站，或按服务查看最近日志。 |
 
 </details>
 
@@ -356,7 +361,7 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh | ba
 | 证书签发或续期失败 | `tail -n 200 /var/log/ansgo/cert-issue.log` | `docker exec ansgo ansgo-admin logs all`，并检查 compose 日志。 |
 | 面板不可访问 | `ansgo-admin status && ansgo-admin logs panel` | `docker exec ansgo ansgo-admin status && docker exec ansgo ansgo-admin logs panel` |
 
-手动证书模式不能使用 `cert renew`。远端落地不通时，在面板对该落地执行健康检测，确认 `remote_enabled`、当前 `remote_type`、凭证和远端端口；SS2022 还要求两端时间同步。
+手动证书模式不能使用 `cert renew`；存量 Docker 若遇证书过期会以告警降级启动并保留面板可访问，可登录后在「证书管理」续签或同步新证书，若容器已处于 `Restarting` / `Exited` 状态也可直接在宿主机运行一键升级恢复。远端落地不通时，在节点信息页或落地服务页点击「健康检测」可并发排查主节点与全部备用节点（区分 SOCKS5 鉴权失败、代理超时与 TCP 不可达），编辑或新建前也可先「试测主/备远端」；SS2022 还要求两端时间同步。
 
 </details>
 
@@ -374,12 +379,12 @@ HTTPS panel / proxy protocols
 |                                                 |
 ansgo-panel + caddy + sing-box                    容器内 systemd + 持久卷
       |
-ansgo-admin（SSH / docker exec 离线维护）
-      |
-可选 AnyTLS 落地 -> SS 或 SOCKS5 远端出口
+      +--> ansgo-admin（SSH / docker exec 离线维护）
+      +--> 后台消息提醒（Telegram Bot / 邮箱 SMTP）
+      +--> 可选 AnyTLS 落地 -> 主远端（SS / SOCKS5）+ 多备节点故障自动转移（selector + 回环 clash_api）
 ```
 
-`ansgo-genconf` 只读取 `panel.json` 与 `secrets.env`，校验通过后原子替换 caddy / sing-box 运行配置。关闭落地远端出口时，落地走 direct。
+`ansgo-genconf` 只读取 `panel.json` 与 `secrets.env`，校验通过后原子替换 caddy / sing-box 运行配置。存在启用故障转移的落地时按需启用回环 `clash_api` 与 `selector` 出站组，实现零重启热切换；关闭落地远端出口时走 direct。
 
 </details>
 
@@ -388,22 +393,38 @@ ansgo-admin（SSH / docker exec 离线维护）
 
 ```text
 ANS-GO/
+├── AGENTS.md                   # 工程规范与唯一事实来源
 ├── install.sh                  # 新安装、落地机、卸载与 purge
 ├── deploy/
 │   ├── upgrade.sh              # 裸金属 / Docker 统一升级器
 │   ├── ansgo-admin             # SSH / 容器离线管理命令
 │   ├── ansgo-limits            # 资源、日志、备份和迁移共享实现
 │   ├── ansgo-genconf           # caddy / sing-box 配置生成与预检
-│   ├── docker-compose.yml      # Docker all-in-one 模板
+│   ├── ansgo-landing.sh        # 独立 Shadowsocks 落地机安装脚本
+│   ├── Dockerfile.allinone     # Docker all-in-one 多架构镜像构建
+│   ├── docker-compose.yml      # Docker all-in-one 编排模板
+│   ├── docker/entrypoint.sh    # 容器初始化、证书校验与服务启动入口
+│   ├── systemd/                # sing-box / caddy / autoupgrade unit
 │   └── panel/                  # Go 面板与嵌入式 Web 前端
-├── docs/                       # 发布说明与运维指南
-└── scripts/                    # 安装、升级、清理与 UI 回归测试
+├── docs/                       # 各版本 Release Notes 与运维指南
+└── scripts/                    # 安装、升级、清理、生成与 UI 回归测试
 ```
 
 </details>
 
 <details>
 <summary>版本历史</summary>
+
+### v1.7.5
+
+- **运行时与工具链版本升级**：
+  - `sing-box` 由 `1.13.13` 升级至 **`1.14.6`**（同步更新 Docker 镜像、GitHub Releases 资产与裸金属安装脚本，并完成全配置预检与 `clash_api` 运行验证）。
+  - Go 工具链升级至 **`1.27.4`**（Docker 与 CI 同步切换 `golang:1.27-alpine`），面板依赖升级至 `golang.org/x/crypto v0.59.0` 与 `modernc.org/sqlite v1.63.0`。
+- **项目文档与发版流水线同步**：
+  - 全面更新 `README.md`、`deploy/README.md`、`AGENTS.md` 与 `docs/`：补齐「消息提醒」页面导览、升级器 `--latest` 参数、一步创建落地/URI 导入/主备全链路健康检测与组件版本基线说明。
+  - 优化 CI 发布流水线，自动读取 `docs/release-vX.Y.Z.md` 生成 GitHub Release 说明；修正 `deploy/ansgo-landing.sh` 提示页面名（「出口落地」→「落地服务」）、`deploy/Dockerfile.allinone` 阶段注释及 `scripts/panel-ui-fixture.mjs` 遗留版本号。
+
+详见 [v1.7.5 release notes](docs/release-v1.7.5.md)。
 
 ### v1.7.4
 
