@@ -11,12 +11,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -760,5 +762,412 @@ func TestNotifyTelegramEmailAndAPISecurity(t *testing.T) {
 	logs := listNotifyLogs(50)
 	if len(logs) != 50 {
 		t.Fatalf("通知日志未裁剪至 50 条，实际 %d", len(logs))
+	}
+}
+
+func startFakeSocks5Server(t *testing.T, wantUser, wantPass string) (int, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen socks5: %v", err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				var hdr [2]byte
+				if _, err := io.ReadFull(conn, hdr[:]); err != nil || hdr[0] != 0x05 {
+					return
+				}
+				methods := make([]byte, hdr[1])
+				if _, err := io.ReadFull(conn, methods); err != nil {
+					return
+				}
+				if wantUser != "" {
+					_, _ = conn.Write([]byte{0x05, 0x02})
+					var ah [2]byte
+					if _, err := io.ReadFull(conn, ah[:]); err != nil {
+						return
+					}
+					u := make([]byte, ah[1])
+					if _, err := io.ReadFull(conn, u); err != nil {
+						return
+					}
+					var pl [1]byte
+					if _, err := io.ReadFull(conn, pl[:]); err != nil {
+						return
+					}
+					p := make([]byte, pl[0])
+					if _, err := io.ReadFull(conn, p); err != nil {
+						return
+					}
+					if string(u) != wantUser || string(p) != wantPass {
+						_, _ = conn.Write([]byte{0x01, 0x01})
+						return
+					}
+					_, _ = conn.Write([]byte{0x01, 0x00})
+				} else {
+					_, _ = conn.Write([]byte{0x05, 0x00})
+				}
+				var req [4]byte
+				if _, err := io.ReadFull(conn, req[:]); err != nil || req[0] != 0x05 || req[1] != 0x01 {
+					return
+				}
+				var host string
+				switch req[3] {
+				case 0x01:
+					var ip [4]byte
+					if _, err := io.ReadFull(conn, ip[:]); err != nil {
+						return
+					}
+					host = net.IP(ip[:]).String()
+				case 0x03:
+					var l [1]byte
+					if _, err := io.ReadFull(conn, l[:]); err != nil {
+						return
+					}
+					d := make([]byte, l[0])
+					if _, err := io.ReadFull(conn, d); err != nil {
+						return
+					}
+					host = string(d)
+				case 0x04:
+					var ip [16]byte
+					if _, err := io.ReadFull(conn, ip[:]); err != nil {
+						return
+					}
+					host = net.IP(ip[:]).String()
+				default:
+					return
+				}
+				var pb [2]byte
+				if _, err := io.ReadFull(conn, pb[:]); err != nil {
+					return
+				}
+				port := int(pb[0])<<8 | int(pb[1])
+				up, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), time.Second)
+				if err != nil {
+					_, _ = conn.Write([]byte{0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+					return
+				}
+				defer up.Close()
+				_, _ = conn.Write([]byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0})
+				_ = conn.SetDeadline(time.Time{})
+				go func() { _, _ = io.Copy(up, conn); _ = up.Close() }()
+				_, _ = io.Copy(conn, up)
+			}(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, func() { _ = ln.Close() }
+}
+
+func TestLandingCreateOneStepWithRemoteFailoverAndAutoPort(t *testing.T) {
+	landingFixture(t)
+	ssKey := "AAAAAAAAAAAAAAAAAAAAAA=="
+
+	// 1. 一步创建：不传端口（自动分配）+ 自定义密码 + 启用远端 + 2 个备用节点 + direct 兜底
+	w := landingRequest(landingsHandler, `{
+		"name": "一步落地",
+		"password": "custom-inbound-pass",
+		"enabled": true,
+		"remote_enabled": true,
+		"remote_type": "ss",
+		"remote_ss": {"host": "203.0.113.20", "port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "`+ssKey+`"},
+		"failover_remotes": [
+			{"name": "备用SS", "type": "ss", "host": "203.0.113.21", "port": 8389, "method": "2022-blake3-aes-128-gcm", "password": "`+ssKey+`"},
+			{"name": "备用SOCKS", "type": "socks", "host": "203.0.113.22", "port": 1081, "user": "fbuser", "password": "fbpass"}
+		],
+		"failover_id": "direct"
+	}`)
+	if w.Code != 200 {
+		t.Fatalf("一步创建带主备落地失败: %d %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		OK      bool           `json:"ok"`
+		Landing map[string]any `json:"landing"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	gotPort := int(resp.Landing["port"].(float64))
+	if gotPort < 10000 || gotPort > 65535 {
+		t.Fatalf("自动分配端口超出 10000-65535 范围: %d", gotPort)
+	}
+	if resp.Landing["password"] != "custom-inbound-pass" {
+		t.Fatalf("自定义入站密码未生效: %v", resp.Landing["password"])
+	}
+	if resp.Landing["remote_enabled"] != true {
+		t.Fatalf("remote_enabled 应为 true: %v", resp.Landing["remote_enabled"])
+	}
+	chain, _ := resp.Landing["failover_chain"].([]any)
+	if len(chain) != 4 {
+		t.Fatalf("一步创建后故障转移链应包含 4 节点（主+2备+direct），got %d: %+v", len(chain), chain)
+	}
+	if readSingBoxAPISecret() == "" {
+		t.Fatalf("一步创建带故障转移应自动生成 SINGBOX_API_SECRET")
+	}
+
+	// 2. 一步创建：空端口(0) + 空密码("") + 纯备用落地(enabled=false)
+	w2 := landingRequest(landingsHandler, `{
+		"name": "纯备用节点",
+		"port": 0,
+		"password": "",
+		"enabled": false,
+		"remote_enabled": true,
+		"remote_type": "socks",
+		"remote_socks": {"host": "203.0.113.25", "port": 1080, "user": "u1", "password": "p1"}
+	}`)
+	if w2.Code != 200 {
+		t.Fatalf("一步创建纯备用落地失败: %d %s", w2.Code, w2.Body.String())
+	}
+	var resp2 struct {
+		Landing map[string]any `json:"landing"`
+	}
+	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
+	if pass, _ := resp2.Landing["password"].(string); len(pass) < 16 {
+		t.Fatalf("留空密码应自动生成强密码，got %q", pass)
+	}
+	if resp2.Landing["enabled"] != false {
+		t.Fatalf("纯备用落地 enabled 应为 false")
+	}
+}
+
+func TestFailoverCheckLandingNowProbesPrimaryAndAllBackups(t *testing.T) {
+	landingFixture(t)
+	ssKey := "AAAAAAAAAAAAAAAAAAAAAA=="
+	w := landingRequest(landingUpdateHandler, `{
+		"id": "1",
+		"remote_enabled": true,
+		"failover_remotes": [
+			{"id": "1", "name": "备1", "type": "ss", "host": "203.0.113.30", "port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "`+ssKey+`"},
+			{"id": "2", "name": "备2", "type": "socks", "host": "203.0.113.31", "port": 1080, "user": "u2", "password": "p2"}
+		]
+	}`)
+	if w.Code != 200 {
+		t.Fatalf("更新多备节点失败: %d %s", w.Code, w.Body.String())
+	}
+	secret := readSingBoxAPISecret()
+	var mu sync.Mutex
+	selected := "landing-out-1"
+	healthy := map[string]bool{
+		"landing-out-1":      false, // 主节点故障
+		"landing-out-1-fb-1": true,
+		"landing-out-1-fb-2": false, // 备2也故障
+	}
+	probedCount := map[string]int{}
+	clashSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/proxies/landing-failover-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "landing-failover-1", "now": selected})
+		case r.Method == http.MethodPut && r.URL.Path == "/proxies/landing-failover-1":
+			var body struct{ Name string }
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			selected = body.Name
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/delay"):
+			tag := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/proxies/"), "/delay")
+			probedCount[tag]++
+			if healthy[tag] {
+				_ = json.NewEncoder(w).Encode(map[string]any{"delay": 33})
+			} else {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "timeout"})
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer clashSrv.Close()
+
+	mgr := newFailoverManager()
+	mgr.apiBaseOverride = clashSrv.URL
+	mgr.probeTimeout = 500 * time.Millisecond
+	mgr.probeURLs = []string{"http://cp.cloudflare.com/generate_204"}
+	mgr.singBoxActiveFn = func() bool { return true }
+
+	// 场景 A：主节点第 1 次失败（未达切换阈值）时立即检测，仍必须探测全部主备节点
+	st, err := mgr.CheckLandingNow(context.Background(), "1")
+	if err != nil {
+		t.Fatalf("CheckLandingNow: %v", err)
+	}
+	if len(st.Nodes) != 3 {
+		t.Fatalf("预期 3 个节点状态，got %d", len(st.Nodes))
+	}
+	for _, nd := range st.Nodes {
+		if !nd.Checked {
+			t.Fatalf("主节点失败时 CheckLandingNow 漏测了节点 %s: %+v", nd.Tag, nd)
+		}
+	}
+	if st.Nodes[0].Healthy || !st.Nodes[1].Healthy || st.Nodes[2].Healthy {
+		t.Fatalf("主/备健康判定不符: %+v", st.Nodes)
+	}
+
+	// 场景 B：已处于备 1（故障转移态）时立即检测，仍必须探测主节点、备 1 与备 2
+	mu.Lock()
+	selected = "landing-out-1-fb-1"
+	healthy["landing-out-1-fb-2"] = true
+	probedCount = map[string]int{}
+	mu.Unlock()
+	st, err = mgr.CheckLandingNow(context.Background(), "1")
+	if err != nil {
+		t.Fatalf("CheckLandingNow(failed_over): %v", err)
+	}
+	mu.Lock()
+	for _, tag := range []string{"landing-out-1", "landing-out-1-fb-1", "landing-out-1-fb-2"} {
+		if probedCount[tag] == 0 {
+			mu.Unlock()
+			t.Fatalf("故障转移态下 CheckLandingNow 漏测了节点 %s", tag)
+		}
+	}
+	mu.Unlock()
+	if !st.Nodes[2].Healthy {
+		t.Fatalf("备2恢复后状态未更新: %+v", st.Nodes[2])
+	}
+}
+
+func TestProbeRemoteSocks5ProtocolAuthAndProxy(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer targetSrv.Close()
+
+	oldURLs := probeHTTPURLs
+	probeHTTPURLs = []string{targetSrv.URL}
+	t.Cleanup(func() { probeHTTPURLs = oldURLs })
+
+	socksPort, stopSocks := startFakeSocks5Server(t, "alice", "secret123")
+	defer stopSocks()
+
+	// 1. 认证通过 + 真实 HTTP 代理成功
+	okRes := probeRemoteEndpointDetail(remoteEndpointSpec{
+		Protocol: "socks", Host: "127.0.0.1", Port: socksPort, User: "alice", Password: "secret123",
+	}, 2*time.Second)
+	if okRes.Status != "yes" || !strings.Contains(okRes.Reason, "SOCKS5 协议代理成功") {
+		t.Fatalf("正常 SOCKS5 应返回 yes，got: %+v", okRes)
+	}
+
+	// 2. 密码错误应明确报认证失败
+	badAuth := probeRemoteEndpointDetail(remoteEndpointSpec{
+		Protocol: "socks", Host: "127.0.0.1", Port: socksPort, User: "alice", Password: "wrong",
+	}, 2*time.Second)
+	if badAuth.Status != "no" || !strings.Contains(badAuth.Reason, "认证失败") {
+		t.Fatalf("错误密码应报认证失败，got: %+v", badAuth)
+	}
+
+	// 3. 指向非 SOCKS5 服务（纯 HTTP 服务）应报协议无效
+	nonSocksPort := targetSrv.Listener.Addr().(*net.TCPAddr).Port
+	nonSocks := probeRemoteEndpointDetail(remoteEndpointSpec{
+		Protocol: "socks", Host: "127.0.0.1", Port: nonSocksPort, User: "alice", Password: "secret123",
+	}, 2*time.Second)
+	if nonSocks.Status != "no" {
+		t.Fatalf("非 SOCKS5 端口不应误报 yes，got: %+v", nonSocks)
+	}
+}
+
+func TestLandingProbeAndHealthCoverPrimaryAndBackups(t *testing.T) {
+	landingFixture(t)
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer targetSrv.Close()
+
+	oldURLs := probeHTTPURLs
+	probeHTTPURLs = []string{targetSrv.URL}
+	t.Cleanup(func() { probeHTTPURLs = oldURLs })
+
+	p1, stop1 := startFakeSocks5Server(t, "u1", "p1")
+	defer stop1()
+	p2, stop2 := startFakeSocks5Server(t, "u2", "p2")
+	defer stop2()
+
+	// 1. 保存前预检测草稿：主节点正常 + 备1密码错 + direct 兜底正常，且不修改已存配置
+	beforeCfg := configGet()
+	w := landingRequest(landingProbeHandler, `{
+		"name": "预检测线路",
+		"remote_enabled": true,
+		"remote_type": "socks",
+		"remote_socks": {"host": "127.0.0.1", "port": `+strconv.Itoa(p1)+`, "user": "u1", "password": "p1"},
+		"failover_remotes": [
+			{"name": "错误备节点", "type": "socks", "host": "127.0.0.1", "port": `+strconv.Itoa(p2)+`, "user": "u2", "password": "bad"}
+		],
+		"failover_id": "direct"
+	}`)
+	if w.Code != 200 {
+		t.Fatalf("landingProbeHandler 失败: %d %s", w.Code, w.Body.String())
+	}
+	var probeResp struct {
+		OK      bool                     `json:"ok"`
+		AllOK   bool                     `json:"all_ok"`
+		Summary string                   `json:"summary"`
+		Nodes   []landingNodeProbeResult `json:"nodes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &probeResp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if probeResp.AllOK {
+		t.Fatalf("备节点异常时 all_ok 应为 false")
+	}
+	if len(probeResp.Nodes) != 3 {
+		t.Fatalf("预期返回 3 个节点（主+备+direct），got %d", len(probeResp.Nodes))
+	}
+	if probeResp.Nodes[0].Role != "primary" || probeResp.Nodes[0].Status != "yes" {
+		t.Fatalf("主节点应为 yes，got %+v", probeResp.Nodes[0])
+	}
+	if probeResp.Nodes[1].Role != "backup" || probeResp.Nodes[1].Status != "no" || !strings.Contains(probeResp.Nodes[1].Reason, "认证失败") {
+		t.Fatalf("备节点应报认证失败，got %+v", probeResp.Nodes[1])
+	}
+	if probeResp.Nodes[2].Protocol != "direct" || probeResp.Nodes[2].Status != "yes" {
+		t.Fatalf("兜底 direct 应为 yes，got %+v", probeResp.Nodes[2])
+	}
+	if !strings.Contains(probeResp.Summary, "1/2 个备用节点异常") {
+		t.Fatalf("摘要未指明备用节点异常: %s", probeResp.Summary)
+	}
+	if len(configGet().Landings) != len(beforeCfg.Landings) {
+		t.Fatalf("预检测不应改动持久化配置")
+	}
+
+	// 2. 纯备用落地（入站关闭、远端启用）：healthHandler 也能检测其主+备远端
+	wCreate := landingRequest(landingsHandler, `{
+		"name": "纯备线路",
+		"enabled": false,
+		"remote_enabled": true,
+		"remote_type": "socks",
+		"remote_socks": {"host": "127.0.0.1", "port": `+strconv.Itoa(p1)+`, "user": "u1", "password": "p1"},
+		"failover_remotes": [
+			{"name": "正常备节点", "type": "socks", "host": "127.0.0.1", "port": `+strconv.Itoa(p2)+`, "user": "u2", "password": "p2"}
+		]
+	}`)
+	if wCreate.Code != 200 {
+		t.Fatalf("创建纯备线路失败: %d %s", wCreate.Code, wCreate.Body.String())
+	}
+	var created struct {
+		Landing struct{ ID string `json:"id"` } `json:"landing"`
+	}
+	_ = json.Unmarshal(wCreate.Body.Bytes(), &created)
+	wh := landingRequest(healthHandler, `{"target":"landing-`+created.Landing.ID+`"}`)
+	if wh.Code != 200 {
+		t.Fatalf("healthHandler 失败: %d %s", wh.Code, wh.Body.String())
+	}
+	var hResp struct {
+		Summary string                   `json:"summary"`
+		Nodes   []landingNodeProbeResult `json:"landing_nodes"`
+	}
+	_ = json.Unmarshal(wh.Body.Bytes(), &hResp)
+	if len(hResp.Nodes) != 2 || hResp.Nodes[0].Status != "yes" || hResp.Nodes[1].Status != "yes" {
+		t.Fatalf("healthHandler 未返回全部主备正常结果: %+v", hResp)
+	}
+	if !strings.Contains(hResp.Summary, "主节点与全部 1 个备用节点均正常") {
+		t.Fatalf("healthHandler 摘要异常: %s", hResp.Summary)
 	}
 }

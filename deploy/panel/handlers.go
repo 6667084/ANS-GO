@@ -168,6 +168,8 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(landingRegenHandler)(w, r)
 	case rel == "api/landings/failover-switch":
 		requireAuth(landingFailoverSwitchHandler)(w, r)
+	case rel == "api/landings/probe":
+		requireAuth(landingProbeHandler)(w, r)
 	case rel == "api/notify":
 		requireAuth(notifyHandler)(w, r)
 	case rel == "api/notify/test":
@@ -2115,38 +2117,94 @@ func formatUTCOffset(offset int) string {
 	return fmt.Sprintf("UTC%s%02d:%02d", sign, offset/3600, (offset%3600)/60)
 }
 
-func probeLandingRemoteDetail(L LandingService, timeout time.Duration) landingRemoteProbeDetail {
-	normalizeLanding(&L)
-	p := landingRemoteProbeDetail{Status: "skip", Protocol: "tcp"}
-	if !L.RemoteEnabled {
+var (
+	probeHTTPURLs = []string{
+		"http://cp.cloudflare.com/generate_204",
+		"https://www.cloudflare.com/cdn-cgi/trace",
+		"https://example.com/",
+	}
+	ssProbeSlots = make(chan struct{}, 2)
+)
+
+type remoteEndpointSpec struct {
+	Role     string // "primary" | "backup" | "fallback"
+	ID       string
+	Name     string
+	Tag      string
+	Protocol string // "ss" | "socks" | "direct"
+	Host     string
+	Port     int
+	Method   string
+	User     string
+	Password string
+}
+
+type landingNodeProbeResult struct {
+	Role     string    `json:"role"`
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Tag      string    `json:"tag,omitempty"`
+	Protocol string    `json:"protocol"`
+	Addr     string    `json:"addr,omitempty"`
+	Status   string    `json:"status"`
+	MS       int64     `json:"ms"`
+	Active   bool      `json:"active,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
+	Time     *timeDiag `json:"time_diag,omitempty"`
+}
+
+type socks5FatalError struct {
+	msg string
+}
+
+func (e *socks5FatalError) Error() string { return e.msg }
+
+func probeRemoteEndpointDetail(spec remoteEndpointSpec, timeout time.Duration) landingRemoteProbeDetail {
+	proto := strings.ToLower(strings.TrimSpace(spec.Protocol))
+	if proto == "" {
+		proto = "ss"
+	}
+	p := landingRemoteProbeDetail{Status: "skip", Protocol: proto}
+	if proto == "direct" {
+		p.Status = "yes"
+		p.Reason = "本机直连兜底"
 		return p
 	}
-	p.Addr = net.JoinHostPort(strings.TrimSpace(L.RemoteHost), strconv.Itoa(L.RemotePort))
-	if strings.TrimSpace(L.RemoteHost) == "" || L.RemotePort <= 0 {
+	host := strings.TrimSpace(spec.Host)
+	p.Addr = net.JoinHostPort(host, strconv.Itoa(spec.Port))
+	if host == "" || !validPort(spec.Port) {
 		p.Status = "no"
-		p.Reason = "启用远端落地需填写 host/port"
+		p.Reason = "远端配置缺少有效地址或端口（1-65535）"
 		return p
 	}
-	remoteType := strings.ToLower(strings.TrimSpace(L.RemoteType))
-	if remoteType == "" {
-		remoteType = "ss"
-	}
-	p.Protocol = remoteType
-	if remoteType == "ss" {
+	if proto == "ss" {
 		p.Time = currentTimeDiag()
-		if strings.TrimSpace(L.RemotePassword) == "" {
+		if strings.TrimSpace(spec.Method) == "" {
+			spec.Method = "2022-blake3-aes-128-gcm"
+		}
+		if strings.TrimSpace(spec.Password) == "" {
 			p.Status = "no"
 			p.Reason = "Shadowsocks 远端需填写密钥"
 			return p
 		}
-		normKey, msg := normalizeSS2022Key(L.RemoteMethod, L.RemotePassword)
+		normKey, msg := normalizeSS2022Key(spec.Method, spec.Password)
 		if msg != "" {
 			p.Status = "no"
 			p.Reason = "远端 Shadowsocks 配置错误：" + msg
 			return p
 		}
-		L.RemotePassword = normKey
-		L.RemoteSS.Password = normKey
+		spec.Password = normKey
+	} else if proto == "socks" {
+		if strings.TrimSpace(spec.User) == "" || spec.Password == "" {
+			p.Status = "no"
+			p.Reason = "SOCKS5 远端需填写用户名和密码"
+			return p
+		}
+		if len(spec.User) > 255 || len(spec.Password) > 255 {
+			p.Status = "no"
+			p.Reason = "SOCKS5 用户名和密码长度不得超过 255 字节"
+			return p
+		}
 	}
 	start := time.Now()
 	tcpTimeout := timeout / 3
@@ -2164,16 +2222,31 @@ func probeLandingRemoteDetail(L LandingService, timeout time.Duration) landingRe
 		return p
 	}
 	_ = conn.Close()
-	if remoteType != "ss" {
-		p.Status = "yes"
-		p.Reason = "远端 TCP 可达"
-		return p
-	}
 	probeTimeout := timeout - time.Since(start)
 	if probeTimeout < time.Second {
 		probeTimeout = time.Second
 	}
-	ok, ms, reason := probeRemoteShadowsocksViaSingBox(L, probeTimeout)
+	if proto == "socks" {
+		ok, ms, reason := probeRemoteSocks5ViaDialer(host, spec.Port, spec.User, spec.Password, probeTimeout)
+		p.MS += ms
+		if ok {
+			p.Status = "yes"
+			p.Reason = "远端 SOCKS5 协议代理成功"
+			return p
+		}
+		p.Status = "no"
+		p.Reason = reason
+		if p.Reason == "" {
+			p.Reason = "远端 SOCKS5 协议探测失败：请检查用户名/密码或远端出口连通性"
+		}
+		return p
+	}
+	if proto != "ss" {
+		p.Status = "yes"
+		p.Reason = "远端 TCP 可达"
+		return p
+	}
+	ok, ms, reason := probeRemoteShadowsocksEndpoint(host, spec.Port, spec.Method, spec.Password, probeTimeout)
 	p.MS += ms
 	if ok {
 		p.Status = "yes"
@@ -2188,10 +2261,33 @@ func probeLandingRemoteDetail(L LandingService, timeout time.Duration) landingRe
 	return p
 }
 
+func probeLandingRemoteDetail(L LandingService, timeout time.Duration) landingRemoteProbeDetail {
+	normalizeLanding(&L)
+	if !L.RemoteEnabled {
+		return landingRemoteProbeDetail{Status: "skip", Protocol: "tcp"}
+	}
+	return probeRemoteEndpointDetail(remoteEndpointSpec{
+		Role:     "primary",
+		ID:       L.ID,
+		Name:     L.Name,
+		Tag:      landingOutboundTag(L.ID),
+		Protocol: L.RemoteType,
+		Host:     L.RemoteHost,
+		Port:     L.RemotePort,
+		Method:   L.RemoteMethod,
+		User:     L.RemoteUser,
+		Password: L.RemotePassword,
+	}, timeout)
+}
+
 func probeRemoteShadowsocksViaSingBox(L LandingService, timeout time.Duration) (bool, int64, string) {
 	normalizeLanding(&L)
-	if strings.TrimSpace(L.RemoteMethod) == "" {
-		L.RemoteMethod = "2022-blake3-aes-128-gcm"
+	return probeRemoteShadowsocksEndpoint(L.RemoteHost, L.RemotePort, L.RemoteMethod, L.RemotePassword, timeout)
+}
+
+func probeRemoteShadowsocksEndpoint(host string, remotePort int, method, password string, timeout time.Duration) (bool, int64, string) {
+	if strings.TrimSpace(method) == "" {
+		method = "2022-blake3-aes-128-gcm"
 	}
 	singBox := "/usr/local/bin/sing-box"
 	if _, err := os.Stat(singBox); err != nil {
@@ -2200,6 +2296,15 @@ func probeRemoteShadowsocksViaSingBox(L LandingService, timeout time.Duration) (
 		} else {
 			return false, 0, "无法执行 sing-box 协议探测：未找到 sing-box 二进制"
 		}
+	}
+	// 限制同时启动的临时 sing-box 探测进程数，避免低内存 VPS 突发 OOM。
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	select {
+	case ssProbeSlots <- struct{}{}:
+		defer func() { <-ssProbeSlots }()
+	case <-ctx.Done():
+		return false, 0, "等待探测槽位超时"
 	}
 
 	port, err := pickLocalTCPPort()
@@ -2223,7 +2328,7 @@ func probeRemoteShadowsocksViaSingBox(L LandingService, timeout time.Duration) (
 	cfg := map[string]any{
 		"log":       map[string]any{"level": "warn"},
 		"inbounds":  []map[string]any{{"type": "mixed", "listen": "127.0.0.1", "listen_port": port}},
-		"outbounds": []map[string]any{{"type": "shadowsocks", "tag": "probe-ss-out", "server": L.RemoteHost, "server_port": L.RemotePort, "method": L.RemoteMethod, "password": L.RemotePassword}},
+		"outbounds": []map[string]any{{"type": "shadowsocks", "tag": "probe-ss-out", "server": host, "server_port": remotePort, "method": method, "password": password}},
 	}
 	enc := json.NewEncoder(tmp)
 	if err := enc.Encode(cfg); err != nil {
@@ -2231,8 +2336,6 @@ func probeRemoteShadowsocksViaSingBox(L LandingService, timeout time.Duration) (
 		return false, 0, "无法写入临时检测配置：" + err.Error()
 	}
 	_ = tmp.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	cmd := commandContext(ctx, singBox, "run", "-c", cfgPath)
 	var out boundedBuffer
 	cmd.Stdout = &out
@@ -2263,19 +2366,202 @@ func probeRemoteShadowsocksViaSingBox(L LandingService, timeout time.Duration) (
 	return probeHTTPThroughClient(ctx, client, timeout, &out)
 }
 
-func probeHTTPThroughClient(ctx context.Context, client *http.Client, timeout time.Duration, logs *boundedBuffer) (bool, int64, string) {
-	probeURLs := []string{
-		"http://cp.cloudflare.com/generate_204",
-		"https://www.cloudflare.com/cdn-cgi/trace",
-		"https://example.com/",
+func dialSocks5Target(ctx context.Context, proxyAddr, user, pass, targetAddr string) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", proxyAddr)
+	if err != nil {
+		return nil, err
 	}
-	var lastErr string
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	}
+	fail := func(err error) (net.Conn, error) {
+		_ = conn.Close()
+		return nil, err
+	}
+	// RFC 1928: 优先协商用户名/密码认证（0x02），兼容无认证（0x00）
+	greet := []byte{0x05, 0x02, 0x02, 0x00}
+	if user == "" && pass == "" {
+		greet = []byte{0x05, 0x01, 0x00}
+	}
+	if _, err := conn.Write(greet); err != nil {
+		return fail(err)
+	}
+	var resp [2]byte
+	if _, err := io.ReadFull(conn, resp[:]); err != nil {
+		return fail(err)
+	}
+	if resp[0] != 0x05 {
+		return fail(&socks5FatalError{msg: "远端端口响应不是有效的 SOCKS5 协议"})
+	}
+	switch resp[1] {
+	case 0x00:
+		// 无需认证
+	case 0x02:
+		if len(user) > 255 || len(pass) > 255 {
+			return fail(&socks5FatalError{msg: "SOCKS5 用户名或密码超过 255 字节"})
+		}
+		auth := make([]byte, 0, 3+len(user)+len(pass))
+		auth = append(auth, 0x01, byte(len(user)))
+		auth = append(auth, user...)
+		auth = append(auth, byte(len(pass)))
+		auth = append(auth, pass...)
+		if _, err := conn.Write(auth); err != nil {
+			return fail(err)
+		}
+		var aresp [2]byte
+		if _, err := io.ReadFull(conn, aresp[:]); err != nil {
+			return fail(err)
+		}
+		if aresp[1] != 0x00 {
+			return fail(&socks5FatalError{msg: "远端 SOCKS5 用户名或密码认证失败"})
+		}
+	case 0xFF:
+		return fail(&socks5FatalError{msg: "远端 SOCKS5 拒绝当前认证方式"})
+	default:
+		return fail(&socks5FatalError{msg: fmt.Sprintf("远端 SOCKS5 返回不支持的认证方式 0x%02x", resp[1])})
+	}
+
+	thost, tportStr, err := net.SplitHostPort(targetAddr)
+	if err != nil {
+		return fail(err)
+	}
+	tport, err := strconv.Atoi(tportStr)
+	if err != nil || !validPort(tport) {
+		return fail(fmt.Errorf("无效目标端口: %s", tportStr))
+	}
+	req := make([]byte, 0, 7+len(thost))
+	req = append(req, 0x05, 0x01, 0x00)
+	if ip := net.ParseIP(thost); ip != nil {
+		if ip4 := ip.To4(); ip4 != nil {
+			req = append(req, 0x01)
+			req = append(req, ip4...)
+		} else {
+			req = append(req, 0x04)
+			req = append(req, ip.To16()...)
+		}
+	} else {
+		if len(thost) > 255 {
+			return fail(errors.New("目标域名过长"))
+		}
+		req = append(req, 0x03, byte(len(thost)))
+		req = append(req, thost...)
+	}
+	req = append(req, byte(tport>>8), byte(tport))
+	if _, err := conn.Write(req); err != nil {
+		return fail(err)
+	}
+	var hdr [4]byte
+	if _, err := io.ReadFull(conn, hdr[:]); err != nil {
+		return fail(err)
+	}
+	if hdr[0] != 0x05 {
+		return fail(&socks5FatalError{msg: "远端 SOCKS5 CONNECT 响应协议异常"})
+	}
+	if hdr[1] != 0x00 {
+		return fail(errors.New(socks5ReplyReason(hdr[1])))
+	}
+	// 消费 BND.ADDR + BND.PORT
+	var discardLen int
+	switch hdr[3] {
+	case 0x01:
+		discardLen = 4 + 2
+	case 0x04:
+		discardLen = 16 + 2
+	case 0x03:
+		var lbuf [1]byte
+		if _, err := io.ReadFull(conn, lbuf[:]); err != nil {
+			return fail(err)
+		}
+		discardLen = int(lbuf[0]) + 2
+	default:
+		return fail(&socks5FatalError{msg: fmt.Sprintf("远端 SOCKS5 返回未知地址类型 0x%02x", hdr[3])})
+	}
+	buf := make([]byte, discardLen)
+	if _, err := io.ReadFull(conn, buf); err != nil {
+		return fail(err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+func socks5ReplyReason(code byte) string {
+	switch code {
+	case 0x01:
+		return "远端 SOCKS5 服务端常规故障"
+	case 0x02:
+		return "远端 SOCKS5 规则不允许连接到目标"
+	case 0x03:
+		return "远端 SOCKS5 报告目标网络不可达"
+	case 0x04:
+		return "远端 SOCKS5 报告目标主机不可达"
+	case 0x05:
+		return "远端 SOCKS5 报告目标拒绝连接"
+	case 0x06:
+		return "远端 SOCKS5 报告 TTL 过期"
+	case 0x07:
+		return "远端 SOCKS5 不支持 CONNECT 命令"
+	default:
+		return fmt.Sprintf("远端 SOCKS5 CONNECT 失败（错误码 0x%02x）", code)
+	}
+}
+
+func probeRemoteSocks5ViaDialer(host string, port int, user, pass string, timeout time.Duration) (bool, int64, string) {
+	proxyAddr := net.JoinHostPort(host, strconv.Itoa(port))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	tr := &http.Transport{
+		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			return dialSocks5Target(dctx, proxyAddr, user, pass, addr)
+		},
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr}
+	ok, ms, err := probeHTTPViaClient(ctx, client, timeout)
+	if ok {
+		return true, ms, ""
+	}
+	return false, ms, classifySocks5ProbeError(err)
+}
+
+func classifySocks5ProbeError(err error) string {
+	if err == nil {
+		return "远端 SOCKS5 协议探测失败"
+	}
+	var fatal *socks5FatalError
+	if errors.As(err, &fatal) {
+		return fatal.msg
+	}
+	s := strings.TrimSpace(err.Error())
+	lower := strings.ToLower(s)
+	switch {
+	case strings.Contains(s, "远端 SOCKS5"):
+		return s
+	case strings.Contains(lower, "connection refused"):
+		return "远端 SOCKS5 端口拒绝连接：请检查服务是否监听、端口是否正确"
+	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
+		return "远端 SOCKS5 协议探测超时：请检查远端防火墙或远端出口连通性"
+	case strings.Contains(lower, "eof"):
+		return "远端 SOCKS5 连接意外中断：请检查协议类型及用户名/密码"
+	default:
+		return "远端 SOCKS5 协议探测失败：" + s
+	}
+}
+
+func probeHTTPViaClient(ctx context.Context, client *http.Client, timeout time.Duration) (bool, int64, error) {
+	var lastErr error
 	startAll := time.Now()
 	deadline := time.Now().Add(timeout)
-	for _, probeURL := range probeURLs {
+	for _, probeURL := range probeHTTPURLs {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
-			return false, time.Since(startAll).Milliseconds(), classifySSProbeError(lastErr, logs.String())
+			if lastErr == nil {
+				lastErr = errors.New("i/o timeout")
+			}
+			return false, time.Since(startAll).Milliseconds(), lastErr
 		}
 		if remaining > 1500*time.Millisecond {
 			remaining = 1500 * time.Millisecond
@@ -2284,29 +2570,319 @@ func probeHTTPThroughClient(ctx context.Context, client *http.Client, timeout ti
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, probeURL, nil)
 		if err != nil {
 			cancel()
-			lastErr = err.Error()
+			lastErr = err
 			continue
 		}
 		resp, err := client.Do(req)
 		ms := time.Since(startAll).Milliseconds()
 		if err != nil {
 			cancel()
-			lastErr = err.Error()
+			lastErr = err
+			var fatal *socks5FatalError
+			if errors.As(err, &fatal) {
+				return false, ms, err
+			}
 			continue
 		}
 		_, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		cancel()
 		if readErr != nil {
-			lastErr = readErr.Error()
+			lastErr = readErr
 			continue
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 400 {
-			return true, ms, ""
+			return true, ms, nil
 		}
-		lastErr = fmt.Sprintf("%s 返回 HTTP %d", probeURL, resp.StatusCode)
+		lastErr = fmt.Errorf("%s 返回 HTTP %d", probeURL, resp.StatusCode)
 	}
-	return false, time.Since(startAll).Milliseconds(), classifySSProbeError(lastErr, logs.String())
+	if lastErr == nil {
+		lastErr = errors.New("探测失败")
+	}
+	return false, time.Since(startAll).Milliseconds(), lastErr
+}
+
+func probeHTTPThroughClient(ctx context.Context, client *http.Client, timeout time.Duration, logs *boundedBuffer) (bool, int64, string) {
+	ok, ms, err := probeHTTPViaClient(ctx, client, timeout)
+	if ok {
+		return true, ms, ""
+	}
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	}
+	logText := ""
+	if logs != nil {
+		logText = logs.String()
+	}
+	return false, ms, classifySSProbeError(errText, logText)
+}
+
+func collectLandingEndpointSpecs(c Config, L LandingService) []remoteEndpointSpec {
+	normalizeLanding(&L)
+	if !L.RemoteEnabled {
+		return nil
+	}
+	byID := make(map[string]LandingService, len(c.Landings))
+	for _, item := range c.Landings {
+		normalizeLanding(&item)
+		byID[item.ID] = item
+	}
+	primaryName := strings.TrimSpace(L.Name)
+	if primaryName == "" {
+		if L.ID != "" && L.ID != "draft" {
+			primaryName = "落地 #" + L.ID
+		} else {
+			primaryName = "主远端"
+		}
+	}
+	primaryTag := ""
+	if L.ID != "" && L.ID != "draft" {
+		primaryTag = landingOutboundTag(L.ID)
+	}
+	specs := []remoteEndpointSpec{{
+		Role:     "primary",
+		ID:       L.ID,
+		Name:     primaryName,
+		Tag:      primaryTag,
+		Protocol: L.RemoteType,
+		Host:     L.RemoteHost,
+		Port:     L.RemotePort,
+		Method:   L.RemoteMethod,
+		User:     L.RemoteUser,
+		Password: L.RemotePassword,
+	}}
+	seenTags := map[string]bool{}
+	if primaryTag != "" {
+		seenTags[primaryTag] = true
+	}
+	appendInline := func(owner LandingService, role string) {
+		for idx, fr := range owner.FailoverRemotes {
+			if len(specs) >= 64 {
+				break
+			}
+			tag := ""
+			if owner.ID != "" && owner.ID != "draft" && fr.ID != "" {
+				tag = landingFailoverRemoteTag(owner.ID, fr.ID)
+				if seenTags[tag] {
+					continue
+				}
+				seenTags[tag] = true
+			}
+			id := fr.ID
+			if owner.ID != "" && owner.ID != "draft" {
+				id = owner.ID + "-fb-" + fr.ID
+			}
+			specs = append(specs, remoteEndpointSpec{
+				Role:     role,
+				ID:       id,
+				Name:     failoverRemoteDisplayName(fr, idx),
+				Tag:      tag,
+				Protocol: fr.Type,
+				Host:     fr.Host,
+				Port:     fr.Port,
+				Method:   fr.Method,
+				User:     fr.User,
+				Password: fr.Password,
+			})
+		}
+	}
+	appendInline(L, "backup")
+
+	visited := map[string]bool{}
+	if L.ID != "" && L.ID != "draft" {
+		visited[L.ID] = true
+	}
+	cur := strings.TrimSpace(L.FailoverID)
+	for cur != "" && len(specs) < 64 {
+		if cur == "direct" {
+			if !seenTags["direct"] {
+				seenTags["direct"] = true
+				specs = append(specs, remoteEndpointSpec{
+					Role:     "fallback",
+					ID:       "direct",
+					Name:     "本机直连",
+					Tag:      "direct",
+					Protocol: "direct",
+				})
+			}
+			break
+		}
+		if visited[cur] {
+			break
+		}
+		target, ok := byID[cur]
+		if !ok || !target.RemoteEnabled {
+			break
+		}
+		visited[cur] = true
+		name := strings.TrimSpace(target.Name)
+		if name == "" {
+			name = "落地 #" + target.ID
+		}
+		ttag := landingOutboundTag(target.ID)
+		if !seenTags[ttag] {
+			seenTags[ttag] = true
+			specs = append(specs, remoteEndpointSpec{
+				Role:     "backup",
+				ID:       target.ID,
+				Name:     name,
+				Tag:      ttag,
+				Protocol: target.RemoteType,
+				Host:     target.RemoteHost,
+				Port:     target.RemotePort,
+				Method:   target.RemoteMethod,
+				User:     target.RemoteUser,
+				Password: target.RemotePassword,
+			})
+		}
+		appendInline(target, "backup")
+		cur = strings.TrimSpace(target.FailoverID)
+	}
+	return specs
+}
+
+func probeLandingAllEndpoints(ctx context.Context, c Config, L LandingService, timeout time.Duration, refreshFailover bool) ([]landingNodeProbeResult, *failoverState) {
+	specs := collectLandingEndpointSpecs(c, L)
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	var st *failoverState
+	clashByTag := map[string]failoverNodeState{}
+	if refreshFailover && L.ID != "" && L.ID != "draft" && len(resolveLandingFailoverChain(c, L)) >= 2 {
+		if fresh, err := failoverMgr.CheckLandingNow(ctx, L.ID); err == nil && fresh != nil {
+			st = fresh
+		} else {
+			st = failoverMgr.Snapshot(c, L)
+		}
+		if st != nil {
+			for _, n := range st.Nodes {
+				if n.Tag != "" {
+					clashByTag[n.Tag] = n
+				}
+			}
+		}
+	}
+
+	results := make([]landingNodeProbeResult, len(specs))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, sp := range specs {
+		wg.Add(1)
+		go func(idx int, spec remoteEndpointSpec) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			addr := ""
+			if spec.Protocol != "direct" && strings.TrimSpace(spec.Host) != "" && validPort(spec.Port) {
+				addr = net.JoinHostPort(strings.TrimSpace(spec.Host), strconv.Itoa(spec.Port))
+			}
+			// 若运行中 sing-box clash_api 刚刚探测成功，直接复用其结果以减少临时子进程开销；
+			// 失败或未走 clash_api 时则执行独立协议探测，以获取精确诊断（如密码错/SOCKS5认证失败/SS2022时间差）。
+			if spec.Tag != "" {
+				if cn, ok := clashByTag[spec.Tag]; ok && cn.Checked && cn.Healthy {
+					reason := "本机直连兜底"
+					var td *timeDiag
+					if spec.Protocol == "ss" {
+						reason = "远端 Shadowsocks 协议代理成功"
+						if idx == 0 {
+							td = currentTimeDiag()
+						}
+					} else if spec.Protocol == "socks" {
+						reason = "远端 SOCKS5 协议代理成功"
+					}
+					results[idx] = landingNodeProbeResult{
+						Role:     spec.Role,
+						ID:       spec.ID,
+						Name:     spec.Name,
+						Tag:      spec.Tag,
+						Protocol: spec.Protocol,
+						Addr:     addr,
+						Status:   "yes",
+						MS:       cn.DelayMS,
+						Reason:   reason,
+						Time:     td,
+					}
+					return
+				}
+			}
+			d := probeRemoteEndpointDetail(spec, timeout)
+			results[idx] = landingNodeProbeResult{
+				Role:     spec.Role,
+				ID:       spec.ID,
+				Name:     spec.Name,
+				Tag:      spec.Tag,
+				Protocol: d.Protocol,
+				Addr:     d.Addr,
+				Status:   d.Status,
+				MS:       d.MS,
+				Reason:   d.Reason,
+				Time:     d.Time,
+			}
+		}(i, sp)
+	}
+	wg.Wait()
+
+	activeTag := ""
+	if st != nil {
+		activeTag = st.ActiveTag
+	}
+	for i := range results {
+		if activeTag != "" {
+			results[i].Active = results[i].Tag == activeTag
+		} else if i == 0 {
+			results[i].Active = true
+		}
+	}
+	return results, st
+}
+
+func summarizeLandingEndpoints(nodes []landingNodeProbeResult, st *failoverState) string {
+	if len(nodes) == 0 {
+		return "未启用远端出口（走 direct）"
+	}
+	primary := nodes[0]
+	backups := nodes[1:]
+	backupTotal := len(backups)
+	backupOK := 0
+	var firstFail *landingNodeProbeResult
+	for i := range backups {
+		if backups[i].Status == "yes" {
+			backupOK++
+		} else if firstFail == nil {
+			firstFail = &backups[i]
+		}
+	}
+	if primary.Status == "yes" {
+		if backupTotal == 0 {
+			if primary.Protocol == "ss" && primary.Reason != "" {
+				return primary.Reason + "；提示：时区只影响显示，Shadowsocks 2022 依赖系统时间/NTP 同步"
+			}
+			if primary.Reason != "" {
+				return primary.Reason
+			}
+			return "主远端出口正常"
+		}
+		if backupOK == backupTotal {
+			return fmt.Sprintf("主节点与全部 %d 个备用节点均正常", backupTotal)
+		}
+		failDetail := firstFail.Name
+		if firstFail.Reason != "" {
+			failDetail += "：" + firstFail.Reason
+		}
+		return fmt.Sprintf("主节点正常，但 %d/%d 个备用节点异常（%s）", backupTotal-backupOK, backupTotal, failDetail)
+	}
+	if backupTotal == 0 {
+		return "本机落地入站正常，但远端落地出口异常（" + primary.Addr + "）：" + primary.Reason
+	}
+	if st != nil && st.FailedOver && !st.AllDown && st.ActiveName != "" {
+		return "主节点异常（" + primary.Addr + "），当前已自动故障转移至「" + st.ActiveName + "」：" + primary.Reason
+	}
+	if backupOK > 0 {
+		return fmt.Sprintf("主节点异常（%s），当前 %d/%d 个备用节点可用：%s", primary.Addr, backupOK, backupTotal, primary.Reason)
+	}
+	return fmt.Sprintf("主节点与全部 %d 个备用节点均异常：%s", backupTotal, primary.Reason)
 }
 
 func classifySSProbeError(clientErr, logs string) string {
@@ -2494,33 +3070,61 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	landingProbe := landingRemoteProbeDetail{Status: "skip"}
-	if landingForProbe != nil && info.enabled && active == "active" && portListening == "yes" && tcpConnect == "yes" {
-		landingProbe = probeLandingRemoteDetail(*landingForProbe, 4*time.Second)
+	var landingNodes []landingNodeProbeResult
+	var landingFailover *failoverState
+	if landingForProbe != nil {
+		if info.enabled && active == "active" && portListening == "yes" && tcpConnect == "yes" {
+			if landingForProbe.RemoteEnabled {
+				landingNodes, landingFailover = probeLandingAllEndpoints(r.Context(), c, *landingForProbe, 4*time.Second, true)
+			} else {
+				landingFailover = failoverMgr.Snapshot(c, *landingForProbe)
+			}
+		} else if !info.enabled && landingForProbe.RemoteEnabled {
+			// 纯备用落地（入站关闭但启用远端）：仍允许直接检测其主/备远端出口连通性
+			landingNodes, _ = probeLandingAllEndpoints(r.Context(), c, *landingForProbe, 4*time.Second, false)
+		} else {
+			landingFailover = failoverMgr.Snapshot(c, *landingForProbe)
+		}
+		if len(landingNodes) > 0 {
+			p0 := landingNodes[0]
+			landingProbe = landingRemoteProbeDetail{
+				Status:   p0.Status,
+				Protocol: p0.Protocol,
+				Addr:     p0.Addr,
+				MS:       p0.MS,
+				Reason:   p0.Reason,
+				Time:     p0.Time,
+			}
+			if landingProbe.Time == nil {
+				for _, nd := range landingNodes {
+					if nd.Time != nil {
+						landingProbe.Time = nd.Time
+						break
+					}
+				}
+			}
+		}
 	}
 	landingRemote := landingProbe.Status
 	landingRemoteMs := landingProbe.MS
 	landingRemoteAddr := landingProbe.Addr
-	var landingFailover *failoverState
-	if landingForProbe != nil {
-		landingFailover = failoverMgr.Snapshot(c, *landingForProbe)
-	}
 	summary := "正常"
 	if !info.enabled {
-		summary = "服务未启用（请先在服务管理页安装）"
+		if landingForProbe != nil && landingForProbe.RemoteEnabled && len(landingNodes) > 0 {
+			summary = "纯备用落地（入站已关闭）；" + summarizeLandingEndpoints(landingNodes, landingFailover)
+		} else if landingForProbe != nil {
+			summary = "落地入站已关闭"
+		} else {
+			summary = "服务未启用（请先在服务管理页安装）"
+		}
 	} else if active != "active" {
 		summary = info.unit + " 服务未运行（systemctl 状态: " + active + "）"
 	} else if portListening != "yes" {
 		summary = "端口 " + info.port + " 未监听（检查服务日志）"
 	} else if tcpConnect != "yes" {
 		summary = "端口监听但 TCP 握手失败（防火墙或服务异常）"
-	} else if landingForProbe != nil && landingForProbe.RemoteEnabled && landingRemote != "yes" {
-		if landingFailover != nil && landingFailover.FailedOver && !landingFailover.AllDown && landingFailover.ActiveName != "" {
-			summary = "主远端出口异常（" + landingRemoteAddr + "），当前已自动故障转移至「" + landingFailover.ActiveName + "」：" + landingProbe.Reason
-		} else {
-			summary = "本机落地入站正常，但远端落地出口异常（" + landingRemoteAddr + "）：" + landingProbe.Reason
-		}
-	} else if landingForProbe != nil && landingForProbe.RemoteEnabled && landingProbe.Protocol == "ss" && landingProbe.Reason != "" {
-		summary = landingProbe.Reason + "；提示：时区只影响显示，Shadowsocks 2022 依赖系统时间/NTP 同步"
+	} else if landingForProbe != nil && landingForProbe.RemoteEnabled && len(landingNodes) > 0 {
+		summary = summarizeLandingEndpoints(landingNodes, landingFailover)
 	} else if b.Target == "ss" && serviceTimeDiag != nil && serviceTimeDiag.NTPSynchronized == "no" {
 		summary = "端口/TCP 正常；但 Shadowsocks 2022 依赖系统时间/NTP，当前显示未同步，如无法使用请先同步服务器时间"
 	}
@@ -2529,10 +3133,161 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 		timeForResp = serviceTimeDiag
 	}
 	resp := map[string]any{"ok": true, "target": b.Target, "unit": info.unit, "enabled": info.enabled, "active": active, "port": info.port, "port_listening": portListening, "tcp_connect": tcpConnect, "tcp_ms": tcpMs, "landing_remote": landingRemote, "landing_remote_ms": landingRemoteMs, "landing_remote_addr": landingRemoteAddr, "landing_remote_protocol": landingProbe.Protocol, "landing_remote_reason": landingProbe.Reason, "time_diag": timeForResp, "summary": summary}
+	if len(landingNodes) > 0 {
+		resp["landing_nodes"] = landingNodes
+	}
 	if landingFailover != nil {
 		resp["failover_state"] = landingFailover
 	}
 	jwrite(w, 200, resp)
+}
+
+// landingProbeHandler 对落地草稿（新建或编辑中的未保存表单）无副作用地并发检测主节点和全部备用节点。
+// POST {id?, name?, remote_enabled, remote_type, remote_ss?, remote_socks?, failover_remotes?, failover_id?}
+func landingProbeHandler(w http.ResponseWriter, r *http.Request) {
+	select {
+	case healthSlots <- struct{}{}:
+		defer func() { <-healthSlots }()
+	default:
+		jerr(w, 429, "健康检测进行中，请稍后重试")
+		return
+	}
+	if r.Method != "POST" {
+		jerr(w, 405, "方法不允许")
+		return
+	}
+	var p landingPatch
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		jerr(w, 400, "请求格式错误或请求体过大")
+		return
+	}
+	c := configGet()
+	migrateLandings(&c)
+	draft := LandingService{ID: "draft", Name: "主远端", Enabled: true, Port: 23461, RemoteType: "ss"}
+	if p.ID != "" {
+		for _, existing := range c.Landings {
+			if existing.ID == p.ID {
+				draft = existing
+				break
+			}
+		}
+	}
+	// 仅覆盖远端及故障转移相关字段，不强制要求草稿已填好名称/入站端口或已保存。
+	normalizeLanding(&draft)
+	if p.Name != nil && strings.TrimSpace(*p.Name) != "" {
+		draft.Name = strings.TrimSpace(*p.Name)
+	}
+	if p.RemoteEnabled != nil {
+		draft.RemoteEnabled = *p.RemoteEnabled
+	}
+	if p.RemoteType != nil {
+		draft.RemoteType = strings.ToLower(strings.TrimSpace(*p.RemoteType))
+	}
+	if p.FailoverID != nil {
+		draft.FailoverID = strings.TrimSpace(*p.FailoverID)
+	}
+	if p.FailoverRemotes != nil {
+		draft.FailoverRemotes = normalizeFailoverRemotes(*p.FailoverRemotes)
+	}
+	if p.SS != nil {
+		if p.SS.Host != nil {
+			draft.RemoteSS.Host = *p.SS.Host
+		}
+		if p.SS.Port != nil {
+			draft.RemoteSS.Port = *p.SS.Port
+		}
+		if p.SS.Method != nil {
+			draft.RemoteSS.Method = *p.SS.Method
+		}
+		if p.SS.Password != nil {
+			draft.RemoteSS.Password = *p.SS.Password
+		}
+	}
+	if p.Socks != nil {
+		if p.Socks.Host != nil {
+			draft.RemoteSocks.Host = *p.Socks.Host
+		}
+		if p.Socks.Port != nil {
+			draft.RemoteSocks.Port = *p.Socks.Port
+		}
+		if p.Socks.User != nil {
+			draft.RemoteSocks.User = *p.Socks.User
+		}
+		if p.Socks.Password != nil {
+			draft.RemoteSocks.Password = *p.Socks.Password
+		}
+	}
+	if draft.RemoteType == "socks" {
+		if p.Host != nil {
+			draft.RemoteSocks.Host = *p.Host
+		}
+		if p.RemotePort != nil {
+			draft.RemoteSocks.Port = *p.RemotePort
+		}
+		if p.User != nil {
+			draft.RemoteSocks.User = *p.User
+		}
+		if p.RemotePassword != nil {
+			draft.RemoteSocks.Password = *p.RemotePassword
+		}
+	} else {
+		if p.Host != nil {
+			draft.RemoteSS.Host = *p.Host
+		}
+		if p.RemotePort != nil {
+			draft.RemoteSS.Port = *p.RemotePort
+		}
+		if p.Method != nil {
+			draft.RemoteSS.Method = *p.Method
+		}
+		if p.RemotePassword != nil {
+			draft.RemoteSS.Password = *p.RemotePassword
+		}
+	}
+	normalizeLanding(&draft)
+	if draft.RemoteType != "ss" && draft.RemoteType != "socks" {
+		jerr(w, 400, "remote_type 必须为 ss 或 socks")
+		return
+	}
+	if len(draft.FailoverRemotes) > maxFailoverRemotes {
+		jerr(w, 400, fmt.Sprintf("每个落地最多配置 %d 个故障转移远端地址", maxFailoverRemotes))
+		return
+	}
+	if !draft.RemoteEnabled {
+		jwrite(w, 200, map[string]any{
+			"ok":            true,
+			"remote_enabled": false,
+			"nodes":         []landingNodeProbeResult{},
+			"summary":       "当前为 direct 直连模式，无需检测远端出口",
+		})
+		return
+	}
+	// 草稿预检测不触发运行中故障转移状态机变更
+	draftForProbe := draft
+	draftForProbe.ID = "draft"
+	nodes, _ := probeLandingAllEndpoints(r.Context(), c, draftForProbe, 4*time.Second, false)
+	var timeForResp *timeDiag
+	for _, nd := range nodes {
+		if nd.Time != nil {
+			timeForResp = nd.Time
+			break
+		}
+	}
+	allOK := len(nodes) > 0
+	for _, nd := range nodes {
+		if nd.Status != "yes" {
+			allOK = false
+			break
+		}
+	}
+	jwrite(w, 200, map[string]any{
+		"ok":             true,
+		"remote_enabled": true,
+		"all_ok":         allOK,
+		"nodes":          nodes,
+		"time_diag":      timeForResp,
+		"summary":        summarizeLandingEndpoints(nodes, nil),
+	})
 }
 
 // repairHandler 一键修复代理服务配置（v1.5.24）。

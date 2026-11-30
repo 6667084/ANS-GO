@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.3-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.4-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.3**，Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.3` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.4**，Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.4` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.3
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.4
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.7.3
+  | bash -s -- --docker --yes --ver v1.7.4
 
 # 仅裸金属：自动升级 timer 默认关闭
 systemctl enable --now ansgo-autoupgrade.timer
@@ -404,6 +404,16 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.7.4
+
+- **主备节点全链路运行检测**：
+  - 节点信息页与落地服务页的「健康检测」现同步并发检测本机入站、**主节点与全部备用节点**（内联 `failover_remotes[]` + 级联备落地 + `direct` 兜底），直接展示逐项协议、地址、延迟与错误原因；任一备用节点异常即标示「需要关注」，纯备用落地（入站关闭）也可直接测远端。
+  - 补齐 SOCKS5 协议级鉴权与真实 HTTP 代理连通性探测，修复故障转移「立即检测」在主节点失败或已转移状态下漏测备节点的问题，并新增保存前草稿预检测接口 `/api/landings/probe`。
+- **新增落地服务一步到位**：
+  - 「新增落地服务」单屏整合入站、主远端（SS / SOCKS5）与故障转移备用节点配置，一次提交原子生效并自动展开新卡片；支持入站端口留空自动分配或随机生成、密码留空自动生成、填写远端即自动启用远端出口，以及 `ss://` / `socks5://` 节点 URI 一键解析填入。
+
+详见 [v1.7.4 release notes](docs/release-v1.7.4.md)。
 
 ### v1.7.3
 

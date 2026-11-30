@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -526,17 +528,72 @@ func applyConfigTransaction(next Config, secrets func() error, apply func() erro
 }
 
 func generateLandingSecrets(id string) error {
+	return generateLandingSecretsWithPassword(id, "")
+}
+
+func generateLandingSecretsWithPassword(id, customPass string) error {
+	pass := strings.TrimSpace(customPass)
 	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return err
+	if pass == "" {
+		if _, err := rand.Read(b[:]); err != nil {
+			return err
+		}
+		pass = hex.EncodeToString(b[:])
 	}
-	if err := setSecret("LANDING_"+id+"_PASS", hex.EncodeToString(b[:])); err != nil {
+	if err := setSecret("LANDING_"+id+"_PASS", pass); err != nil {
 		return err
 	}
 	if _, err := rand.Read(b[:16]); err != nil {
 		return err
 	}
 	return setSecret("LANDING_"+id+"_UUID", fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16]))
+}
+
+// pickAvailableLandingPort 在 10000-65535 之间随机分配一个不与现有配置冲突（且当前未被监听）的端口。
+func pickAvailableLandingPort(c Config) (int, error) {
+	used := usedPortsWithoutAPI(c)
+	// 同时避开全部已配置服务（含暂未启用服务与落地）和 sing-box API 端口，避免后续启用时冲突
+	for _, p := range []int{c.PanelPort, c.SSPort, c.AnyTLSPort, c.SocksPort, c.NaivePort, effectiveSingBoxAPIPort(c)} {
+		if p > 0 {
+			used[p] = true
+		}
+	}
+	for _, l := range c.Landings {
+		if l.Port > 0 {
+			used[l.Port] = true
+		}
+	}
+	canBind := func(port int) bool {
+		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+		if err != nil {
+			return false
+		}
+		_ = ln.Close()
+		return true
+	}
+	const minPort, maxPort = 10000, 65535
+	span := big.NewInt(maxPort - minPort + 1)
+	for i := 0; i < 64; i++ {
+		n, err := rand.Int(rand.Reader, span)
+		if err != nil {
+			break
+		}
+		p := minPort + int(n.Int64())
+		if !used[p] && canBind(p) {
+			return p, nil
+		}
+	}
+	for p := 20000; p <= maxPort; p++ {
+		if !used[p] {
+			return p, nil
+		}
+	}
+	for p := minPort; p < 20000; p++ {
+		if !used[p] {
+			return p, nil
+		}
+	}
+	return 0, errors.New("未找到可用落地入站端口")
 }
 
 func landingsHandler(w http.ResponseWriter, r *http.Request)      { landingMutation(w, r, "create") }
@@ -579,6 +636,22 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 			jerr(w, 400, "落地服务最多 32 个")
 			return
 		}
+		if p.Port == nil || *p.Port == 0 {
+			autoPort, err := pickAvailableLandingPort(c)
+			if err != nil {
+				jerr(w, 500, err.Error())
+				return
+			}
+			p.Port = &autoPort
+		}
+		customPass := ""
+		if p.Password != nil {
+			if strings.TrimSpace(*p.Password) == "" {
+				p.Password = nil // 创建时留空表示自动生成强密码
+			} else {
+				customPass = strings.TrimSpace(*p.Password)
+			}
+		}
 		l := LandingService{ID: strconv.Itoa(c.LandingNextID), Enabled: true, RemoteType: "ss"}
 		if msg := p.apply(&l); msg != "" {
 			jerr(w, 400, msg)
@@ -587,7 +660,7 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		c.LandingNextID++
 		c.Landings = append(c.Landings, l)
 		idx = len(c.Landings) - 1
-		secretChange = func() error { return generateLandingSecrets(l.ID) }
+		secretChange = func() error { return generateLandingSecretsWithPassword(l.ID, customPass) }
 	} else {
 		if idx < 0 {
 			jerr(w, 404, "未找到落地服务")

@@ -576,7 +576,9 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	cycle := tr.cycle
 	m.mu.Unlock()
 
+	probed := map[string]bool{}
 	probeNode := func(cand failoverCandidate) (bool, int64, string) {
+		probed[cand.Tag] = true
 		ms, err := m.clashProbeDelay(ctx, base, secret, cand.Tag)
 		if err == nil {
 			m.mu.Lock()
@@ -601,10 +603,8 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 		return false, 0, errMsg
 	}
 
-	// 2. 检查当前激活节点健康状态
-	activeHealthy := true
-	activeErr := ""
-	if activeCand.Tag == "direct" {
+	probeDirect := func() {
+		probed["direct"] = true
 		m.mu.Lock()
 		tr := m.getOrCreateLocked(l.ID, primary.Tag)
 		tr.nodeStates["direct"] = failoverNodeState{
@@ -612,6 +612,30 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 			Healthy: true, Checked: true,
 		}
 		m.mu.Unlock()
+	}
+
+	// probeRemaining 确保本次尚未探测的候选节点（主节点及全部备用节点）也被更新状态。
+	probeRemaining := func() {
+		for _, cand := range chain {
+			if probed[cand.Tag] {
+				continue
+			}
+			if cand.Tag == "direct" {
+				probeDirect()
+				continue
+			}
+			probeNode(cand)
+		}
+	}
+	if probeAll {
+		defer probeRemaining()
+	}
+
+	// 2. 检查当前激活节点健康状态
+	activeHealthy := true
+	activeErr := ""
+	if activeCand.Tag == "direct" {
+		probeDirect()
 	} else {
 		ok, _, errMsg := probeNode(activeCand)
 		activeHealthy = ok
@@ -636,12 +660,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 				}
 				if cand.Tag == "direct" {
 					chosen = &cand
-					m.mu.Lock()
-					tr := m.getOrCreateLocked(l.ID, primary.Tag)
-					tr.nodeStates["direct"] = failoverNodeState{
-						ID: "direct", Name: "本机直连", Tag: "direct", Healthy: true, Checked: true,
-					}
-					m.mu.Unlock()
+					probeDirect()
 					break
 				}
 				if ok, _, _ := probeNode(cand); ok {
@@ -734,24 +753,15 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 				return
 			}
 		}
+		if !probeAll && (cycle == 1 || cycle%backupProbeEveryCycles == 0) {
+			probeRemaining()
+		}
 		return
 	}
 
-	// 4. 当前在主节点且健康：手动立即检测或每 N 轮顺手探测备节点以便 UI 展示备节点状态
-	if probeAll || cycle == 1 || cycle%backupProbeEveryCycles == 0 {
-		for i := 1; i < len(chain); i++ {
-			cand := chain[i]
-			if cand.Tag == "direct" {
-				m.mu.Lock()
-				tr := m.getOrCreateLocked(l.ID, primary.Tag)
-				tr.nodeStates["direct"] = failoverNodeState{
-					ID: "direct", Name: "本机直连", Tag: "direct", Healthy: true, Checked: true,
-				}
-				m.mu.Unlock()
-				continue
-			}
-			probeNode(cand)
-		}
+	// 4. 当前在主节点且健康：每 N 轮顺手探测备节点以便 UI 展示备节点状态（probeAll 已由 defer 统一覆盖）
+	if !probeAll && (cycle == 1 || cycle%backupProbeEveryCycles == 0) {
+		probeRemaining()
 	}
 }
 

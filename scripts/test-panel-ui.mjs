@@ -543,4 +543,119 @@ await test('消息提醒页支持 Telegram/邮箱保存、留空保留密钥与�
   assert.equal(b.posts.at(-1).body.channel, 'email');
   assert.match(root.textContent, /测试提醒/);
 });
+await test('一步新增落地支持留空自动端口、URI导入、自动启远端、创建前检测与创建后展开', async () => {
+  const b = await boot();
+  await b.tab('landing');
+  const create = b.get('state.landingCreate');
+  assert.ok(create);
+  assert.equal(create.inputs.remote_enabled.value, 'false');
+
+  // 1. 通过 URI 一键解析填充主远端（SS），自动启用远端出口并同步填入空名称
+  const ssURI = 'ss://' + Buffer.from('2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==').toString('base64url') + '@203.0.113.40:8388#SG-Primary';
+  await click(create.uriImport.toggleBtn);
+  assert.equal(create.uriImport.bar.hidden, false);
+  input(create.uriImport.input, ssURI);
+  await click(findButton(create.uriImport.bar, '解析填入'));
+  assert.equal(create.inputs.name.value, 'SG-Primary');
+  assert.equal(create.inputs.remote_enabled.value, 'true');
+  assert.equal(create.inputs.ss_host.value, '203.0.113.40');
+  assert.equal(create.inputs.ss_port.value, '8388');
+  assert.equal(create.inputs.ss_password.value, 'AAAAAAAAAAAAAAAAAAAAAA==');
+
+  // 2. 添加一个 SOCKS5 备用节点并通过 URI 导入，再选择 direct 兜底
+  await click(findButton(create.root, '+ SOCKS5'));
+  assert.equal(create.failoverItems.length, 1);
+  const fb = create.failoverItems[0];
+  await click(fb.uriImport.toggleBtn);
+  input(fb.uriImport.input, 'socks5://u_bak:p_bak@203.0.113.41:1080#SG-Backup');
+  await click(findButton(fb.uriImport.bar, '解析填入'));
+  assert.equal(fb.inputs.name.value, 'SG-Backup');
+  assert.equal(fb.inputs.socks_host.value, '203.0.113.41');
+  assert.equal(fb.inputs.socks_port.value, '1080');
+  assert.equal(fb.inputs.socks_user.value, 'u_bak');
+  assert.equal(fb.inputs.socks_password.value, 'p_bak');
+  change(create.inputs.failover_id, 'direct');
+
+  // 3. 创建前一键检测主/备远端（不产生创建请求）
+  await click(findButton(create.root, '检测主/备远端'));
+  assert.equal(b.posts.at(-1).key, 'landings/probe');
+  const probeBox = create.out.querySelector('.diagnostic');
+  assert.ok(probeBox);
+  assert.match(probeBox.textContent, /主节点.*SG-Primary.*备 1.*SG-Backup.*兜底.*本机直连/);
+  assert.match(probeBox.textContent, /远端可用/);
+
+  // 4. 端口和密码均留空，点击「创建落地」一步提交全部参数
+  await click(findButton(create.root, '创建落地'));
+  const postCreate = b.posts.at(-1);
+  assert.equal(postCreate.key, 'landings');
+  assert.equal(postCreate.body.name, 'SG-Primary');
+  assert.equal('port' in postCreate.body, false, '留空端口不传 port 由后端自动分配');
+  assert.equal('password' in postCreate.body, false, '留空密码不传 password 由后端自动生成');
+  assert.equal(postCreate.body.remote_enabled, true);
+  assert.equal(postCreate.body.remote_ss.host, '203.0.113.40');
+  assert.equal(postCreate.body.failover_remotes.length, 1);
+  assert.equal(postCreate.body.failover_remotes[0].type, 'socks');
+  assert.equal(postCreate.body.failover_id, 'direct');
+
+  // 5. 新建卡片自动展开且含故障转移条，新增表单自动清空复原
+  const createdCard = b.get('state.landings.get("3")');
+  assert.ok(createdCard);
+  assert.equal(createdCard.root.open, true);
+  assert.equal(createdCard.failoverBar.hidden, false);
+  assert.match(createdCard.failoverBar.textContent, /SG-Primary.*SG-Backup.*本机直连/);
+  assert.equal(create.inputs.name.value, '');
+  assert.equal(create.inputs.remote_enabled.value, 'false');
+  assert.equal(create.failoverItems.length, 0);
+  assert.equal(create.mark.hidden, true);
+});
+await test('节点页与落地页健康检测均展示主节点和备用节点状态，备节点异常标警告并刷新状态条', async () => {
+  const b = await boot();
+  const mockHealth = {
+    ok: true, target: 'landing-1', unit: 'sing-box', enabled: true, active: 'active',
+    port: '23461', port_listening: 'yes', tcp_connect: 'yes', tcp_ms: 2,
+    landing_remote: 'yes', landing_remote_ms: 31, landing_remote_addr: '203.0.113.20:8388',
+    landing_remote_protocol: 'ss', landing_remote_reason: '远端 Shadowsocks 协议代理成功',
+    summary: '主节点正常，但 1/2 个备用节点异常（备SOCKS：远端 SOCKS5 用户名或密码认证失败）',
+    landing_nodes: [
+      { role: 'primary', id: '1', name: '远端出口', tag: 'landing-out-1', protocol: 'ss', addr: '203.0.113.20:8388', status: 'yes', ms: 31, active: true, reason: '远端 Shadowsocks 协议代理成功' },
+      { role: 'backup', id: '1-fb-1', name: '备SOCKS', tag: 'landing-out-1-fb-1', protocol: 'socks', addr: '203.0.113.21:1080', status: 'no', ms: 12, active: false, reason: '远端 SOCKS5 用户名或密码认证失败' },
+      { role: 'fallback', id: 'direct', name: '本机直连', tag: 'direct', protocol: 'direct', status: 'yes', ms: 0, active: false, reason: '本机直连兜底' },
+    ],
+    failover_state: {
+      landing_id: '1', active_tag: 'landing-out-1', active_id: '1', active_name: '远端出口',
+      failed_over: false, all_down: false, last_check: 1796000000,
+      nodes: [
+        { id: '1', name: '远端出口', tag: 'landing-out-1', healthy: true, checked: true, delay_ms: 31 },
+        { id: '1-fb-1', name: '备SOCKS', tag: 'landing-out-1-fb-1', healthy: false, checked: true, delay_ms: 0, last_error: '认证失败' },
+        { id: 'direct', name: '本机直连', tag: 'direct', healthy: true, checked: true, delay_ms: 0 },
+      ],
+    },
+  };
+  b.ctx.intercept = key => key === 'health' ? { status: 200, body: mockHealth } : null;
+
+  // 1. 节点信息页：基础节点和落地节点均有健康检测按钮，落地检测完整显示主/备状态
+  await b.tab('node');
+  const nodeLanding = b.document.querySelector('[data-fold="node.landing.1"]');
+  await click(findButton(nodeLanding, '健康检测'));
+  const nodeDiag = nodeLanding.querySelector('.diagnostic');
+  assert.ok(nodeDiag);
+  assert.match(nodeDiag.textContent, /需要关注.*主节点.*远端出口.*31 ms.*备 1.*备SOCKS.*异常.*用户名或密码认证失败.*兜底.*本机直连/);
+  assert.equal(nodeDiag.querySelectorAll('.probe-row').length, 3);
+
+  // 2. 落地服务页：健康检测同时刷新故障转移条并展示异常详情
+  await b.tab('landing');
+  const card = b.get('state.landings.get("1")');
+  await click(findButton(card.root, '健康检测'));
+  assert.equal(card.failoverBar.hidden, false);
+  assert.match(card.failoverBar.textContent, /远端出口\(31ms\).*备SOCKS\(故障\).*异常详情：备SOCKS（认证失败）/);
+});
+await test('parseRemoteURI 覆盖 SIP002/Legacy SS 与 IPv6 SOCKS5 并在非法格式时报错', async () => {
+  const b = await boot();
+  const legacySS = 'ss://' + Buffer.from('2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==@203.0.113.50:8388').toString('base64') + '#Legacy';
+  const r1 = b.ctx.parseRemoteURI(legacySS);
+  assert.deepEqual({ ...r1 }, { type: 'ss', host: '203.0.113.50', port: 8388, method: '2022-blake3-aes-128-gcm', password: 'AAAAAAAAAAAAAAAAAAAAAA==', name: 'Legacy' });
+  const r2 = b.ctx.parseRemoteURI('socks5://u%3A1:p%232@[2001:db8::1]:1080#V6');
+  assert.deepEqual({ ...r2 }, { type: 'socks', host: '2001:db8::1', port: 1080, user: 'u:1', password: 'p#2', name: 'V6' });
+  assert.throws(() => b.ctx.parseRemoteURI('vmess://invalid'), /仅支持 ss:\/\/ 或 socks5:\/\//);
+});
 console.log(`\nPASS=${passed} FAIL=0`);
