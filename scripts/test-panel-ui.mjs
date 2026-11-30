@@ -86,6 +86,8 @@ function documentStub() {
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
 async function boot(options = {}) {
   const fixture = createFixture(options), posts = [], requests = [], document = documentStub(), storage = new Map(), timeouts = new Map(), qr = [], copies = [], events = new Map(); let timerId = 0;
+  const lightMedia = { matches: Boolean(options.systemLight), listeners: [], addEventListener(t, fn) { if (t === 'change') this.listeners.push(fn); } };
+  const otherMedia = { matches: false, addEventListener() {} };
   const context = {
     document, console, Event: DOMEvent, URL, Uint8Array, crypto: webcrypto, btoa, atob, confirm: () => true,
     navigator: { clipboard: { writeText: async v => copies.push(v) } }, location: { href: 'http://localhost/fixture01/' },
@@ -99,10 +101,14 @@ async function boot(options = {}) {
       return { status: r.status, ok: r.status >= 200 && r.status < 300, text: async () => JSON.stringify(r.body) };
     },
   };
-  context.window = { addEventListener: (type, fn) => events.set(type, fn), matchMedia: () => ({ matches: false }) };
+  context.window = {
+    addEventListener: (type, fn) => events.set(type, fn),
+    matchMedia: q => String(q).includes('prefers-color-scheme: light') ? lightMedia : otherMedia,
+  };
   context.globalThis = context;
   vm.createContext(context); vm.runInContext(script, context); await settle();
-  return { ctx: context, fixture, posts, requests, document, storage, timeouts, qr, copies, events, get: expr => vm.runInContext(expr, context), tab: async t => { await context.showTab(t, { force: true }); await settle(); } };
+  const setSystemLight = v => { lightMedia.matches = Boolean(v); for (const fn of lightMedia.listeners) fn({ matches: lightMedia.matches }); };
+  return { ctx: context, fixture, posts, requests, document, storage, timeouts, qr, copies, events, setSystemLight, get: expr => vm.runInContext(expr, context), tab: async t => { await context.showTab(t, { force: true }); await settle(); } };
 }
 function input(n, value) { n.value = String(value); n.dispatchEvent(new DOMEvent('input', { bubbles: true })); }
 function change(n, value) { n.value = String(value); n.dispatchEvent(new DOMEvent('change', { bubbles: true })); }
@@ -350,6 +356,41 @@ await test('折叠栏目/主题/侧栏本地记忆；服务和高级栏目默认
   const b = await boot(); await b.tab('mgmt'); const e = b.get('state.services.get("ss")'); assert.equal(e.root.open, false);
   await click(findButton(b.document.querySelector('#content'), '全部展开')); assert.equal(e.root.open, true); assert.equal(b.storage.get('ansgo_fold:service.ss'), 'open'); await b.tab('node'); await b.tab('mgmt'); assert.equal(b.get('state.services.get("ss").root.open'), true);
   b.ctx.toggleTheme(); assert.equal(b.storage.get('ansgo_theme'), 'light'); b.document.querySelector('#collapseBtn').click(); assert.equal(b.storage.get('ansgo_sidebar'), 'collapsed');
+});
+await test('默认主题跟随系统并实时响应切换，手动切换按三态循环并可回到跟随系统', async () => {
+  assert.doesNotMatch(html, /<html[^>]+data-theme=/, 'HTML 根节点不得写死主题以防浅色系统首屏闪烁');
+  assert.match(html, /@media\s*\(prefers-color-scheme:\s*light\)/, 'CSS 需含浅色系统媒体查询');
+  // 浅色系统默认浅色
+  const bl = await boot({ systemLight: true });
+  assert.equal(bl.document.documentElement.getAttribute('data-theme'), 'light');
+  assert.equal(bl.document.documentElement.getAttribute('data-theme-mode'), 'system');
+  assert.match(bl.document.querySelector('#themeBtn').title, /跟随系统.*浅色/);
+  // 系统切深色时自动联动
+  bl.setSystemLight(false);
+  assert.equal(bl.document.documentElement.getAttribute('data-theme'), 'dark');
+  assert.equal(bl.document.documentElement.getAttribute('data-theme-mode'), 'system');
+  // 切回浅色系统，点击三态循环：system(light) -> dark -> light -> system
+  bl.setSystemLight(true);
+  assert.equal(bl.document.documentElement.getAttribute('data-theme'), 'light');
+  bl.ctx.toggleTheme();
+  assert.equal(bl.storage.get('ansgo_theme'), 'dark');
+  assert.equal(bl.document.documentElement.getAttribute('data-theme'), 'dark');
+  // 手动锁定后系统变化不覆盖
+  bl.setSystemLight(true);
+  assert.equal(bl.document.documentElement.getAttribute('data-theme'), 'dark');
+  bl.ctx.toggleTheme();
+  assert.equal(bl.storage.get('ansgo_theme'), 'light');
+  assert.equal(bl.document.documentElement.getAttribute('data-theme'), 'light');
+  bl.ctx.toggleTheme();
+  assert.equal(bl.storage.get('ansgo_theme'), 'system');
+  assert.equal(bl.document.documentElement.getAttribute('data-theme-mode'), 'system');
+  // 深色系统下：system(dark) -> light -> dark -> system
+  const bd = await boot({ systemLight: false });
+  assert.equal(bd.document.documentElement.getAttribute('data-theme'), 'dark');
+  assert.equal(bd.document.documentElement.getAttribute('data-theme-mode'), 'system');
+  bd.ctx.toggleTheme(); assert.equal(bd.storage.get('ansgo_theme'), 'light'); assert.equal(bd.document.documentElement.getAttribute('data-theme'), 'light');
+  bd.ctx.toggleTheme(); assert.equal(bd.storage.get('ansgo_theme'), 'dark'); assert.equal(bd.document.documentElement.getAttribute('data-theme'), 'dark');
+  bd.ctx.toggleTheme(); assert.equal(bd.storage.get('ansgo_theme'), 'system'); assert.equal(bd.document.documentElement.getAttribute('data-theme-mode'), 'system');
 });
 await test('极简 UI 回归：单卡日志页无多余折叠工具，设置页默认展开且校验范围并刷新顶栏用户', async () => {
   const b = await boot();

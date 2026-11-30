@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.2-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.3-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.2**，Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.2` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.3**，Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.3` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -20,7 +20,8 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh \
 ```
 
 ```bash
-# 带常用参数的一键部署：端口、面板账号/路径/标题、Naive 用户名与伪装站一次指定
+# 带常用参数的一键部署：端口、面板账号/路径/节点信息、Naive 用户名与伪装站一次指定
+# 命令行显式配置了端口或凭证的代理服务会自动启用；也可用 --services all/none/ss,anytls,socks,naive 显式指定
 # 未写的端口与凭证随机生成；已有 nginx/宝塔占用 :80/:443 时保留 --no-caddy，否则删掉该行
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh \
   | bash -s -- --domain your-domain.com \
@@ -34,7 +35,7 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh \
              --panel-port <PANEL_PORT> \
              --panel-user <PANEL_USER> \
              --panel-url-path /<PANEL_PATH>/ \
-             --panel-title <NODE_NAME> \
+             --node-info <NODE_NAME> \
              --non-interactive \
              --no-caddy
 ```
@@ -56,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh \
 ```
 
 ```bash
-# 带常用参数的一键部署（与裸金属相同，仅多 --docker）
+# 带常用参数的一键部署（与裸金属相同，仅多 --docker；显式配置参数的代理服务会自动启用）
 # 未写的端口与凭证随机生成；已有 nginx/宝塔占用 :80/:443 时保留 --no-caddy，否则删掉该行
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh \
   | bash -s -- --domain your-domain.com \
@@ -70,7 +71,7 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/install.sh \
              --panel-port <PANEL_PORT> \
              --panel-user <PANEL_USER> \
              --panel-url-path /<PANEL_PATH>/ \
-             --panel-title <NODE_NAME> \
+             --node-info <NODE_NAME> \
              --docker \
              --non-interactive \
              --no-caddy
@@ -120,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.2
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.3
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.7.2
+  | bash -s -- --docker --yes --ver v1.7.3
 
 # 仅裸金属：自动升级 timer 默认关闭
 systemctl enable --now ansgo-autoupgrade.timer
@@ -199,7 +200,7 @@ systemctl disable --now ansgo-autoupgrade.timer
 - Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 可按需启用；未使用的协议不占监听端口和常驻内存。
 - 多落地服务为 SS 与 SOCKS5 分别保存远端草稿，并支持**落地故障自动转移**（A 节点故障零重启无痛切换至 B 节点或直连，恢复后平滑回切）。
 - 后台内置**消息提醒**（支持 Telegram Bot 与邮箱 SMTP），实时推送落地故障转移、服务异常、证书临期、登录锁定与系统升级结果。
-- 极简暗/亮双主题控制台，支持移动端抽屉、未保存提示、统一错误反馈、健康检查和系统维护。
+- 极简暗/亮双主题控制台（默认跟随系统外观并实时联动，可三态切换），支持移动端抽屉、未保存提示、统一错误反馈、健康检查和系统维护。
 - 裸金属服务与 Docker 容器均有内存、进程数、日志和备份保留边界，适配低配主机。
 - ACME Dynu DNS-01 与已有证书 manual 模式二选一；升级采用“暂存校验 → 备份 → 切换验证 → 失败回滚”。
 
@@ -238,7 +239,9 @@ systemctl disable --now ansgo-autoupgrade.timer
 | `--cert-mode <acme 或 manual>` | 选择自动签发或已有证书。 |
 | `--cert-fullchain <PATH>`、`--cert-privkey <PATH>` | manual 模式必填的绝对路径。 |
 | `--ss-port`、`--anytls-port`、`--socks-port`、`--naive-port`、`--panel-port` | 指定监听端口；Naive 端口不要使用 `443`。 |
-| `--panel-user`、`--panel-password`、`--panel-url-path`、`--panel-title` | 设置管理员、密码、路径和节点信息基础名。 |
+| `--panel-user`、`--panel-password`、`--panel-url-path` | 设置管理员、密码和面板 URL 路径。 |
+| `--node-info <NAME>`（兼容 `--node-name`、`--panel-title`） | 指定节点信息基础名（驱动浏览器标题与节点 URI 名称前缀）。 |
+| `--services <LIST>`（兼容 `--enable-services`） | 安装后自动启用的代理服务（`ss,anytls,socks,naive` / `all` / `none`）；不传时自动启用命令行显式配置了端口或凭证的服务。 |
 | `--server-ip <IP>` | 显式公网入口 IPv4/IPv6；NAT/VPC 下建议填写。 |
 | `--ss-password`、`--anytls-password`、`--anytls-uuid` | 指定 SS / AnyTLS 凭证。 |
 | `--socks-user`、`--socks-password`、`--naive-user`、`--naive-password` | 指定 SOCKS5 / Naive 凭证。 |
@@ -401,6 +404,17 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.7.3
+
+- **修复落地故障转移 sing-box 配置校验失败**：修正 `ansgo-genconf` 生成 `selector` 出站组时的字段名拼写（`interrupt_existing_connections` → `interrupt_exist_connections`），彻底解决启用备用转移节点时 `sing-box check` 报 `unknown field` 的问题。
+- **安装体验升级（自动启用服务 + 直接输出面板信息 + `--node-info`）**：
+  - 安装时命令行显式指定了端口或凭证的代理服务现会自动启用并启动（裸金属与 Docker 同步生效），并新增 `--services` / `--enable-services`（支持 `ss,anytls,socks,naive` / `all` / `none`）显式控制；未指定任何服务参数时保持原有“面板按需开启”语义。
+  - 新增 `--node-info`（兼容 `--node-name` / `--panel-title`）安装参数并在交互安装与部署完成摘要中展示节点信息。
+  - 优化 Docker 安装等待与输出逻辑：即使首次 ACME 证书签发受 DNS/凭证影响走自签降级启动，也会等待面板就绪、打印最近签发日志并直接输出完整的 Web 面板地址、账号、首次密码与各服务状态（即便彻底失败也会打印已生成的凭证）。
+- **面板主题默认跟随系统**：Web 控制台默认跟随操作系统浅色/深色外观（无首屏闪烁并实时响应系统切换），顶栏按钮支持三态循环切换（跟随系统 / 浅色 / 深色）。
+
+详见 [v1.7.3 release notes](docs/release-v1.7.3.md)。
 
 ### v1.7.2
 

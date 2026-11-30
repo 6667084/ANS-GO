@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN" data-theme="dark">
+<html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="color-scheme" content="dark light">
+<meta name="color-scheme" content="light dark">
 <title>ANS-GO 管理面板</title>
 <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iOCIgZmlsbD0iIzExMTMxNyIvPjx0ZXh0IHg9IjE2IiB5PSIyMiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTgiIGZvbnQtd2VpZ2h0PSI3MDAiIGZpbGw9IiNmMmY0ZjciPkE8L3RleHQ+PC9zdmc+">
 <script src="static/qrcode.min.js"></script>
@@ -29,6 +29,25 @@
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
   --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f8f9fa;
+    --surface: #ffffff;
+    --raised: #f1f3f5;
+    --line: #e5e7eb;
+    --line-strong: #cbd2d9;
+    --text: #111317;
+    --muted: #646b77;
+    --accent: #111317;
+    --accent-ink: #ffffff;
+    --good: #15803d;
+    --bad: #dc2626;
+    --warn: #b45309;
+    --shadow: 0 12px 32px rgba(15, 23, 42, .08);
+    color-scheme: light;
+  }
 }
 
 [data-theme="light"] {
@@ -637,6 +656,7 @@ const paths = {
   chevron: 'M14 5l-7 7 7 7',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M5 19l1-1 M18 6l1-1',
   moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
+  monitor: 'M3 4h18v12H3z M8 20h8 M12 16v4',
   copy: 'M8 8h12v13H8z M16 8V3H3v13h5',
   dice: 'M4 4h16v16H4z M8 8h.01 M16 8h.01 M12 12h.01 M8 16h.01 M16 16h.01',
 };
@@ -1024,16 +1044,38 @@ function setCollapsed(v) {
   $('#collapseBtn').replaceChildren(icon('chevron'), el('span', 'nav-text', v ? '展开' : '折叠'));
 }
 
-function applyTheme(t) {
-  document.documentElement.setAttribute('data-theme', t);
-  $('#themeBtn').replaceChildren(icon(t === 'light' ? 'moon' : 'sun'));
-  $('#themeBtn').title = t === 'light' ? '切换深色主题' : '切换浅色主题';
+const themeMedia = window.matchMedia?.('(prefers-color-scheme: light)');
+function systemTheme() {
+  return themeMedia?.matches ? 'light' : 'dark';
+}
+function normalizeThemeMode(v) {
+  return v === 'light' || v === 'dark' || v === 'system' ? v : 'system';
+}
+function currentThemeMode() {
+  return normalizeThemeMode(stored('ansgo_theme', 'system'));
+}
+function applyTheme(mode) {
+  const m = normalizeThemeMode(mode);
+  const effective = m === 'system' ? systemTheme() : m;
+  document.documentElement.setAttribute('data-theme', effective);
+  document.documentElement.setAttribute('data-theme-mode', m);
+  const btn = $('#themeBtn');
+  const ico = m === 'system' ? 'monitor' : effective === 'light' ? 'sun' : 'moon';
+  const label = m === 'system'
+    ? '主题：跟随系统（当前' + (effective === 'light' ? '浅色' : '深色') + '），点击切换'
+    : (m === 'light' ? '主题：浅色，点击切换' : '主题：深色，点击切换');
+  btn.replaceChildren(icon(ico));
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
 }
 
 function toggleTheme() {
-  const t = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
-  remember('ansgo_theme', t);
-  applyTheme(t);
+  const m = currentThemeMode();
+  const sys = systemTheme();
+  const opp = sys === 'light' ? 'dark' : 'light';
+  const next = m === 'system' ? opp : m === opp ? sys : 'system';
+  remember('ansgo_theme', next);
+  applyTheme(next);
 }
 
 async function dashboard() {
@@ -2728,6 +2770,9 @@ $('#collapseBtn').addEventListener('click', () => {
   remember('ansgo_sidebar', v ? 'collapsed' : 'expanded');
 });
 $('#themeBtn').addEventListener('click', toggleTheme);
+const onSystemThemeChange = () => { if (currentThemeMode() === 'system') applyTheme('system'); };
+if (themeMedia?.addEventListener) themeMedia.addEventListener('change', onSystemThemeChange);
+else if (themeMedia?.addListener) themeMedia.addListener(onSystemThemeChange);
 mobileMedia.addEventListener?.('change', syncDrawer);
 syncDrawer();
 
@@ -2766,7 +2811,7 @@ window.addEventListener('beforeunload', e => {
 window.addEventListener('error', e => toast('页面错误：' + e.message));
 
 passwordHelp();
-applyTheme(stored('ansgo_theme', 'dark'));
+applyTheme(currentThemeMode());
 setCollapsed(stored('ansgo_sidebar', 'expanded') === 'collapsed');
 checkAuth();
 </script>

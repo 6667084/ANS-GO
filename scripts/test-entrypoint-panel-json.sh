@@ -138,14 +138,15 @@ fi
 echo "== E5 端到端：install ansgo.env -> (模拟 compose env 注入) -> entrypoint panel.json =="
 if eval "$(extract_fn "$INSTALL" ansgo_pct_encode)" 2>/dev/null && eval "$(extract_fn "$INSTALL" docker_gen_ansgo_env)" 2>/dev/null && command -v docker_gen_ansgo_env >/dev/null; then
   E="$TMP/ansgo.env"
-  # install 侧生成（CLI 可读值含中文/空格/$/#/引号）
+  # install 侧生成（CLI 可读值含中文/空格/$/#/引号 + 选定自动启用服务）
   PANEL_TITLE_IN='节点 A（京 $100% #tag "q"' SERVER_IP_IN='203.0.113.7' \
+    SVC_SS_ENABLE=false SVC_ANYTLS_ENABLE=true SVC_SOCKS_ENABLE=false SVC_NAIVE_ENABLE=true \
     DOMAIN=your-domain.com EMAIL=t@example.com PANEL_USER=admin \
     PANEL_PORT=23456 SS_PORT=23457 ANYTLS_PORT=23458 SOCKS_PORT=23459 NAIVE_PORT=23460 \
     DISGUISE_PANEL='proxy:https://example.com' DISGUISE_NAIVE='proxy:https://example.com' \
     DYNU_KEY=fake-key DYNU_CID= DYNU_SECRET= CERT_MODE=acme CERT_FILE= KEY_FILE= \
     SS_PASSWORD= ANYTLS_PASSWORD= ANYTLS_UUID_IN= SOCKS_USER_IN= SOCKS_PASSWORD= \
-    NAIVE_USER_IN= NAIVE_PASSWORD= PANEL_PASSWORD_IN= URL_PATH_IN=/abcd1234/ NO_CADDY=0 \
+    NAIVE_USER_IN= NAIVE_PASSWORD= PANEL_PASSWORD_IN= URL_PATH_IN=/abcd1234/ NO_CADDY=1 \
     docker_gen_ansgo_env "$E"
   # 模拟 compose v2 dotenv 注入：逐行解析 KEY=VALUE 再 export 给 entrypoint
   J="$TMP/panel-e2e.json"
@@ -172,7 +173,16 @@ assert c['panel_title']=='节点 A（京 \$100% #tag \"q\"', repr(c.get('panel_t
 assert c['server_ip']=='203.0.113.7', repr(c.get('server_ip'))
 assert c['url_path']=='/abcd1234/'
 assert c['panel_port']==23456
-" 2>/dev/null; then ok "全链路还原：CLI 可读标题（含 \$ # 引号）经 ansgo.env ENCODED -> entrypoint 解码 -> panel.json 可读值一致"; else no "端到端值不一致（env 语义在某层丢失）"; fi
+assert c['svc_ss_enabled']=='false' and c['svc_anytls_enabled']=='true'
+assert c['svc_socks_enabled']=='false' and c['svc_naive_enabled']=='true'
+assert c['caddy_enable']=='false'
+" 2>/dev/null; then ok "全链路还原：标题（含特殊字符）+ 选定自动启用服务（AnyTLS+Naive, no-caddy）写入 panel.json 一致"; else no "端到端值不一致（env 语义在某层丢失）"; fi
+  OUT_E2E="$(bash -Eeuo pipefail -c "$(extract_fn "$ENTRY" entrypoint_parse_services)"'; eval "$(entrypoint_parse_services "$1")"; printf "%s:%s:%s" "$NO_CADDY_MODE" "$NAIVE_ON" "$SB_NEED"' _ "$J")"
+  if [ "$OUT_E2E" = "1:true:1" ]; then
+    ok "全链路服务解析：no-caddy + AnyTLS + Naive -> NO_CADDY_MODE=1, NAIVE_ON=true, SB_NEED=1"
+  else
+    no "全链路服务解析异常: $OUT_E2E"
+  fi
 else
   no "install.sh docker_gen_ansgo_env 不可用，E5 跳过（install 测试另有覆盖）"
 fi
@@ -203,10 +213,15 @@ if eval "$(extract_fn "$ENTRY" entrypoint_parse_services)" 2>/dev/null && comman
 else
   no "entrypoint_parse_services 不可用，E6 跳过"
 fi
-if grep -q 'systemctl disable sing-box.service' "$ENTRY"; then
-  ok "SB_NEED=0 时显式 disable sing-box.service"
+if grep -q 'systemctl disable sing-box.service' "$ENTRY" && grep -q 'multi-user.target.wants/sing-box.service' "$ENTRY"; then
+  ok "SB_NEED 显式同步 systemctl 与 multi-user.target.wants 软链"
 else
-  no "SB_NEED=0 缺少 systemctl disable sing-box.service"
+  no "SB_NEED 缺少 systemctl disable 或 multi-user.target.wants 软链同步"
+fi
+if grep -q 'rm -f /etc/ansgo-cert.status' "$ENTRY"; then
+  ok "启动证书检查前清理陈旧 /etc/ansgo-cert.status"
+else
+  no "缺少启动前清理陈旧 /etc/ansgo-cert.status"
 fi
 if grep -q '从旧挂载路径原子复制 manual 证书' "$ENTRY"; then
   ok "manual 模式旧挂载路径回退会先原子复制到 CERTDIR"

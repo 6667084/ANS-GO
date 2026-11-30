@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ANS-GO 一键部署脚本 (install.sh)   v1.7.2
+# ANS-GO 一键部署脚本 (install.sh)   v1.7.3
 #   交互式：bash install.sh          （主菜单：安装/卸载/彻底卸载/落地）
 #   带参数：bash install.sh --domain ... --dynu-key ... --non-interactive
 #   Docker：bash install.sh --domain ... --docker --non-interactive
@@ -8,7 +8,7 @@
 #           bash install.sh --uninstall --purge   # 彻底删除配置/卷/镜像
 #
 # 所有资源取自本仓库 GitHub / 官方上游：
-#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.7.2/deploy/
+#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.7.3/deploy/
 #   面板二进制    -> github.com/6667084/ANS-GO/releases/download/$VER/ansgo-panel-linux-<arch>
 #   sing-box      -> SagerNet 官方 release（多架构）
 #   caddy(naive) -> klzgrad/forwardproxy 源码 + xcaddy 编译（Docker 内）或本项目预编译产物
@@ -86,13 +86,13 @@ readtty(){ # 从 /dev/tty 读一行（curl|bash 下 stdin 被管道占用时的�
 }
 
 REPO="6667084/ANS-GO"
-RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.7.2/deploy}"
+RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.7.3/deploy}"
 RAW="${RAW%/}"
 REL="${ANSGO_REL_BASE:-https://github.com/${REPO}/releases/download}"
 REL="${REL%/}"
 RELEASE_API="${ANSGO_RELEASE_API:-https://api.github.com/repos/${REPO}/releases/tags}"
 RELEASE_API="${RELEASE_API%/}"
-VER="v1.7.2"         # 面板二进制 release tag（install.sh 脚本本体 v1.7.2）
+VER="v1.7.3"         # 面板二进制 release tag（install.sh 脚本本体 v1.7.3）
 # 架构映射（uname -m -> 下载用后缀）；用 case 避免关联数组在 set -u 下的 unbound variable 陷阱
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -112,10 +112,17 @@ CERT_MODE="acme" CERT_FILE="" KEY_FILE=""
 # 各服务密码/密钥（v1.5.5 新增；留空则部署时自动随机生成）
 SS_PASSWORD="" ANYTLS_PASSWORD="" ANYTLS_UUID_IN="" SOCKS_USER_IN="" SOCKS_PASSWORD="" NAIVE_USER_IN="" NAIVE_PASSWORD=""
 PANEL_PASSWORD_IN="" URL_PATH_IN=""
-# v1.6.0: 节点信息基础名（--panel-title）与显式连接 IP（--server-ip）。
+# v1.6.0/v1.7.3: 节点信息基础名（--node-info / --node-name / --panel-title）与显式连接 IP（--server-ip）。
 #   留空保持旧语义：panel_title="ANS-GO 管理面板"、server_ip=""（空值由面板 Go 端
 #   启动时自动探测公网 IP 并保存；shell 层不做任何公网查询）。
 PANEL_TITLE_IN="" SERVER_IP_IN=""
+# v1.7.3: 安装期自动启用的代理服务。
+#   --services / --enable-services 可显式指定（ss,anytls,socks,naive / all / none）；
+#   未指定时自动依据命令行里显式传入的服务参数（--ss-*/--anytls-*/--socks-*/--naive-*）推断启用，
+#   若均未指定则全部保持关闭（旧语义：安装后在面板按需启用）。
+SERVICES_IN=""
+_CLI_SS=0 _CLI_ANYTLS=0 _CLI_SOCKS=0 _CLI_NAIVE=0
+SVC_SS_ENABLE="false" SVC_ANYTLS_ENABLE="false" SVC_SOCKS_ENABLE="false" SVC_NAIVE_ENABLE="false"
 # v1.5.36: Docker 容器内存硬限制（MB，整数）。留空则部署时按宿主内存自动计算：
 #   宿主 ≤1G → MemTotal*70%；宿主 >1G → 512m。memswap 自动 = mem_limit + 256m。
 DOCKER_MEM_IN=""
@@ -152,9 +159,14 @@ usage(){ cat <<EOF
   --naive-port N           NaiveProxy 端口（默认随机 10000-65535，勿用 443）
   --panel-port N           面板端口（默认随机 10000-65535）
   --panel-user USER        面板管理员用户名（默认 admin）
-  --panel-title TITLE      节点信息基础名（浏览器标题 <TITLE>_ANS、节点 URI 名称 <TITLE>-AT/NV/SS/SK/LD；
-                           默认 "ANS-GO 管理面板"→显示 Manage；1-64 字符（首尾空白自动去除，纯空白/控制字符拒绝），
-                           其余字符（含 $ # 引号 空格 中文等）均可——Docker 侧经 percent-encoding 透传，裸金属 JSON 转义）
+  --node-info NAME         节点信息基础名（同 --node-name / --panel-title；浏览器标题 <NAME>_ANS、
+                           节点 URI 名称 <NAME>-AT/NV/SS/SK/LD；默认 "ANS-GO 管理面板"→显示 Manage；
+                           1-64 字符（首尾空白自动去除，纯空白/控制字符拒绝），其余字符（含 $ # 引号 空格 中文等）
+                           均可——Docker 侧经 percent-encoding 透传，裸金属 JSON 转义）
+  --panel-title TITLE      [兼容别名] 同 --node-info
+  --services LIST          安装后自动启用的代理服务（逗号分隔：ss,anytls,socks,naive 或 all / none；
+                           同 --enable-services；不传时自动启用命令行里显式配置了端口或凭证的服务，
+                           全部未指定时默认关闭，登录后在面板按需启用）
   --server-ip IP           节点「连接地址」显式公网 IP（严格 IPv4/IPv6 校验；VPC/NAT 网络必填）。
                            留空保持旧语义：面板启动时自动探测并保存；已有配置不会被覆盖
   --panel-password PASS    面板管理员密码（默认随机；自定义须 6-64 字符）
@@ -195,25 +207,26 @@ while [ $# -gt 0 ]; do
     --dynu-client-id) DYNU_CID="$2"; shift 2;;
     --dynu-secret) DYNU_SECRET="$2"; shift 2;;
     --email) EMAIL="$2"; shift 2;;
-    --ss-port) SS_PORT="$2"; shift 2;;
-    --anytls-port) ANYTLS_PORT="$2"; shift 2;;
-    --socks-port) SOCKS_PORT="$2"; shift 2;;
-    --naive-port) NAIVE_PORT="$2"; shift 2;;
+    --ss-port) SS_PORT="$2"; _CLI_SS=1; shift 2;;
+    --anytls-port) ANYTLS_PORT="$2"; _CLI_ANYTLS=1; shift 2;;
+    --socks-port) SOCKS_PORT="$2"; _CLI_SOCKS=1; shift 2;;
+    --naive-port) NAIVE_PORT="$2"; _CLI_NAIVE=1; shift 2;;
     --panel-port) PANEL_PORT="$2"; shift 2;;
     --panel-user) PANEL_USER="$2"; shift 2;;
-    --panel-title) PANEL_TITLE_IN="$2"; shift 2;;
+    --node-info|--node-name|--panel-title) PANEL_TITLE_IN="$2"; shift 2;;
+    --services|--enable-services) SERVICES_IN="$2"; shift 2;;
     --server-ip) SERVER_IP_IN="$2"; shift 2;;
     --panel-password) PANEL_PASSWORD_IN="$2"; shift 2;;
     --panel-url-path) URL_PATH_IN="$2"; shift 2;;
-    --ss-password) SS_PASSWORD="$2"; shift 2;;
-    --anytls-password) ANYTLS_PASSWORD="$2"; shift 2;;
-    --anytls-uuid) ANYTLS_UUID_IN="$2"; shift 2;;
-    --socks-user) SOCKS_USER_IN="$2"; shift 2;;
-    --socks-password) SOCKS_PASSWORD="$2"; shift 2;;
-    --naive-user) NAIVE_USER_IN="$2"; shift 2;;
-    --naive-password) NAIVE_PASSWORD="$2"; shift 2;;
+    --ss-password) SS_PASSWORD="$2"; _CLI_SS=1; shift 2;;
+    --anytls-password) ANYTLS_PASSWORD="$2"; _CLI_ANYTLS=1; shift 2;;
+    --anytls-uuid) ANYTLS_UUID_IN="$2"; _CLI_ANYTLS=1; shift 2;;
+    --socks-user) SOCKS_USER_IN="$2"; _CLI_SOCKS=1; shift 2;;
+    --socks-password) SOCKS_PASSWORD="$2"; _CLI_SOCKS=1; shift 2;;
+    --naive-user) NAIVE_USER_IN="$2"; _CLI_NAIVE=1; shift 2;;
+    --naive-password) NAIVE_PASSWORD="$2"; _CLI_NAIVE=1; shift 2;;
     --disguise-panel) DISGUISE_PANEL="$2"; shift 2;;
-    --disguise-naive) DISGUISE_NAIVE="$2"; shift 2;;
+    --disguise-naive) DISGUISE_NAIVE="$2"; _CLI_NAIVE=1; shift 2;;
     --cert-mode) CERT_MODE="$2"; shift 2;;
     --cert-fullchain) CERT_FILE="$2"; shift 2;;
     --cert-privkey) KEY_FILE="$2"; shift 2;;
@@ -408,6 +421,65 @@ _sshd_ports(){
   printf '%s' "${out% }"
 }
 
+# 解析安装期要自动启用的代理服务（v1.7.3）：
+#   - 显式传入 --services / --enable-services 时以显式列表为准（ss,anytls,socks,naive / all / none）
+#   - 未传入时自动启用命令行里显式配置了端口或凭证的服务（_CLI_*=1）
+#   - 全部未指定时保持关闭（false），沿用面板按需启用语义
+resolve_install_services(){
+  SVC_SS_ENABLE="false"
+  SVC_ANYTLS_ENABLE="false"
+  SVC_SOCKS_ENABLE="false"
+  SVC_NAIVE_ENABLE="false"
+  local raw="${SERVICES_IN:-}"
+  raw="$(printf '%s' "$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [ -n "$raw" ]; then
+    local lowered item saw_none=0 saw_any=0
+    lowered="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]')"
+    local -a items=()
+    local IFS=','
+    read -r -a items <<<"$lowered"
+    unset IFS
+    for item in "${items[@]}"; do
+      item="$(printf '%s' "$item" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+      [ -n "$item" ] || continue
+      case "$item" in
+        all)
+          SVC_SS_ENABLE="true"; SVC_ANYTLS_ENABLE="true"
+          SVC_SOCKS_ENABLE="true"; SVC_NAIVE_ENABLE="true"
+          saw_any=1
+          ;;
+        none|off)
+          SVC_SS_ENABLE="false"; SVC_ANYTLS_ENABLE="false"
+          SVC_SOCKS_ENABLE="false"; SVC_NAIVE_ENABLE="false"
+          saw_none=1
+          ;;
+        ss|shadowsocks)   SVC_SS_ENABLE="true"; saw_any=1 ;;
+        anytls)           SVC_ANYTLS_ENABLE="true"; saw_any=1 ;;
+        socks|socks5)     SVC_SOCKS_ENABLE="true"; saw_any=1 ;;
+        naive|naiveproxy) SVC_NAIVE_ENABLE="true"; saw_any=1 ;;
+        *)
+          err "--services 包含未知服务名: ${item}（可选：ss,anytls,socks,naive 或 all / none）"
+          return 1
+          ;;
+      esac
+    done
+    if [ "$saw_none" = 1 ] && [ "$saw_any" = 1 ]; then
+      err "--services 不能同时指定 none 与具体服务"
+      return 1
+    fi
+    if [ "$saw_none" = 0 ] && [ "$saw_any" = 0 ]; then
+      err "--services 不能为空列表（可选：ss,anytls,socks,naive 或 all / none）"
+      return 1
+    fi
+    return 0
+  fi
+  [ "${_CLI_SS:-0}" = 1 ]     && SVC_SS_ENABLE="true"
+  [ "${_CLI_ANYTLS:-0}" = 1 ] && SVC_ANYTLS_ENABLE="true"
+  [ "${_CLI_SOCKS:-0}" = 1 ]  && SVC_SOCKS_ENABLE="true"
+  [ "${_CLI_NAIVE:-0}" = 1 ]  && SVC_NAIVE_ENABLE="true"
+  return 0
+}
+
 # =============================================================================
 # 参数校验（v1.5.5 新增）
 #   仅对「带参数安装/部署」场景校验；--uninstall / --landing / --purge 跳过
@@ -537,7 +609,7 @@ validate_inputs(){
     fi
   fi
 
-  # v1.6.0: 节点信息基础名（--panel-title）
+  # v1.6.0/v1.7.3: 节点信息基础名（--node-info / --node-name / --panel-title）
   #   接受任意可读字符（含 $ ` \ " ' # 空格 中文 % 等）：Docker 侧经 PANEL_TITLE_ENCODED
   #   percent-encoding transport（见 docker_gen_ansgo_env / ansgo_pct_encode），裸金属
   #   仅 JSON 转义（ansgo_json_escape），无需拒绝特殊字符。
@@ -546,16 +618,19 @@ validate_inputs(){
     # 统一 trim 首尾空白（与生成函数同语义）；trim 后为空（纯空白标题）拒绝
     PANEL_TITLE_IN="$(printf '%s' "$PANEL_TITLE_IN" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     if [ -z "$PANEL_TITLE_IN" ]; then
-      err "--panel-title 不能为纯空白（去除首尾空白后为空）"; errs=$((errs+1))
+      err "--node-info/--panel-title 不能为纯空白（去除首尾空白后为空）"; errs=$((errs+1))
     fi
     local tn=${#PANEL_TITLE_IN}
     if [ "$tn" -lt 1 ] || [ "$tn" -gt 64 ]; then
-      err "--panel-title 长度须 1-64 字符（当前 ${tn}）"; errs=$((errs+1))
+      err "--node-info/--panel-title 长度须 1-64 字符（当前 ${tn}）"; errs=$((errs+1))
     fi
     if [[ "$PANEL_TITLE_IN" =~ [[:cntrl:]] ]]; then
-      err "--panel-title 含控制字符（换行/制表等），不允许"; errs=$((errs+1))
+      err "--node-info/--panel-title 含控制字符（换行/制表等），不允许"; errs=$((errs+1))
     fi
   fi
+
+  # v1.7.3: 解析并校验安装期自动启用服务列表
+  resolve_install_services || errs=$((errs+1))
 
   # v1.6.0: 显式连接 IP（--server-ip）：严格 IPv4/IPv6 校验。
   #   ansgo_ip_check 优先 python3 ipaddress；python3 未装时（校验先于依赖安装）走
@@ -596,6 +671,7 @@ metal_ensure_panel_json(){
   local out="$1"
   [ -f "$out" ] && return 1
   local title_raw ip_raw URLPATH title_json ip_json tmp
+  local svc_ss svc_at svc_sk svc_nv
   # 统一 trim 首尾空白（CLI 校验层同语义；纯空白=空=旧语义默认）
   title_raw="$(printf '%s' "${PANEL_TITLE_IN:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   ip_raw="$(printf '%s' "${SERVER_IP_IN:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -603,6 +679,10 @@ metal_ensure_panel_json(){
   URLPATH="${URL_PATH_IN:-/$(openssl rand -hex 4)/}"
   title_json="$(ansgo_json_escape "$title_raw")"
   ip_json="$(ansgo_json_escape "$ip_raw")"
+  case "$(printf '%s' "${SVC_SS_ENABLE:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_ss="true";; *) svc_ss="false";; esac
+  case "$(printf '%s' "${SVC_ANYTLS_ENABLE:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_at="true";; *) svc_at="false";; esac
+  case "$(printf '%s' "${SVC_SOCKS_ENABLE:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_sk="true";; *) svc_sk="false";; esac
+  case "$(printf '%s' "${SVC_NAIVE_ENABLE:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_nv="true";; *) svc_nv="false";; esac
   tmp="${out}.tmp.$$"
   if ! cat > "$tmp" <<EOF
 {
@@ -622,10 +702,10 @@ metal_ensure_panel_json(){
   "naive_port": ${NAIVE_PORT},
   "disguise_panel": "$(ansgo_json_escape "$DISGUISE_PANEL")",
   "disguise_naive": "$(ansgo_json_escape "$DISGUISE_NAIVE")",
-  "svc_ss_enabled": "false",
-  "svc_anytls_enabled": "false",
-  "svc_socks_enabled": "false",
-  "svc_naive_enabled": "false",
+  "svc_ss_enabled": "${svc_ss}",
+  "svc_anytls_enabled": "${svc_at}",
+  "svc_socks_enabled": "${svc_sk}",
+  "svc_naive_enabled": "${svc_nv}",
   "caddy_enable": "$([ "$NO_CADDY" = 1 ] && echo false || echo true)",
   "cert_mode": "$(ansgo_json_escape "$CERT_MODE")",
   "cert_dir": "/etc/ssl/ansgo",
@@ -707,6 +787,10 @@ NAIVE_USER_IN_ENCODED=$(ansgo_pct_encode "${NAIVE_USER_IN}")
 NAIVE_PASS_IN_ENCODED=$(ansgo_pct_encode "${NAIVE_PASSWORD}")
 PANEL_TITLE_ENCODED=${_title_enc}
 SERVER_IP_IN=${SERVER_IP_IN}
+SVC_SS_ENABLED=${SVC_SS_ENABLE:-false}
+SVC_ANYTLS_ENABLED=${SVC_ANYTLS_ENABLE:-false}
+SVC_SOCKS_ENABLED=${SVC_SOCKS_ENABLE:-false}
+SVC_NAIVE_ENABLED=${SVC_NAIVE_ENABLE:-false}
 NO_CADDY=${NO_CADDY}
 EOF
 }
@@ -1036,7 +1120,11 @@ do_docker_deploy(){
 
   # host 网络端口冲突预警（v1.5.10: --no-caddy 模式下 80/443 不再预警，由 nginx 等接管）
   WARN_PORTS="$PANEL_PORT"
-  [ "$NO_CADDY" = 0 ] && WARN_PORTS="80 443 $PANEL_PORT"
+  [ "$NO_CADDY" = 0 ] && WARN_PORTS="80 443 $WARN_PORTS"
+  [ "$SVC_SS_ENABLE" = "true" ] && WARN_PORTS="$WARN_PORTS $SS_PORT"
+  [ "$SVC_ANYTLS_ENABLE" = "true" ] && WARN_PORTS="$WARN_PORTS $ANYTLS_PORT"
+  [ "$SVC_SOCKS_ENABLE" = "true" ] && WARN_PORTS="$WARN_PORTS $SOCKS_PORT"
+  [ "$SVC_NAIVE_ENABLE" = "true" ] && WARN_PORTS="$WARN_PORTS $NAIVE_PORT"
   for p in $WARN_PORTS; do
     if command -v ss >/dev/null && ss -tln 2>/dev/null | awk '{print $4}' | grep -E ":$p$" >/dev/null; then
       warn "端口 $p 已被占用，host 网络下容器可能启动失败，请先停掉占用进程"
@@ -1045,6 +1133,12 @@ do_docker_deploy(){
 
   local DIR=/etc/ansgo-docker
   mkdir -p "$DIR" || { err "无法创建 $DIR"; exit 1; }
+
+  # 检测是否复用已有配置卷（用于准确提示首次密码是否生效）
+  local HAD_EXISTING_VOL=0
+  if docker volume ls --format '{{.Name}}' 2>/dev/null | grep -E '(^|_)ansgo_etc$' >/dev/null; then
+    HAD_EXISTING_VOL=1
+  fi
 
   # 随机面板密码 + URL 路径（仅首次部署生效；卷已存在时以容器内实际为准）
   # v1.5.5: 支持 --panel-password / --panel-url-path 指定
@@ -1114,70 +1208,173 @@ do_docker_deploy(){
     warn "$COMPOSE pull 失败，尝试直接 docker pull $IMG 兜底"
     if ! docker pull "$IMG" 2>&1 | tail -10; then
       err "docker pull $IMG 失败（网络问题？）。可手动："
-      err "  1. docker pull $IMG（检查错误）"
+      err "  1. docker pull ${IMG}（检查错误）"
       err "  2. 或回退本地构建：git clone https://github.com/${REPO} && docker build -f deploy/Dockerfile.allinone ."
       exit 6
     fi
     log "docker pull 成功（绕过 compose 问题）"
   fi
 
-  $COMPOSE up -d && log "容器已启动" || { err "$COMPOSE up 失败"; exit 7; }
-  local ready=0 i
+  $COMPOSE up -d && log "容器已启动，正在等待证书与服务就绪..." || { err "$COMPOSE up 失败"; exit 7; }
+  local ready=0 i cert_st="" failed_ticks=0 panel_up=0 _st _rst
   for i in $(seq 1 180); do
-    if docker exec ansgo grep -q '^SUCCESS' /etc/ansgo-cert.status 2>/dev/null &&
-       docker exec ansgo systemctl is-active --quiet ansgo-panel 2>/dev/null &&
-       docker exec ansgo python3 -c 'import json,ssl,urllib.request;c=json.load(open("/etc/ansgo/panel.json"));urllib.request.urlopen("https://127.0.0.1:%s%sapi/auth"%(c["panel_port"],c["url_path"]),context=ssl._create_unverified_context(),timeout=3)' 2>/dev/null; then
-      ready=1; break
+    cert_st="$(docker exec ansgo head -n 1 /etc/ansgo-cert.status 2>/dev/null || true)"
+    panel_up=0
+    if docker exec ansgo systemctl is-active --quiet ansgo-panel 2>/dev/null &&
+       docker exec ansgo python3 -c '
+import json, ssl, urllib.request
+c = json.load(open("/etc/ansgo/panel.json"))
+opener = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    urllib.request.HTTPSHandler(context=ssl._create_unverified_context()),
+)
+opener.open("https://127.0.0.1:%s%sapi/auth" % (c["panel_port"], c["url_path"]), timeout=3).read(1)
+' 2>/dev/null; then
+      panel_up=1
     fi
-    if docker exec ansgo grep -q '^FAILED' /etc/ansgo-cert.status 2>/dev/null; then break; fi
+    case "$cert_st" in
+      SUCCESS*)
+        if [ "$panel_up" = 1 ]; then ready=1; break; fi
+        ;;
+      EXPIRED*)
+        if [ "$panel_up" = 1 ]; then ready=2; break; fi
+        ;;
+      FAILED*)
+        if [ "$CERT_MODE" = "manual" ]; then break; fi
+        if [ "$failed_ticks" = 0 ]; then
+          warn "首次 Let's Encrypt 证书签发未通过，等待容器以自签证书降级启动管理面板..."
+        fi
+        failed_ticks=$((failed_ticks+1))
+        [ "$failed_ticks" -ge 30 ] && break
+        ;;
+    esac
+    if [ "$CERT_MODE" = "manual" ] && [ "$i" -ge 5 ]; then
+      _st="$(docker inspect -f '{{.State.Status}}' ansgo 2>/dev/null || true)"
+      _rst="$(docker inspect -f '{{.RestartCount}}' ansgo 2>/dev/null || echo 0)"
+      if [ "$_st" = "exited" ] || { [[ "$_rst" =~ ^[0-9]+$ ]] && [ "$_rst" -ge 2 ]; }; then
+        break
+      fi
+    fi
     sleep 2
   done
-  [ "$ready" = 1 ] || { err "证书签发或面板启动失败：docker logs ansgo；docker exec ansgo cat /var/log/ansgo/cert-issue.log"; exit 1; }
+  if [ "$ready" = 0 ]; then
+    err "证书签发或面板启动失败：docker logs ansgo；docker exec ansgo cat /var/log/ansgo/cert-issue.log"
+    docker logs --tail 20 ansgo 2>&1 || true
+    printf '\n'
+    inf "本次生成的面板登录信息（已写入 ${DIR}/ansgo.env）："
+    printf "  Web 面板:   https://%s:%s%s\n" "$DOMAIN" "$PANEL_PORT" "$URL_PATH"
+    printf "  用户名:     %s\n" "$PANEL_USER"
+    if [ "$HAD_EXISTING_VOL" = 1 ]; then
+      printf "  密码:       %s（若复用已有数据卷则保留原密码）\n" "$PANEL_PW"
+    else
+      printf "  密码(首次): %s\n" "$PANEL_PW"
+    fi
+    exit 1
+  fi
 
-  # 读取容器内实际配置（卷已存在时可能与本次随机值不一致）
+  # 读取容器内实际配置（卷已存在时可能与本次参数不一致；使用 shlex.quote 防止空格/特殊字符截断）
   local ACTUAL_PORT="$PANEL_PORT" ACTUAL_PATH="$URL_PATH" ACTUAL_USER="$PANEL_USER" ACTUAL_DOMAIN="$DOMAIN"
+  local ACTUAL_TITLE="$PANEL_TITLE_IN"
   local ACTUAL_SS="$SS_PORT" ACTUAL_ANYTLS="$ANYTLS_PORT" ACTUAL_SOCKS="$SOCKS_PORT" ACTUAL_NAIVE="$NAIVE_PORT"
-  read -r ACTUAL_PORT ACTUAL_PATH ACTUAL_USER ACTUAL_DOMAIN ACTUAL_SS ACTUAL_ANYTLS ACTUAL_SOCKS ACTUAL_NAIVE < <(
-    docker exec ansgo python3 -c '
-import json
+  local ACTUAL_SVC_SS="$SVC_SS_ENABLE" ACTUAL_SVC_ANYTLS="$SVC_ANYTLS_ENABLE" ACTUAL_SVC_SOCKS="$SVC_SOCKS_ENABLE" ACTUAL_SVC_NAIVE="$SVC_NAIVE_ENABLE"
+  local _pjson_vars=""
+  _pjson_vars="$(docker exec ansgo python3 -c '
+import json, shlex
 c = json.load(open("/etc/ansgo/panel.json"))
-print(c.get("panel_port",""), c.get("url_path","/"), c.get("admin_user","admin"),
-      c.get("domain",""), c.get("ss_port",""), c.get("anytls_port",""),
-      c.get("socks_port",""), c.get("naive_port",""))
-' 2>/dev/null || printf '%s %s %s %s %s %s %s %s\n' "$PANEL_PORT" "$URL_PATH" "$PANEL_USER" "$DOMAIN" "$SS_PORT" "$ANYTLS_PORT" "$SOCKS_PORT" "$NAIVE_PORT"
-  )
-  ACTUAL_PORT="${ACTUAL_PORT:-$PANEL_PORT}"
-  ACTUAL_PATH="${ACTUAL_PATH:-$URL_PATH}"
-  ACTUAL_USER="${ACTUAL_USER:-$PANEL_USER}"
-  ACTUAL_DOMAIN="${ACTUAL_DOMAIN:-$DOMAIN}"
-  ACTUAL_SS="${ACTUAL_SS:-$SS_PORT}"
-  ACTUAL_ANYTLS="${ACTUAL_ANYTLS:-$ANYTLS_PORT}"
-  ACTUAL_SOCKS="${ACTUAL_SOCKS:-$SOCKS_PORT}"
-  ACTUAL_NAIVE="${ACTUAL_NAIVE:-$NAIVE_PORT}"
+def b(k, d="false"):
+    v = c.get(k)
+    if v is None or str(v).strip() == "": v = d
+    return "true" if str(v).strip().lower() in ("true", "1") else "false"
+vals = {
+    "ACTUAL_PORT": str(c.get("panel_port") or ""),
+    "ACTUAL_PATH": str(c.get("url_path") or "/"),
+    "ACTUAL_USER": str(c.get("admin_user") or "admin"),
+    "ACTUAL_DOMAIN": str(c.get("domain") or ""),
+    "ACTUAL_TITLE": str(c.get("panel_title") or ""),
+    "ACTUAL_SS": str(c.get("ss_port") or ""),
+    "ACTUAL_ANYTLS": str(c.get("anytls_port") or ""),
+    "ACTUAL_SOCKS": str(c.get("socks_port") or ""),
+    "ACTUAL_NAIVE": str(c.get("naive_port") or ""),
+    "ACTUAL_SVC_SS": b("svc_ss_enabled"),
+    "ACTUAL_SVC_ANYTLS": b("svc_anytls_enabled"),
+    "ACTUAL_SVC_SOCKS": b("svc_socks_enabled"),
+    "ACTUAL_SVC_NAIVE": b("svc_naive_enabled"),
+}
+for k, v in vals.items():
+    if v: print(f"{k}={shlex.quote(v)}")
+' 2>/dev/null || true)"
+  [ -n "$_pjson_vars" ] && eval "$_pjson_vars"
+
+  # 等待选定自动启用的服务就绪并查询实时状态
+  local NEED_SB=0 NEED_NAIVE=0 SB_ACTIVE=0 CADDY_ACTIVE=0 _w
+  if [ "$ACTUAL_SVC_SS" = "true" ] || [ "$ACTUAL_SVC_ANYTLS" = "true" ] || [ "$ACTUAL_SVC_SOCKS" = "true" ]; then NEED_SB=1; fi
+  [ "$ACTUAL_SVC_NAIVE" = "true" ] && NEED_NAIVE=1
+  for _w in 1 2 3 4 5; do
+    SB_ACTIVE=0; CADDY_ACTIVE=0
+    docker exec ansgo systemctl is-active --quiet sing-box 2>/dev/null && SB_ACTIVE=1
+    docker exec ansgo systemctl is-active --quiet caddy 2>/dev/null && CADDY_ACTIVE=1
+    if { [ "$NEED_SB" = 0 ] || [ "$SB_ACTIVE" = 1 ]; } && { [ "$NEED_NAIVE" = 0 ] || [ "$CADDY_ACTIVE" = 1 ]; }; then
+      break
+    fi
+    sleep 1
+  done
+
+  local TITLE_SHOW="${ACTUAL_TITLE:-ANS-GO 管理面板}"
+  [ "$TITLE_SHOW" = "ANS-GO 管理面板" ] && TITLE_SHOW="Manage（默认）"
+  local PASS_LINE="${PANEL_PW}"
+  [ "$HAD_EXISTING_VOL" = 1 ] && PASS_LINE="${PANEL_PW}（若复用已有数据卷则保留原密码，重置见下方命令）"
+  local ST_SS="未启用" ST_AT="未启用" ST_SK="未启用" ST_NV="未启用" ANY_ENABLED=0
+  if [ "$ACTUAL_SVC_SS" = "true" ]; then ANY_ENABLED=1; [ "$SB_ACTIVE" = 1 ] && ST_SS="已启用 · 运行中" || ST_SS="已启用 · 启动异常"; fi
+  if [ "$ACTUAL_SVC_ANYTLS" = "true" ]; then ANY_ENABLED=1; [ "$SB_ACTIVE" = 1 ] && ST_AT="已启用 · 运行中" || ST_AT="已启用 · 启动异常"; fi
+  if [ "$ACTUAL_SVC_SOCKS" = "true" ]; then ANY_ENABLED=1; [ "$SB_ACTIVE" = 1 ] && ST_SK="已启用 · 运行中" || ST_SK="已启用 · 启动异常"; fi
+  if [ "$ACTUAL_SVC_NAIVE" = "true" ]; then ANY_ENABLED=1; [ "$CADDY_ACTIVE" = 1 ] && ST_NV="已启用 · 运行中" || ST_NV="已启用 · 启动异常"; fi
+
+  if [ "$ready" = 2 ]; then
+    warn "Let's Encrypt 证书首次签发失败，容器已使用自签占位证书降级启动管理面板。最近签发日志："
+    docker exec ansgo tail -n 12 /var/log/ansgo/cert-issue.log 2>/dev/null || true
+  fi
+
+  local BANNER_TITLE CERT_NOTE NEXT_STEP
+  if [ "$ready" = 2 ]; then
+    BANNER_TITLE="⚠️  ANS-GO 部署完成（证书待签发，面板已自签降级启动）"
+    CERT_NOTE="首次签发失败（当前为自签占位证书；浏览器忽略告警登录「证书管理」核对域名/Dynu 后重新签发）"
+  elif [ "$CERT_MODE" = "manual" ]; then
+    BANNER_TITLE="✅ ANS-GO 一体化部署完成（Docker / KVM）"
+    CERT_NOTE="手动模式（${CERT_FILE}），无需后台签发"
+  else
+    BANNER_TITLE="✅ ANS-GO 一体化部署完成（Docker / KVM）"
+    CERT_NOTE="Let's Encrypt 签发成功"
+  fi
+  if [ "$ANY_ENABLED" = 1 ]; then
+    NEXT_STEP="已自动启用选定代理服务；登录面板「节点信息」或执行 docker exec ansgo ansgo-admin info 查看连接参数"
+  else
+    NEXT_STEP="登录面板 →「服务管理」页按需开启代理服务"
+  fi
 
   hr "部署完成"
   cat <<EOF
 
 ╔═══════════════════════════════════════════════════════════════╗
-║  ✅ ANS-GO 一体化部署完成（Docker / KVM）
+║  ${BANNER_TITLE}
 ╠═══════════════════════════════════════════════════════════════╣
 ║
-║  ⚠️  本次部署端口均为随机生成，请立即记录！
+║  请立即记录以下面板登录信息与端口（未显式指定的端口为随机生成）：
 ║  ─────────────────────────────────────────────────
 ║
 ║  Web 面板:   https://${ACTUAL_DOMAIN}:${ACTUAL_PORT}${ACTUAL_PATH}
 ║  用户名:     ${ACTUAL_USER}
-║  密码(首次): ${PANEL_PW}
+║  密码(首次): ${PASS_LINE}
+║  节点信息:   ${TITLE_SHOW}
 ║
-║  ──────── 代理服务端口（登录面板后启用） ────────
-║   • Shadowsocks : ${ACTUAL_SS}
-║   • AnyTLS      : ${ACTUAL_ANYTLS}
-║   • SOCKS5      : ${ACTUAL_SOCKS}
-║   • NaiveProxy  : ${ACTUAL_NAIVE}
-║   • 管理面板    : ${ACTUAL_PORT}
+║  ──────── 代理服务端口与状态 ────────
+║   • Shadowsocks : ${ACTUAL_SS}  (${ST_SS})
+║   • AnyTLS      : ${ACTUAL_ANYTLS}  (${ST_AT})
+║   • SOCKS5      : ${ACTUAL_SOCKS}  (${ST_SK})
+║   • NaiveProxy  : ${ACTUAL_NAIVE}  (${ST_NV})
+║   • 管理面板    : ${ACTUAL_PORT}  (运行中)
 ║
 ╠═══════════════════════════════════════════════════════════════╣
-║  ⚠️ 证书: $([ "$CERT_MODE" = "manual" ] && echo "手动模式（${CERT_FILE}），无需后台签发" || echo "Let's Encrypt 签发成功")
+║  证书状态: ${CERT_NOTE}
 ║  管理命令:
 ║     cd ${DIR} && $COMPOSE logs -f ansgo   # 查日志/签证书进度
 ║     docker exec -it ansgo ansgo-admin status         # 服务状态
@@ -1185,10 +1382,14 @@ print(c.get("panel_port",""), c.get("url_path","/"), c.get("admin_user","admin")
 ║     docker exec -it ansgo ansgo-admin panel-pass     # 找回面板密码
 ║     docker exec -it ansgo ansgo-admin restart panel  # 恢复面板
 ║     以上 Docker 命令在宿主机执行；若改过容器名请替换 ansgo。
-║  下一步: 登录面板 →「服务管理」页按需开启代理服务
+║  下一步: ${NEXT_STEP}
 ╚═══════════════════════════════════════════════════════════════╝
 EOF
-  log "代理服务默认未启动，请在面板「服务管理」页按需开启。"
+  if [ "$ANY_ENABLED" = 1 ]; then
+    log "已自动启用选定的代理服务，可登录面板「节点信息」或执行 docker exec ansgo ansgo-admin info 查看连接参数。"
+  else
+    log "代理服务默认未启动，请在面板「服务管理」页按需开启。"
+  fi
   exit 0
 }
 
@@ -1240,14 +1441,17 @@ elif [ "$CERT_MODE" = "acme" ]; then
   fi
 fi
 if [ "$NONINT" = 0 ]; then
-  ask "Shadowsocks 端口（回车=随机）" "$SS_PORT"; SS_PORT="${ASK_VAL:-$SS_PORT}"
-  ask "AnyTLS 端口（回车=随机）" "$ANYTLS_PORT"; ANYTLS_PORT="${ASK_VAL:-$ANYTLS_PORT}"
-  ask "SOCKS5 端口（回车=随机）" "$SOCKS_PORT"; SOCKS_PORT="${ASK_VAL:-$SOCKS_PORT}"
-  ask "NaiveProxy 端口（回车=随机）" "$NAIVE_PORT"; NAIVE_PORT="${ASK_VAL:-$NAIVE_PORT}"
+  _prev="$SS_PORT"; ask "Shadowsocks 端口（回车=随机）" "$SS_PORT"; SS_PORT="${ASK_VAL:-$SS_PORT}"; [ -n "$SS_PORT" ] && [ "$SS_PORT" != "$_prev" ] && _CLI_SS=1
+  _prev="$ANYTLS_PORT"; ask "AnyTLS 端口（回车=随机）" "$ANYTLS_PORT"; ANYTLS_PORT="${ASK_VAL:-$ANYTLS_PORT}"; [ -n "$ANYTLS_PORT" ] && [ "$ANYTLS_PORT" != "$_prev" ] && _CLI_ANYTLS=1
+  _prev="$SOCKS_PORT"; ask "SOCKS5 端口（回车=随机）" "$SOCKS_PORT"; SOCKS_PORT="${ASK_VAL:-$SOCKS_PORT}"; [ -n "$SOCKS_PORT" ] && [ "$SOCKS_PORT" != "$_prev" ] && _CLI_SOCKS=1
+  _prev="$NAIVE_PORT"; ask "NaiveProxy 端口（回车=随机）" "$NAIVE_PORT"; NAIVE_PORT="${ASK_VAL:-$NAIVE_PORT}"; [ -n "$NAIVE_PORT" ] && [ "$NAIVE_PORT" != "$_prev" ] && _CLI_NAIVE=1
   ask "面板端口（回车=随机）" "$PANEL_PORT"; PANEL_PORT="${ASK_VAL:-$PANEL_PORT}"
   ask "面板管理员用户名" "$PANEL_USER"; PANEL_USER="${ASK_VAL:-$PANEL_USER}"
+  ask "节点信息（节点名称/浏览器标题前缀，回车=默认 Manage）" "$PANEL_TITLE_IN"; PANEL_TITLE_IN="${ASK_VAL:-$PANEL_TITLE_IN}"
+  ask "安装后自动启用的代理服务（ss,anytls,socks,naive / all / none，回车=按已填项）" "$SERVICES_IN"; SERVICES_IN="${ASK_VAL:-$SERVICES_IN}"
   ask "直访伪装 :443 (proxy:<URL> 或 page)" "$DISGUISE_PANEL"; DISGUISE_PANEL="${ASK_VAL:-$DISGUISE_PANEL}"
   ask "Naive伪装 (代理端口, proxy:<URL> 或 page)" "$DISGUISE_NAIVE"; DISGUISE_NAIVE="${ASK_VAL:-$DISGUISE_NAIVE}"
+  unset _prev
   # v1.5.10: 检测 80/443 占用，提示是否跳过 caddy（适配已有 nginx 的服务器）
   if [ "$NO_CADDY" = 0 ] && command -v ss >/dev/null 2>&1; then
     PORT_BUSY=""
@@ -1273,10 +1477,16 @@ if [ "$DOCKER" = 0 ] && command -v caddy >/dev/null &&
     [ "$ASK_VAL" = yes ] || exit 1
   fi
 fi
+_auto_svcs=""
+[ "$SVC_SS_ENABLE" = "true" ]     && _auto_svcs="${_auto_svcs:+${_auto_svcs},}ss"
+[ "$SVC_ANYTLS_ENABLE" = "true" ] && _auto_svcs="${_auto_svcs:+${_auto_svcs},}anytls"
+[ "$SVC_SOCKS_ENABLE" = "true" ]  && _auto_svcs="${_auto_svcs:+${_auto_svcs},}socks"
+[ "$SVC_NAIVE_ENABLE" = "true" ]  && _auto_svcs="${_auto_svcs:+${_auto_svcs},}naive"
 echo "----------------------------------------"
 printf "  域名        : %s\n" "$DOMAIN"
-printf "  ⚠️ 端口（随机生成，请记下）：\n"
+printf "  端口配置（未指定项为随机生成）：\n"
 printf "    ss=%s anytls=%s socks=%s naive=%s panel=%s\n" "$SS_PORT" "$ANYTLS_PORT" "$SOCKS_PORT" "$NAIVE_PORT" "$PANEL_PORT"
+printf "  自动启用   : %s\n" "${_auto_svcs:-无（安装后在面板按需启用）}"
 printf "  直访伪装   : %s\n" "$DISGUISE_PANEL"
 printf "  Naive伪装  : %s\n" "$DISGUISE_NAIVE"
 [ -n "$PANEL_TITLE_IN" ] && printf "  节点信息   : %s\n" "$PANEL_TITLE_IN"
@@ -1473,14 +1683,12 @@ else
   fi
 fi
 
-hr "5/8 生成配置（代理服务默认关闭，面板内按需安装）"
-# 初始化占位配置（genconf 已自建父目录，v1.5.4）。失败不阻塞部署——
-# 代理服务本就是面板内按需安装，占位配置缺失不影响面板/caddy 起来。
+hr "5/8 生成服务配置"
 ansgo_log_trim /var/log/ansgo/genconf.log
 ansgo-genconf all >> /var/log/ansgo/genconf.log 2>&1 || { err "配置生成失败，见 /var/log/ansgo/genconf.log"; exit 1; }
 
-hr "6/8 部署 systemd unit + 启动面板与伪装站"
-# sing-box / caddy 的 unit（面板安装服务时会 enable）
+hr "6/8 部署 systemd unit + 启动选定服务"
+# sing-box / caddy 的 unit
 for s in sing-box caddy; do
   if [ ! -f /etc/systemd/system/$s.service ]; then
     dl_or_exit "$RAW/systemd/$s.service" "$WORK/$s.service"
@@ -1489,19 +1697,59 @@ for s in sing-box caddy; do
 done
 ansgo_limits || exit 1
 systemctl daemon-reload
-# caddy 启动（:443 伪装站 + :80 跳转 是域名直访体验的一部分，随面板一起起来）
-# v1.5.10: --no-caddy 模式下不启动 caddy（让现有 nginx 等 web 服务器接管 80/443）。
-#   caddy 二进制和 unit 仍安装（面板后续装 naive 时可手动 enable/restart caddy 只听 naive 端口）。
-if [ "$NO_CADDY" = 1 ]; then
-  log "跳过 caddy 启动（--no-caddy 模式；80/443 由现有 web 服务器接管）"
-else
+eval "$(python3 - /etc/ansgo/panel.json <<'PYSVC'
+import json, sys
+c = json.load(open(sys.argv[1]))
+def on(k, d):
+    v = c.get(k)
+    if v is None or str(v).strip() == '':
+        v = d
+    return str(v).strip().lower() in ('true', '1')
+caddy_en = on('caddy_enable', 'true')
+naive_on = on('svc_naive_enabled', 'false')
+sb_need = (on('svc_ss_enabled', 'false')
+           or on('svc_anytls_enabled', 'false')
+           or on('svc_socks_enabled', 'false')
+           or any(str(L.get('enabled', 'false')).strip().lower() in ('true', '1')
+                  for L in (c.get('landings') or [])))
+print("ACTUAL_CADDY_NEED=" + ("1" if (caddy_en or naive_on) else "0"))
+print("ACTUAL_CADDY_EN=" + ("1" if caddy_en else "0"))
+print("ACTUAL_NAIVE_ON=" + ("1" if naive_on else "0"))
+print("ACTUAL_SB_NEED=" + ("1" if sb_need else "0"))
+PYSVC
+)" || exit 1
+if [ "$ACTUAL_CADDY_NEED" = 1 ]; then
   systemctl enable caddy >/dev/null 2>&1 || true
   systemctl reset-failed caddy 2>/dev/null || true
-  systemctl restart caddy \
-    && log "caddy 已启动（:443 伪装站）" \
-    || { err "caddy 启动失败（域名直访伪装站不可用；代理服务不受影响）"; err "  排查: journalctl -u caddy -n 30 / caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"; exit 1; }
+  if systemctl restart caddy && systemctl is-active --quiet caddy; then
+    if [ "$ACTUAL_CADDY_EN" = 1 ] && [ "$ACTUAL_NAIVE_ON" = 1 ]; then
+      log "caddy 已启动（:443 伪装站 + NaiveProxy）"
+    elif [ "$ACTUAL_NAIVE_ON" = 1 ]; then
+      log "caddy 已启动（--no-caddy 模式，仅监听 NaiveProxy 端口）"
+    else
+      log "caddy 已启动（:443 伪装站）"
+    fi
+  else
+    err "caddy 启动失败；排查: journalctl -u caddy -n 30 / caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"
+    exit 1
+  fi
+else
+  systemctl disable caddy >/dev/null 2>&1 || true
+  log "跳过 caddy 启动（--no-caddy 模式且未启用 NaiveProxy；80/443 由现有 web 服务器接管）"
 fi
-# sing-box 暂不启动（无代理服务安装前不需要）
+if [ "$ACTUAL_SB_NEED" = 1 ]; then
+  systemctl enable sing-box >/dev/null 2>&1 || true
+  systemctl reset-failed sing-box 2>/dev/null || true
+  if systemctl restart sing-box && systemctl is-active --quiet sing-box; then
+    log "sing-box 已启动（已自动启用选定的代理服务）"
+  else
+    err "sing-box 启动失败；排查: journalctl -u sing-box -n 30 / sing-box check -c /etc/sing-box/config.json"
+    exit 1
+  fi
+else
+  systemctl disable sing-box >/dev/null 2>&1 || true
+  log "未选定 sing-box 代理服务，sing-box 保持未启动（可在面板「服务管理」按需开启）"
+fi
 
 hr "7/8 部署 Web 管理面板"
 log "下载 ansgo-panel 二进制 (from release)"
@@ -1566,23 +1814,54 @@ systemctl reset-failed ansgo-panel 2>/dev/null || true
 systemctl restart ansgo-panel || exit 1
 sleep 2
 systemctl is-active --quiet ansgo-panel || { err "面板未运行，检查 journalctl -u ansgo-panel"; exit 1; }
-# 从实际 panel.json 读取运行端口/路径/账号/代理端口（重跑已有配置时不使用本次随机值）
-read -r ACTUAL_PORT URL_PATH ACTUAL_USER ACTUAL_DOMAIN ACTUAL_SS ACTUAL_ANYTLS ACTUAL_SOCKS ACTUAL_NAIVE < <(python3 -c '
-import json
+# 从实际 panel.json 读取运行端口/路径/账号/节点信息/代理服务状态（重跑已有配置时不使用本次随机值）
+ACTUAL_PORT="$PANEL_PORT" URL_PATH="/" ACTUAL_USER="$PANEL_USER" ACTUAL_DOMAIN="$DOMAIN"
+ACTUAL_TITLE="$PANEL_TITLE_IN"
+ACTUAL_SS="$SS_PORT" ACTUAL_ANYTLS="$ANYTLS_PORT" ACTUAL_SOCKS="$SOCKS_PORT" ACTUAL_NAIVE="$NAIVE_PORT"
+ACTUAL_SVC_SS="$SVC_SS_ENABLE" ACTUAL_SVC_ANYTLS="$SVC_ANYTLS_ENABLE" ACTUAL_SVC_SOCKS="$SVC_SOCKS_ENABLE" ACTUAL_SVC_NAIVE="$SVC_NAIVE_ENABLE"
+_pjson_vars="$(python3 -c '
+import json, shlex
 c = json.load(open("/etc/ansgo/panel.json"))
-print(c.get("panel_port",""), c.get("url_path","/"), c.get("admin_user","admin"),
-      c.get("domain",""), c.get("ss_port",""), c.get("anytls_port",""),
-      c.get("socks_port",""), c.get("naive_port",""))
-')
-ACTUAL_PORT="${ACTUAL_PORT:-$PANEL_PORT}"
-URL_PATH="${URL_PATH:-/}"
-ACTUAL_USER="${ACTUAL_USER:-$PANEL_USER}"
-ACTUAL_DOMAIN="${ACTUAL_DOMAIN:-$DOMAIN}"
-ACTUAL_SS="${ACTUAL_SS:-$SS_PORT}"
-ACTUAL_ANYTLS="${ACTUAL_ANYTLS:-$ANYTLS_PORT}"
-ACTUAL_SOCKS="${ACTUAL_SOCKS:-$SOCKS_PORT}"
-ACTUAL_NAIVE="${ACTUAL_NAIVE:-$NAIVE_PORT}"
+def b(k, d="false"):
+    v = c.get(k)
+    if v is None or str(v).strip() == "": v = d
+    return "true" if str(v).strip().lower() in ("true", "1") else "false"
+vals = {
+    "ACTUAL_PORT": str(c.get("panel_port") or ""),
+    "URL_PATH": str(c.get("url_path") or "/"),
+    "ACTUAL_USER": str(c.get("admin_user") or "admin"),
+    "ACTUAL_DOMAIN": str(c.get("domain") or ""),
+    "ACTUAL_TITLE": str(c.get("panel_title") or ""),
+    "ACTUAL_SS": str(c.get("ss_port") or ""),
+    "ACTUAL_ANYTLS": str(c.get("anytls_port") or ""),
+    "ACTUAL_SOCKS": str(c.get("socks_port") or ""),
+    "ACTUAL_NAIVE": str(c.get("naive_port") or ""),
+    "ACTUAL_SVC_SS": b("svc_ss_enabled"),
+    "ACTUAL_SVC_ANYTLS": b("svc_anytls_enabled"),
+    "ACTUAL_SVC_SOCKS": b("svc_socks_enabled"),
+    "ACTUAL_SVC_NAIVE": b("svc_naive_enabled"),
+}
+for k, v in vals.items():
+    if v: print(f"{k}={shlex.quote(v)}")
+' 2>/dev/null || true)"
+[ -n "$_pjson_vars" ] && eval "$_pjson_vars"
 curl --noproxy "*" -kfsS --retry 3 --retry-connrefused --max-time 5 "https://127.0.0.1:${ACTUAL_PORT}${URL_PATH}api/auth" >/dev/null || { err "面板 TLS 验证失败"; exit 1; }
+
+SB_ACTIVE=0; CADDY_ACTIVE=0
+systemctl is-active --quiet sing-box 2>/dev/null && SB_ACTIVE=1
+systemctl is-active --quiet caddy 2>/dev/null && CADDY_ACTIVE=1
+TITLE_SHOW="${ACTUAL_TITLE:-ANS-GO 管理面板}"
+[ "$TITLE_SHOW" = "ANS-GO 管理面板" ] && TITLE_SHOW="Manage（默认）"
+ST_SS="未启用" ST_AT="未启用" ST_SK="未启用" ST_NV="未启用" ANY_ENABLED=0
+if [ "$ACTUAL_SVC_SS" = "true" ]; then ANY_ENABLED=1; [ "$SB_ACTIVE" = 1 ] && ST_SS="已启用 · 运行中" || ST_SS="已启用 · 启动异常"; fi
+if [ "$ACTUAL_SVC_ANYTLS" = "true" ]; then ANY_ENABLED=1; [ "$SB_ACTIVE" = 1 ] && ST_AT="已启用 · 运行中" || ST_AT="已启用 · 启动异常"; fi
+if [ "$ACTUAL_SVC_SOCKS" = "true" ]; then ANY_ENABLED=1; [ "$SB_ACTIVE" = 1 ] && ST_SK="已启用 · 运行中" || ST_SK="已启用 · 启动异常"; fi
+if [ "$ACTUAL_SVC_NAIVE" = "true" ]; then ANY_ENABLED=1; [ "$CADDY_ACTIVE" = 1 ] && ST_NV="已启用 · 运行中" || ST_NV="已启用 · 启动异常"; fi
+if [ "$ANY_ENABLED" = 1 ]; then
+  NEXT_STEP="已自动启用选定代理服务；登录面板「节点信息」或执行 ansgo-admin info 查看连接参数"
+else
+  NEXT_STEP="登录面板 →「服务管理」页，按需安装代理服务"
+fi
 
 # ---- 输出最终信息 ----
 hr "部署完成"
@@ -1592,23 +1871,28 @@ cat <<EOF
 ║  ✅ ANS-GO 管理面板部署完成
 ╠═══════════════════════════════════════════════════════════════╣
 ║
-║  ⚠️  本次部署端口均为随机生成，请立即记录！
+║  请立即记录以下面板登录信息与端口（未显式指定的端口为随机生成）：
 ║  ─────────────────────────────────────────────────
 ║
 ║  Web 面板:   https://${ACTUAL_DOMAIN}:${ACTUAL_PORT}${URL_PATH}
 ║  用户名:     ${ACTUAL_USER}
 ║  密码(仅此一次): ${PANEL_PW:-（保留已有密码，如需重置请运行 ansgo-admin panel-pass）}
+║  节点信息:   ${TITLE_SHOW}
 ║
-║  ──────── 代理服务端口（登录面板后启用） ────────
-║   • Shadowsocks : ${ACTUAL_SS}
-║   • AnyTLS      : ${ACTUAL_ANYTLS}
-║   • SOCKS5      : ${ACTUAL_SOCKS}
-║   • NaiveProxy  : ${ACTUAL_NAIVE}
-║   • 管理面板    : ${ACTUAL_PORT}
+║  ──────── 代理服务端口与状态 ────────
+║   • Shadowsocks : ${ACTUAL_SS}  (${ST_SS})
+║   • AnyTLS      : ${ACTUAL_ANYTLS}  (${ST_AT})
+║   • SOCKS5      : ${ACTUAL_SOCKS}  (${ST_SK})
+║   • NaiveProxy  : ${ACTUAL_NAIVE}  (${ST_NV})
+║   • 管理面板    : ${ACTUAL_PORT}  (运行中)
 ║
 ╠═══════════════════════════════════════════════════════════════╣
-║  下一步：登录面板 →「服务管理」页，按需安装代理服务
+║  下一步：${NEXT_STEP}
 ║  落地服务：每个落地独立 AnyTLS 入站，可选 SS / SOCKS5 远端出口
 ╚═══════════════════════════════════════════════════════════════╝
 EOF
-log "代理服务未启动，请在面板「服务管理」页按需开启。"
+if [ "$ANY_ENABLED" = 1 ]; then
+  log "已自动启用选定的代理服务，可登录面板「节点信息」或执行 ansgo-admin info 查看连接参数。"
+else
+  log "代理服务未启动，请在面板「服务管理」页按需开启。"
+fi

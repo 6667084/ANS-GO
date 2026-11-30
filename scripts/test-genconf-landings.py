@@ -237,7 +237,8 @@ finally:
         assert by_tag["landing-out-2"]["type"] == "socks"
         sel = by_tag["landing-failover-1"]
         assert sel["type"] == "selector" and sel["outbounds"] == ["landing-out-1", "landing-out-2", "direct"]
-        assert sel["default"] == "landing-out-1" and sel["interrupt_existing_connections"] is False
+        assert sel["default"] == "landing-out-1" and sel["interrupt_exist_connections"] is False
+        assert "interrupt_existing_connections" not in sel
         assert sb_fo["route"]["rules"] == [{"inbound": ["landing-in-1"], "outbound": "landing-failover-1"}]
 
         # A<->B 互备不死循环且不重复生成 outbound
@@ -287,7 +288,8 @@ finally:
         assert by_tag["landing-out-1-fb-1"]["type"] == "shadowsocks" and by_tag["landing-out-1-fb-1"]["password"] == key
         sel = by_tag["landing-failover-1"]
         assert sel["outbounds"] == ["landing-out-1", "landing-out-1-fb-2", "landing-out-1-fb-1"]
-        assert sel["default"] == "landing-out-1" and sel["interrupt_existing_connections"] is False
+        assert sel["default"] == "landing-out-1" and sel["interrupt_exist_connections"] is False
+        assert "interrupt_existing_connections" not in sel
         assert sb_inline["route"]["rules"] == [{"inbound": ["landing-in-1"], "outbound": "landing-failover-1"}]
 
         # 内联转移节点 + direct 终极兜底

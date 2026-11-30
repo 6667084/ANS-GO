@@ -576,7 +576,7 @@ def gen_singbox():
                     "tag": sel_tag,
                     "outbounds": chain,
                     "default": chain[0],
-                    "interrupt_existing_connections": False,
+                    "interrupt_exist_connections": False,
                 })
                 rules.append({"inbound": [in_tag], "outbound": sel_tag})
                 failover_used = True

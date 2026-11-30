@@ -100,6 +100,7 @@ entrypoint_ensure_panel_json(){
   [ -f "$out" ] && return 1
   local title_raw='' URLPATH title_json ip_json tmp
   local pport ssport atport skport nvport
+  local svc_ss svc_at svc_sk svc_nv
   if [ -n "${PANEL_TITLE_ENCODED:-}" ]; then
     title_raw="$(ansgo_pct_decode "${PANEL_TITLE_ENCODED}")"
     title_raw="$(printf '%s' "$title_raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -114,6 +115,10 @@ entrypoint_ensure_panel_json(){
   atport="${RANYTLS_PORT:-${ANYTLS_PORT:-$(_rand_port)}}"
   skport="${RSOCKS_PORT:-${SOCKS_PORT:-$(_rand_port)}}"
   nvport="${RNAIVE_PORT:-${NAIVE_PORT:-$(_rand_port)}}"
+  case "$(printf '%s' "${SVC_SS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_ss="true";; *) svc_ss="false";; esac
+  case "$(printf '%s' "${SVC_ANYTLS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_at="true";; *) svc_at="false";; esac
+  case "$(printf '%s' "${SVC_SOCKS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_sk="true";; *) svc_sk="false";; esac
+  case "$(printf '%s' "${SVC_NAIVE_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in true|1|yes) svc_nv="true";; *) svc_nv="false";; esac
   tmp="${out}.tmp.$$"
   if ! cat > "$tmp" <<EOF
 {
@@ -133,10 +138,10 @@ entrypoint_ensure_panel_json(){
   "naive_port": ${nvport},
   "disguise_panel": "$(ansgo_json_escape "${DISGUISE_PANEL:-proxy:https://example.com}")",
   "disguise_naive": "$(ansgo_json_escape "${DISGUISE_NAIVE:-proxy:https://example.com}")",
-  "svc_ss_enabled": "false",
-  "svc_anytls_enabled": "false",
-  "svc_socks_enabled": "false",
-  "svc_naive_enabled": "false",
+  "svc_ss_enabled": "${svc_ss}",
+  "svc_anytls_enabled": "${svc_at}",
+  "svc_socks_enabled": "${svc_sk}",
+  "svc_naive_enabled": "${svc_nv}",
   "caddy_enable": "$([ "${NO_CADDY:-0}" = 1 ] && echo false || echo true)",
   "cert_mode": "$(ansgo_json_escape "${CERT_MODE}")",
   "cert_dir": "/etc/ssl/ansgo",
@@ -345,6 +350,9 @@ entrypoint_handle_manual_cert(){
   fi
 }
 
+# 清理上次启动遗留的证书状态文件，避免安装器轮询读到陈旧 FAILED 误判。
+rm -f /etc/ansgo-cert.status
+
 if [ "$CERT_MODE" = "manual" ]; then
   entrypoint_handle_manual_cert || exit 1
   # 无论哪种来源，运行路径始终指向卷内副本
@@ -406,17 +414,22 @@ print("SB_NEED=" + ("1" if sb_need else "0"))
 PYSERV
 }
 
-# v1.5.10: --no-caddy 模式 caddy 启停逻辑；v1.5.17/v1.5.26: sing-box 按需启停逻辑
+# v1.5.10: --no-caddy 模式 caddy 启停逻辑；v1.5.17/v1.5.26/v1.7.3: sing-box 与 caddy 按需启停逻辑
+# 注：此处尚未 exec /sbin/init，除调用 systemctl enable/disable 外同步维护 multi-user.target.wants 软链，
+#     确保 systemd 启动后准确拉起（或跳过）各代理服务。
+mkdir -p /etc/systemd/system/multi-user.target.wants
 eval "$(entrypoint_parse_services "$CONF")" || { log "FATAL: 解析 panel.json 服务开关失败"; exit 1; }
 if [ "$NO_CADDY_MODE" = 1 ]; then
   if [ "$NAIVE_ON" = "true" ]; then
-    log "--no-caddy 模式但 naive 已启用：启动 caddy（仅听 naive 端口，不碰 80/443）"
+    log "--no-caddy 模式但 naive 已启用：启用 caddy（仅听 naive 端口，不碰 80/443）"
     systemctl enable caddy.service 2>/dev/null || true
+    ln -sf /etc/systemd/system/caddy.service /etc/systemd/system/multi-user.target.wants/caddy.service
     systemctl reset-failed caddy.service 2>/dev/null || true
     systemctl restart caddy.service 2>/dev/null || true
   else
     log "--no-caddy 模式且 naive 未启用：不启动 caddy（80/443 由 nginx 等接管）"
     systemctl disable caddy.service 2>/dev/null || true
+    rm -f /etc/systemd/system/multi-user.target.wants/caddy.service
     systemctl stop caddy.service 2>/dev/null || true
   fi
 else
@@ -424,16 +437,19 @@ else
   # v1.5.17: 容器重建后 systemd 是全新状态，caddy 之前可能被 disable，需显式 enable
   log "默认模式：启用 caddy（:443 伪装站）"
   systemctl enable caddy.service 2>/dev/null || true
+  ln -sf /etc/systemd/system/caddy.service /etc/systemd/system/multi-user.target.wants/caddy.service
 fi
 
 if [ "$SB_NEED" = 1 ]; then
-  log "检测到启用的 sing-box 服务：enable + restart sing-box"
+  log "检测到启用的 sing-box 服务：enable sing-box"
   systemctl enable sing-box.service 2>/dev/null || true
+  ln -sf /etc/systemd/system/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box.service
   systemctl reset-failed sing-box.service 2>/dev/null || true
   systemctl restart sing-box.service 2>/dev/null || true
 else
   log "无启用的 sing-box 服务：sing-box 保持 disabled（面板内按需安装时再起）"
   systemctl disable sing-box.service 2>/dev/null || true
+  rm -f /etc/systemd/system/multi-user.target.wants/sing-box.service
 fi
 
 # 首次 acme 安装必须拿到有效证书后才算初始化成功；已有有效证书则跳过签发。

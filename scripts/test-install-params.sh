@@ -83,7 +83,26 @@ if printf '%s' "$OUT" | grep -q -- '--panel-title' && ! printf '%s' "$OUT" | gre
 
 HELP="$(bash "$INSTALL" --help 2>&1)"
 if printf '%s' "$HELP" | grep -q -- '--panel-title'; then ok "--help 文档含 --panel-title"; else no "--help 缺 --panel-title"; fi
+if printf '%s' "$HELP" | grep -q -- '--node-info'; then ok "--help 文档含 --node-info"; else no "--help 缺 --node-info"; fi
+if printf '%s' "$HELP" | grep -q -- '--services'; then ok "--help 文档含 --services"; else no "--help 缺 --services"; fi
 if printf '%s' "$HELP" | grep -q -- '--server-ip'; then ok "--help 文档含 --server-ip"; else no "--help 缺 --server-ip"; fi
+
+OUT="$(run_probe --node-info '节点-CN' --server-ip 203.0.113.7)"
+if printf '%s' "$OUT" | grep -q '需 root 运行'; then ok "--node-info 合法值被接受"; else no "--node-info 未被接受"; fi
+OUT="$(run_probe --node-name 'Node-Alias')"
+if printf '%s' "$OUT" | grep -q '需 root 运行'; then ok "--node-name 别名被接受"; else no "--node-name 别名未被接受"; fi
+OUT="$(run_probe --node-info '   ')"
+if printf '%s' "$OUT" | grep -q -- '--node-info/--panel-title'; then ok "--node-info 纯空白被校验拒绝"; else no "--node-info 纯空白未被拒绝"; fi
+OUT="$(run_probe --services anytls,naive)"
+if printf '%s' "$OUT" | grep -q '需 root 运行'; then ok "--services anytls,naive 被接受"; else no "--services anytls,naive 未被接受"; fi
+OUT="$(run_probe --enable-services all)"
+if printf '%s' "$OUT" | grep -q '需 root 运行'; then ok "--enable-services all 被接受"; else no "--enable-services all 未被接受"; fi
+OUT="$(run_probe --services none)"
+if printf '%s' "$OUT" | grep -q '需 root 运行'; then ok "--services none 被接受"; else no "--services none 未被接受"; fi
+OUT="$(run_probe --services unknown_proto)"
+if printf '%s' "$OUT" | grep -q -- '--services'; then ok "--services 未知服务名被校验拒绝"; else no "--services 未知服务名未被拒绝"; fi
+OUT="$(run_probe --services none,ss)"
+if printf '%s' "$OUT" | grep -q -- '--services'; then ok "--services none,ss 冲突组合被拒绝"; else no "--services none,ss 冲突组合未被拒绝"; fi
 
 OUT="$(run_probe --dynu-client-id legacy-cid --dynu-secret legacy-sec)"
 if printf '%s' "$OUT" | grep -q '需 root 运行'; then ok "[回归] 旧 OAuth CLI 参数（--dynu-client-id/--dynu-secret）仍兼容"; else no "旧 OAuth CLI 参数被拒绝"; fi
@@ -127,10 +146,58 @@ else
 fi
 
 echo "== G2 可测函数可提取（fnname(){ ... 顶格} 约定）=="
-for FN in ansgo_json_escape ansgo_pct_encode ansgo_ip_check ansgo_verify_elf metal_ensure_panel_json docker_gen_ansgo_env; do
+for FN in ansgo_json_escape ansgo_pct_encode ansgo_ip_check ansgo_verify_elf resolve_install_services metal_ensure_panel_json docker_gen_ansgo_env; do
   DEF="$(extract_fn "$INSTALL" "$FN")"
   if [ -n "$DEF" ] && printf '%s' "$DEF" | tail -1 | grep -q '^}$'; then ok "install.sh 可提取函数 ${FN}"; else no "install.sh 无法提取函数 ${FN}（不存在或格式不符）"; fi
 done
+
+echo "== G2.2 安装期服务自动启用解析（resolve_install_services）=="
+if eval "$(extract_fn "$INSTALL" resolve_install_services)" 2>/dev/null && command -v resolve_install_services >/dev/null; then
+  err(){ :; }
+  SERVICES_IN="" _CLI_SS=0 _CLI_ANYTLS=0 _CLI_SOCKS=0 _CLI_NAIVE=0 resolve_install_services
+  if [ "$SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE" = "false:false:false:false" ]; then
+    ok "未指定任何服务参数时默认全部关闭（兼容最小化安装）"
+  else
+    no "最小化安装服务开关异常: $SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE"
+  fi
+  SERVICES_IN="" _CLI_SS=0 _CLI_ANYTLS=1 _CLI_SOCKS=0 _CLI_NAIVE=1 resolve_install_services
+  if [ "$SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE" = "false:true:false:true" ]; then
+    ok "仅传 AnyTLS + Naive 参数时自动启用对应两项服务"
+  else
+    no "部分服务推断异常: $SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE"
+  fi
+  SERVICES_IN="" _CLI_SS=1 _CLI_ANYTLS=1 _CLI_SOCKS=1 _CLI_NAIVE=1 resolve_install_services
+  if [ "$SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE" = "true:true:true:true" ]; then
+    ok "四项服务均传参时全部自动启用"
+  else
+    no "四项服务推断异常: $SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE"
+  fi
+  SERVICES_IN="SS, socks5" _CLI_SS=0 _CLI_ANYTLS=1 _CLI_SOCKS=0 _CLI_NAIVE=1 resolve_install_services
+  if [ "$SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE" = "true:false:true:false" ]; then
+    ok "显式 --services 覆盖隐式参数推断（大小写与别名兼容）"
+  else
+    no "显式 --services 覆盖异常: $SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE"
+  fi
+  SERVICES_IN="none" _CLI_SS=1 _CLI_ANYTLS=1 _CLI_SOCKS=1 _CLI_NAIVE=1 resolve_install_services
+  if [ "$SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE" = "false:false:false:false" ]; then
+    ok "--services none 显式关闭全部服务"
+  else
+    no "--services none 结果异常"
+  fi
+  SERVICES_IN="all" _CLI_SS=0 _CLI_ANYTLS=0 _CLI_SOCKS=0 _CLI_NAIVE=0 resolve_install_services
+  if [ "$SVC_SS_ENABLE:$SVC_ANYTLS_ENABLE:$SVC_SOCKS_ENABLE:$SVC_NAIVE_ENABLE" = "true:true:true:true" ]; then
+    ok "--services all 显式启用全部服务"
+  else
+    no "--services all 结果异常"
+  fi
+  if SERVICES_IN="badsvc" resolve_install_services; then
+    no "未知服务名未被 resolve_install_services 拒绝"
+  else
+    ok "未知服务名被 resolve_install_services 拒绝"
+  fi
+else
+  no "resolve_install_services 不可用，G2.2 全组跳过"
+fi
 
 echo "== G2.5 IP 严格校验（ansgo_ip_check：python ipaddress 优先 / 无 python shell 兜底）=="
 if eval "$(extract_fn "$INSTALL" ansgo_ip_check)" 2>/dev/null && command -v ansgo_ip_check >/dev/null; then
@@ -236,6 +303,16 @@ assert json.load(open('$J'))['panel_title']=='NodeB'
     no "非法 JSON 未被拦截（rc=${BRC}，文件存在：$([ -f "$J2" ] && echo yes || echo no)）"
   fi
 
+  # 自动启用服务写入 panel.json（v1.7.3）
+  J="$TMP/panel-svcs.json"
+  PANEL_TITLE_IN='Node-Auto' SERVER_IP_IN='' SVC_SS_ENABLE=true SVC_ANYTLS_ENABLE=true SVC_SOCKS_ENABLE=false SVC_NAIVE_ENABLE=true metal_ensure_panel_json "$J"
+  if python3 -c "
+import json
+c=json.load(open('$J'))
+assert c['svc_ss_enabled']=='true' and c['svc_anytls_enabled']=='true'
+assert c['svc_socks_enabled']=='false' and c['svc_naive_enabled']=='true'
+" 2>/dev/null; then ok "metal_ensure_panel_json 正确写入选定自动启用服务开关"; else no "metal_ensure_panel_json 未正确写入服务开关"; fi
+
   # 转义防御：绕过 CLI 校验的注入值（模拟 env 来历不明）也不能破坏 JSON
   J="$TMP/panel4.json"
   PANEL_TITLE_IN='x"y\z' SERVER_IP_IN='' metal_ensure_panel_json "$J"
@@ -265,8 +342,16 @@ if eval "$(extract_fn "$INSTALL" ansgo_pct_encode)" 2>/dev/null && eval "$(extra
   # 标题含全套危险字符（$ # 引号 反斜杠 反引号 空格 % 中文）——可读值作为唯一输入
   TITLE_TEST='节点 A（京 $100% #tag "q" '\''sq'\'' \b `tick`'
   E="$TMP/ansgo.env"
-  PANEL_TITLE_IN="$TITLE_TEST" SERVER_IP_IN='203.0.113.7' docker_gen_ansgo_env "$E"
+  PANEL_TITLE_IN="$TITLE_TEST" SERVER_IP_IN='203.0.113.7' \
+    SVC_SS_ENABLE=true SVC_ANYTLS_ENABLE=true SVC_SOCKS_ENABLE=false SVC_NAIVE_ENABLE=true \
+    docker_gen_ansgo_env "$E"
   if [ -s "$E" ]; then ok "ansgo.env 生成成功"; else no "ansgo.env 未生成"; fi
+  if grep -qx 'SVC_SS_ENABLED=true' "$E" && grep -qx 'SVC_ANYTLS_ENABLED=true' "$E" && \
+     grep -qx 'SVC_SOCKS_ENABLED=false' "$E" && grep -qx 'SVC_NAIVE_ENABLED=true' "$E"; then
+    ok "ansgo.env 正确透传 SVC_*_ENABLED 自动启用服务开关"
+  else
+    no "ansgo.env 缺失或错误透传 SVC_*_ENABLED"
+  fi
   EXPECT_ENC="$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$TITLE_TEST")"
   # 语义断言 1：env 写入 ENCODED 键（明确编码语义），不再写明文 PANEL_TITLE_IN
   if grep -qx "PANEL_TITLE_ENCODED=${EXPECT_ENC}" "$E" && ! grep -q '^PANEL_TITLE_IN=' "$E"; then
@@ -341,6 +426,18 @@ if [ -s "$TMP/ansgo.env" ]; then
   fi
 else
   no "G5 未生成 ansgo.env，G6 跳过"
+fi
+
+echo "== G7 安装后输出与降级容错结构检查 =="
+if grep -q 'EXPIRED\*)' "$INSTALL" && grep -q 'ProxyHandler({})' "$INSTALL" && grep -q '本次生成的面板登录信息' "$INSTALL"; then
+  ok "Docker 安装轮询支持降级启动、免代理探测并在失败时也输出面板登录信息"
+else
+  no "Docker 安装轮询缺少降级/免代理/失败凭证输出保护"
+fi
+if grep -q 'ACTUAL_SB_NEED' "$INSTALL" && grep -q 'systemctl restart sing-box' "$INSTALL"; then
+  ok "裸金属安装支持自动启用并启动选定的 sing-box / caddy 服务"
+else
+  no "裸金属安装缺少自动启动选定服务的逻辑"
 fi
 
 echo
