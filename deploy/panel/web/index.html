@@ -80,7 +80,7 @@ body {
 
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: 20px; font-weight: 600; letter-spacing: -.02em; line-height: 1.3; }
-h2 { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+h2 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 h3 { font-size: 14px; font-weight: 600; }
 code, pre, .mono { font-family: var(--mono); }
 .muted, .help { color: var(--muted); }
@@ -166,6 +166,23 @@ svg {
 .sub-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .sub-title { font-size: 12px; font-weight: 600; color: var(--muted); }
 .dimmed { opacity: .48; transition: opacity .15s; }
+.section-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -6px 0 14px; }
+.section-nav button { min-height: 28px; padding: 3px 10px; font-size: 12px; border-radius: 999px; }
+.group-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; padding: 4px 2px 0; flex-wrap: wrap; }
+.group-head-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.summary-quick { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.summary-quick button { min-height: 26px; padding: 2px 8px; font-size: 12px; }
+.panel[open] > summary .summary-quick { display: none; }
+.node-conn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+}
+.node-conn .uri-box { background: var(--surface); }
 .failover-sec { display: flex; flex-direction: column; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
 .failover-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .failover-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -237,6 +254,11 @@ svg {
   background: var(--surface);
   font-size: 13px;
   overflow-wrap: anywhere;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 .notice.warning { border-left-color: var(--warn); }
 
@@ -360,7 +382,7 @@ body.narrow .workspace { --side: 60px; }
 .mobile-menu, .mobile-close { display: none; }
 
 .content { max-width: 980px; margin: 0 auto; padding: 28px 28px 64px; min-width: 0; }
-.page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
 .fold-tools { display: flex; gap: 2px; flex-shrink: 0; }
 .fold-tools button { font-size: 12px; min-height: 28px; padding: 4px 8px; }
 .sections { display: flex; flex-direction: column; gap: 12px; }
@@ -400,7 +422,7 @@ body.narrow .workspace { --side: 60px; }
 .panel-body { border-top: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
 .dirty { color: var(--warn); font-size: 11px; font-weight: 500; white-space: nowrap; }
 
-/* Hairline metrics strip (no card-inside-card) */
+/* Hairline metrics strip */
 .metrics-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -412,18 +434,12 @@ body.narrow .workspace { --side: 60px; }
 }
 .stat { background: var(--surface); padding: 14px 16px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .stat-label { font-size: 12px; color: var(--muted); }
-.stat-value { font-size: 22px; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; overflow-wrap: anywhere; }
-.stat small { font: 11px var(--mono); color: var(--muted); }
-
-/* Flat service rows in dashboard */
-.service-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-sm); overflow: hidden; }
-.service-cell { background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.service-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.service-port { font: 12px var(--mono); color: var(--muted); }
+.stat-value { font-size: 20px; font-weight: 600; letter-spacing: -.02em; line-height: 1.25; overflow-wrap: anywhere; }
+.stat small { font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 
 /* Key-value data list */
 .data-list { margin: 0; display: grid; grid-template-columns: 132px minmax(0, 1fr); font-size: 13px; }
-.data-list dt, .data-list dd { margin: 0; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.data-list dt, .data-list dd { margin: 0; padding: 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .data-list dt:last-of-type, .data-list dd:last-of-type { border-bottom: 0; }
 .data-list dt { color: var(--muted); }
 .data-list dd { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -573,9 +589,10 @@ textarea.json-input:focus { border-color: var(--text); outline: none; }
 .check-item-sub { font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
 .check-group-desc { border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12px; color: var(--muted); }
 .transfer-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
-.warn-list, .err-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.warn-list, .err-list, .impact-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .warn-list { color: var(--warn); }
 .err-list { color: var(--bad); }
+.impact-list { color: var(--muted); }
 
 .empty { padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: var(--r); }
 .loading { padding: 32px 0; color: var(--muted); font-size: 13px; }
@@ -646,7 +663,8 @@ textarea.json-input:focus { border-color: var(--text); outline: none; }
   .mobile-close { position: absolute; right: 10px; top: 14px; }
   .topbar { padding: 0 14px; }
   .content { padding: 20px 14px 48px; }
-  .grid, .service-grid, .metrics-strip, .check-items { grid-template-columns: minmax(0, 1fr); }
+  .grid, .metrics-strip, .check-items { grid-template-columns: minmax(0, 1fr); }
+  .summary-quick { display: none; }
   .panel > summary { padding: 12px 14px; gap: 8px; }
   .panel-body { padding: 14px; }
   .data-list { grid-template-columns: 96px minmax(0, 1fr); }
@@ -686,7 +704,7 @@ textarea.json-input:focus { border-color: var(--text); outline: none; }
  <div class="drawer-backdrop" id="sidebarOverlay" hidden></div>
  <div class="workspace">
   <header class="topbar">
-   <div class="breadcrumb"><button id="menuBtn" class="quiet mobile-menu" aria-label="打开导航" aria-expanded="false"></button><strong id="crumb">仪表盘</strong></div>
+   <div class="breadcrumb"><button id="menuBtn" class="quiet mobile-menu" aria-label="打开导航" aria-expanded="false"></button><strong id="crumb">节点与服务</strong></div>
    <div class="top-actions"><span id="topuser"></span><span id="panelDot" class="dot" role="status" aria-label="面板状态加载中" title="面板状态加载中"></span><button id="themeBtn" class="quiet" aria-label="切换明暗主题"></button><button id="logoutBtn" class="quiet">退出</button></div>
   </header>
   <main class="content" id="content" tabindex="-1"></main>
@@ -700,14 +718,17 @@ textarea.json-input:focus { border-color: var(--text); outline: none; }
 const $ = s => document.querySelector(s);
 
 const state = {
-  tab: 'dash',
+  tab: 'nodes',
   seq: 0,
+  authEpoch: 0,
   authed: false,
   resume: false,
   deployMode: null,
   forms: new Set(),
+  busyOps: 0,
   landings: new Map(),
   landingList: [],
+  failoverCatalogVersion: 0,
   services: new Map(),
   upgrading: false,
   upgradeTimer: null,
@@ -715,21 +736,46 @@ const state = {
   upgradeMessage: '尚未启动升级',
   dashboard: null,
   dashboardAt: 0,
+  dashboardGen: 0,
+  dashboardPromise: null,
+  dashboardPromiseGen: -1,
   landingCreate: null,
+  serviceCreate: null,
+  cert: null,
   transfer: null,
+  selectLogTarget: null,
+  refreshNodesOverviewCounts: null,
 };
 
 const pages = {
-  dash: ['仪表盘', 'grid'],
-  node: ['节点信息', 'globe'],
-  mgmt: ['服务管理', 'server'],
-  landing: ['落地服务', 'route'],
-  cert: ['证书管理', 'shield'],
-  notify: ['消息提醒', 'bell'],
-  transfer: ['导入导出', 'transfer'],
+  nodes: ['节点与服务', 'server'],
+  panel: ['面板与证书', 'shield'],
   system: ['系统维护', 'tool'],
-  set: ['面板设置', 'settings'],
-  log: ['运行日志', 'terminal'],
+};
+
+const tabAliases = {
+  dash: 'nodes',
+  node: 'nodes',
+  mgmt: 'nodes',
+  svc: 'nodes',
+  install: 'nodes',
+  port: 'nodes',
+  key: 'nodes',
+  landing: 'nodes',
+  cert: 'panel',
+  set: 'panel',
+  notify: 'system',
+  transfer: 'system',
+  log: 'system',
+};
+
+const aliasAnchors = {
+  landing: 'sec-landings',
+  cert: 'sec-cert',
+  set: 'sec-access',
+  notify: 'sec-notify',
+  transfer: 'sec-transfer',
+  log: 'sec-logs',
 };
 
 const serviceNames = {
@@ -740,16 +786,9 @@ const serviceNames = {
 };
 
 const paths = {
-  grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
-  globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M3 12h18 M12 3c5 5 5 13 0 18 M12 3c-5 5-5 13 0 18',
   server: 'M3 4h18v6H3z M3 14h18v6H3z M7 7h.01 M7 17h.01',
-  route: 'M5 3v12a4 4 0 0 0 4 4h10 M15 15l4 4-4 4 M5 8h10a4 4 0 0 0 4-4',
   shield: 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M8 12l3 3 5-6',
-  bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.7 21a2 2 0 0 1-3.4 0',
-  transfer: 'M7 16V4 M3 8l4-4 4 4 M17 8v12 M21 16l-4 4-4-4',
   tool: 'M14 5a5 5 0 0 0 5 6l-9 9a3 3 0 0 1-4-4l9-9a5 5 0 0 0-1-2 M16 3l-1 4 3 2 4-1',
-  settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M9 3h6l1 4 4 1 1 7-4 1-2 5H9l-1-4-4-1-1-7 4-1z',
-  terminal: 'M4 5h16v14H4z M7 9l3 3-3 3 M13 15h4',
   menu: 'M4 6h16 M4 12h16 M4 18h16',
   chevron: 'M14 5l-7 7 7 7',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M5 19l1-1 M18 6l1-1',
@@ -785,12 +824,45 @@ function button(label, fn, cls = '', ico) {
   return b;
 }
 
+function plainButton(label, fn, cls = '', title = '') {
+  const b = el('button', cls, label);
+  b.type = 'button';
+  if (title) {
+    b.title = title;
+    b.setAttribute('aria-label', title);
+  }
+  b.addEventListener('click', () => fn(b));
+  return b;
+}
+
+function summaryButton(label, fn, cls = 'secondary', title = '') {
+  const b = el('button', cls, label);
+  b.type = 'button';
+  if (title) {
+    b.title = title;
+    b.setAttribute('aria-label', title);
+  }
+  b.addEventListener('click', e => {
+    e.preventDefault?.();
+    e.stopPropagation?.();
+    run(b, () => fn(b));
+  });
+  return b;
+}
+
 function note(text, kind = '') { return el('div', kind ? 'notice ' + kind : 'notice', text); }
 function badge(text, kind = '') { return el('span', kind ? 'badge ' + kind : 'badge', text); }
 function help(text) { return el('p', 'help', text); }
 function stored(k, fallback) { try { return localStorage.getItem(k) ?? fallback; } catch { return fallback; } }
 function remember(k, v) { try { localStorage.setItem(k, v); } catch {} }
-function invalidateDashboard() { state.dashboard = null; state.dashboardAt = 0; }
+
+function invalidateDashboard() {
+  state.dashboardGen++;
+  state.dashboard = null;
+  state.dashboardAt = 0;
+  state.dashboardPromise = null;
+  state.dashboardPromiseGen = -1;
+}
 
 function toast(message) {
   const t = $('#toast');
@@ -807,17 +879,29 @@ function errorText(j, status) {
 }
 
 async function api(path, options = {}) {
-  const { quiet = false, dataError = false, ...opts } = options;
+  const { quiet = false, dataError = false, timeoutMs = 0, ...opts } = options;
+  const reqEpoch = state.authEpoch;
+  let controller = null;
+  let timer = null;
+  if (timeoutMs > 0 && typeof AbortController === 'function') {
+    controller = new AbortController();
+    opts.signal = controller.signal;
+    timer = setTimeout(() => controller.abort(), timeoutMs);
+  }
   try {
     const r = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
     const text = await r.text();
     let j;
     try { j = JSON.parse(text); } catch { j = null; }
     if (r.status === 401) {
-      showLogin(true);
+      // 仅当本次请求属于当前登录代次时触发登出，避免旧会话迟到 401 踢出刚重新登录的会话
+      if (path !== 'api/login' && reqEpoch === state.authEpoch && state.authed) {
+        showLogin(true);
+      }
       const e = new Error(path === 'api/login' ? (j?.error || '账号或密码错误') : '会话已过期，请重新登录；未保存内容暂留本页。');
       e.status = 401;
       e.data = j;
+      e.staleAuth = reqEpoch !== state.authEpoch;
       throw e;
     }
     if (!j || typeof j !== 'object' || Array.isArray(j)) {
@@ -831,11 +915,17 @@ async function api(path, options = {}) {
     }
     return j;
   } catch (e) {
-    if (!quiet) {
+    if (e?.name === 'AbortError') {
+      e = new Error('请求超时');
+      e.timeout = true;
+    }
+    if (!quiet && !e.staleAuth) {
       toast(e.message || '网络请求失败');
       e.toasted = true;
     }
     throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -849,7 +939,7 @@ async function run(b, fn) {
   try {
     return await fn();
   } catch (e) {
-    if (!e.toasted && !e.status) toast(e.message || '操作失败');
+    if (!e.toasted && !e.status && !e.staleAuth) toast(e.message || '操作失败');
   } finally {
     delete b.dataset.busy;
     b.disabled = b === state.upgradeButton && state.upgrading;
@@ -915,6 +1005,10 @@ function randKey(method) {
 
 function randPort() {
   const used = new Set((state.landingList || []).map(l => Number(l.port)).filter(Boolean));
+  for (const s of state.services.values()) {
+    const p = Number(s?.inputs?.port?.value);
+    if (p) used.add(p);
+  }
   for (let i = 0; i < 32; i++) {
     const b = crypto.getRandomValues(new Uint8Array(2));
     const p = 10000 + (((b[0] << 8) | b[1]) % 55536);
@@ -926,7 +1020,12 @@ function randPort() {
 function decodeBase64Flexible(s) {
   const norm = String(s || '').trim().replace(/-/g, '+').replace(/_/g, '/');
   const pad = norm.length % 4 ? '='.repeat(4 - (norm.length % 4)) : '';
-  return atob(norm + pad);
+  const bin = atob(norm + pad);
+  if (typeof TextDecoder === 'function') {
+    const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  }
+  return bin;
 }
 
 function splitHostPort(hostport) {
@@ -1012,9 +1111,9 @@ function createURIImport(onParsed) {
   const apply = () => {
     try {
       const parsed = parseRemoteURI(inp.value);
-      onParsed(parsed);
       inp.value = '';
       bar.hidden = true;
+      onParsed(parsed);
       toast('已从 URI 填入（' + (parsed.type === 'socks' ? 'SOCKS5' : 'Shadowsocks') + '）');
     } catch (e) {
       toast(e.message || 'URI 解析失败');
@@ -1026,7 +1125,11 @@ function createURIImport(onParsed) {
       apply();
     }
   });
-  bar.append(inp, plainButton('解析填入', apply, 'secondary'), plainButton('取消', () => { bar.hidden = true; }, 'quiet'));
+  bar.append(inp, plainButton('解析填入', apply, 'secondary'), plainButton('取消', () => {
+    inp.value = '';
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    bar.hidden = true;
+  }, 'quiet'));
   const toggleBtn = plainButton('导入 URI', () => {
     bar.hidden = !bar.hidden;
     if (!bar.hidden) inp.focus();
@@ -1040,10 +1143,22 @@ function validPort(value) {
   return n;
 }
 
+function validateClientURLPath(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return;
+  if (/[?#\\%\s\x00-\x1f\x7f]/.test(v) || v.includes('//')) {
+    throw new Error('URL 路径不能包含 ?、#、%、空格、反斜杠或连续斜杠');
+  }
+  const segs = v.split('/').filter(Boolean);
+  if (segs.some(seg => seg === '.' || seg === '..' || !/^[A-Za-z0-9._~-]+$/.test(seg))) {
+    throw new Error('URL 路径段包含非法字符（不支持 .、.. 或特殊符号）');
+  }
+}
+
 function fold(key, title, subtitle = '', options = {}) {
   const d = el('details', 'panel');
   d.dataset.fold = key;
-  d.open = stored('ansgo_fold:' + key, options.open ? 'open' : 'closed') === 'open';
+  d.open = options.forceOpen ? true : (stored('ansgo_fold:' + key, options.open ? 'open' : 'closed') === 'open');
   const summary = el('summary');
   const titleWrap = el('span', 'panel-title');
   const name = el('strong', '', title);
@@ -1051,7 +1166,9 @@ function fold(key, title, subtitle = '', options = {}) {
   const mark = el('span', 'dirty', '未保存');
   mark.hidden = true;
   titleWrap.append(name, sub);
-  summary.append(titleWrap, mark);
+  summary.append(titleWrap);
+  if (options.quick) summary.append(options.quick);
+  summary.append(mark);
   if (options.badge) summary.append(options.badge);
   const body = el('div', 'panel-body');
   d.append(summary, body);
@@ -1082,12 +1199,21 @@ function watchForm(root, inputs, mark, onChange) {
 }
 
 function dirtyForms() { return [...state.forms].some(f => f.root.isConnected && f.dirty()); }
-function busyForms() { return [...state.forms].some(f => f.root.isConnected && f.busy); }
+function busyForms() { return state.busyOps > 0 || [...state.forms].some(f => f.root.isConnected && f.busy); }
 
-async function formAction(form, fn) {
+async function withBusyOp(fn) {
+  state.busyOps++;
+  try {
+    return await fn();
+  } finally {
+    state.busyOps = Math.max(0, state.busyOps - 1);
+  }
+}
+
+async function formAction(form, fn, afterUnlock = null) {
   if (form.busy) return;
   form.busy = true;
-  const controls = [...form.root.querySelectorAll('button,input,select')];
+  const controls = [...form.root.querySelectorAll('button,input,select,textarea')];
   const disabled = controls.map(c => c.disabled);
   controls.forEach(c => { c.disabled = true; });
   try {
@@ -1095,6 +1221,7 @@ async function formAction(form, fn) {
   } finally {
     controls.forEach((c, i) => { c.disabled = disabled[i]; });
     form.busy = false;
+    if (afterUnlock) afterUnlock();
   }
 }
 
@@ -1118,8 +1245,10 @@ async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
     toast('已复制到剪贴板');
+    return true;
   } catch {
     toast('复制失败，请手动选择文本复制');
+    return false;
   }
 }
 
@@ -1157,10 +1286,27 @@ function certDetails(c = {}) {
 }
 
 function serviceStatus(enabled, active) {
-  return !enabled ? badge('未安装') : active === 'active' ? badge('运行中', 'good') : badge(active === 'failed' ? '运行异常' : '已停止', active === 'failed' ? 'bad' : 'warning');
+  return !enabled ? badge('已停用') : active === 'active' ? badge('运行中', 'good') : badge(active === 'failed' ? '运行异常' : '已停止', active === 'failed' ? 'bad' : 'warning');
 }
 
-function pageShell(tab, showFoldTools = true) {
+function jumpToSection(anchor) {
+  if (!anchor) return;
+  const target = document.getElementById(anchor) || $('#content').querySelector('[data-fold="' + anchor + '"]');
+  if (!target) return;
+  if (target.tagName === 'DETAILS') {
+    target.open = true;
+    if (target.dataset.fold) remember('ansgo_fold:' + target.dataset.fold, 'open');
+  } else {
+    const firstPanel = target.querySelector('details.panel');
+    if (firstPanel && !firstPanel.open) {
+      firstPanel.open = true;
+      if (firstPanel.dataset.fold) remember('ansgo_fold:' + firstPanel.dataset.fold, 'open');
+    }
+  }
+  target.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+}
+
+function pageShell(tab, showFoldTools = true, anchors = []) {
   const info = pages[tab];
   const head = el('div', 'page-head');
   head.append(el('h1', '', info[0]));
@@ -1172,17 +1318,48 @@ function pageShell(tab, showFoldTools = true) {
           d.open = open;
           remember('ansgo_fold:' + d.dataset.fold, open ? 'open' : 'closed');
         }
+        if (open) {
+          for (const entry of [...state.landings.values(), ...(state.landingCreate ? [state.landingCreate] : [])]) {
+            ensureFailoverSelectOptions(entry);
+          }
+        }
       }, 'quiet'));
     }
     head.append(tools);
   }
+  const nodes = [head];
+  if (anchors.length) {
+    const navBar = el('div', 'section-nav');
+    for (const item of anchors) {
+      if (item.onClick) {
+        navBar.append(button(item.label, item.onClick, item.cls || 'secondary'));
+      } else {
+        navBar.append(plainButton(item.label, () => jumpToSection(item.id), 'secondary'));
+      }
+    }
+    nodes.push(navBar);
+  }
   const sections = el('div', 'sections');
-  $('#content').replaceChildren(head, sections);
+  nodes.push(sections);
+  $('#content').replaceChildren(...nodes);
   return sections;
+}
+
+function sectionGroup(id, title, badgeNode = null) {
+  const wrap = el('div', 'stack');
+  wrap.id = id;
+  const head = el('div', 'group-head');
+  const left = el('div', 'group-head-left');
+  left.append(el('h2', '', title));
+  if (badgeNode) left.append(badgeNode);
+  head.append(left);
+  wrap.append(head);
+  return { wrap, head, left };
 }
 
 function showLogin(expired = false) {
   state.authed = false;
+  state.authEpoch++;
   state.seq++;
   state.resume = expired;
   $('#login').hidden = false;
@@ -1204,11 +1381,13 @@ async function checkAuth() {
     $('#verTag').textContent = 'v' + String(a.version || '-').replace(/^v/, '');
     if (!a.authed) { showLogin(); return; }
     state.authed = true;
+    state.authEpoch++;
+    if (a.deploy_mode) state.deployMode = a.deploy_mode;
     $('#topuser').textContent = a.user || 'admin';
     $('#login').hidden = true;
     $('#app').hidden = false;
-    await showTab('dash', { force: true });
-    api('api/settings').then(s => { document.title = panelDisplayTitle(s.panel_title); }).catch(() => {});
+    await showTab('nodes', { force: true });
+    api('api/settings', { quiet: true }).then(s => { document.title = panelDisplayTitle(s.panel_title); }).catch(() => {});
   } catch {
     showLogin();
   }
@@ -1217,11 +1396,13 @@ async function checkAuth() {
 async function doLogin() {
   try {
     await post('login', { user: $('#lu').value.trim(), pass: $('#lp').value });
+    state.authEpoch++;
     const a = await api('api/auth');
     if (!a.authed) throw new Error('登录状态未生效，请检查 Cookie 设置');
     $('#topuser').textContent = a.user || $('#lu').value;
     $('#verTag').textContent = 'v' + String(a.version || '-').replace(/^v/, '');
     state.authed = true;
+    if (a.deploy_mode) state.deployMode = a.deploy_mode;
     $('#login').hidden = true;
     $('#app').hidden = false;
     $('#lp').value = '';
@@ -1231,9 +1412,9 @@ async function doLogin() {
       refreshPanelDot();
       if (state.upgrading) pollUpgrade();
     } else {
-      await showTab(resume ? state.tab : 'dash', { force: true });
+      await showTab(resume ? state.tab : 'nodes', { force: true });
     }
-    api('api/settings').then(s => { document.title = panelDisplayTitle(s.panel_title); }).catch(() => {});
+    api('api/settings', { quiet: true }).then(s => { document.title = panelDisplayTitle(s.panel_title); }).catch(() => {});
   } catch (e) {
     $('#lerr').textContent = e.message;
   }
@@ -1264,15 +1445,9 @@ function setCollapsed(v) {
 }
 
 const themeMedia = window.matchMedia?.('(prefers-color-scheme: light)');
-function systemTheme() {
-  return themeMedia?.matches ? 'light' : 'dark';
-}
-function normalizeThemeMode(v) {
-  return v === 'light' || v === 'dark' || v === 'system' ? v : 'system';
-}
-function currentThemeMode() {
-  return normalizeThemeMode(stored('ansgo_theme', 'system'));
-}
+function systemTheme() { return themeMedia?.matches ? 'light' : 'dark'; }
+function normalizeThemeMode(v) { return v === 'light' || v === 'dark' || v === 'system' ? v : 'system'; }
+function currentThemeMode() { return normalizeThemeMode(stored('ansgo_theme', 'system')); }
 function applyTheme(mode) {
   const m = normalizeThemeMode(mode);
   const effective = m === 'system' ? systemTheme() : m;
@@ -1297,13 +1472,26 @@ function toggleTheme() {
   applyTheme(next);
 }
 
-async function dashboard() {
-  if (state.dashboard && Date.now() - state.dashboardAt < 3000) return state.dashboard;
-  const d = await api('api/dashboard');
-  state.dashboard = d;
-  state.dashboardAt = Date.now();
-  updatePanelDot(d);
-  return d;
+async function dashboard(force = false) {
+  if (!force && state.dashboard && Date.now() - state.dashboardAt < 3000) return state.dashboard;
+  if (!force && state.dashboardPromise && state.dashboardPromiseGen === state.dashboardGen) {
+    return state.dashboardPromise;
+  }
+  const gen = state.dashboardGen;
+  const p = api('api/dashboard').then(d => {
+    if (gen === state.dashboardGen) {
+      state.dashboard = d;
+      state.dashboardAt = Date.now();
+      if (d.deploy_mode) state.deployMode = d.deploy_mode;
+      updatePanelDot(d);
+    }
+    return d;
+  }).finally(() => {
+    if (state.dashboardPromise === p) state.dashboardPromise = null;
+  });
+  state.dashboardPromise = p;
+  state.dashboardPromiseGen = gen;
+  return p;
 }
 
 function updatePanelDot(d) {
@@ -1326,8 +1514,21 @@ async function refreshPanelDot() {
 }
 
 async function showTab(tab, options = {}) {
-  tab = ({ svc: 'mgmt', install: 'mgmt', port: 'mgmt', key: 'mgmt' })[tab] || tab;
-  if (!pages[tab]) tab = 'dash';
+  const origTab = tab;
+  tab = tabAliases[tab] || tab;
+  if (!pages[tab]) tab = 'nodes';
+  const anchor = options.anchor || aliasAnchors[origTab] || '';
+  const hasContent = Boolean($('#content').querySelector('.sections'));
+
+  // 点击当前已激活标签且非强制/主动刷新时，跳过重建 DOM，仅处理页内定位
+  if (!options.force && !options.refresh && state.tab === tab && hasContent) {
+    closeSidebar();
+    if (options.logTarget && state.selectLogTarget) {
+      state.selectLogTarget(options.logTarget, true);
+    }
+    if (anchor) jumpToSection(anchor);
+    return;
+  }
   if (!options.force && busyForms()) { toast('配置正在应用，请完成后再切换页面'); return; }
   if (!options.force && dirtyForms() && !confirm('有未保存修改，离开此页会放弃这些修改。继续？')) return;
   state.tab = tab;
@@ -1346,47 +1547,74 @@ async function showTab(tab, options = {}) {
   state.landingCreate = null;
   state.services.clear();
   state.serviceCreate = null;
+  state.cert = null;
   state.transfer = null;
+  state.selectLogTarget = null;
+  state.refreshNodesOverviewCounts = null;
   try {
     const result = await ({
-      dash: async () => ({ d: await dashboard() }),
-      node: async () => ({ n: await api('api/node') }),
-      mgmt: async () => { const [d, n, info] = await Promise.all([dashboard(), api('api/node'), api('api/system/info')]); return { d, n, info }; },
-      landing: async () => api('api/landings'),
-      cert: async () => { const [c, cfg] = await Promise.all([api('api/cert', { dataError: true }), api('api/cert/config')]); return { c, cfg }; },
-      notify: async () => api('api/notify'),
-      transfer: async () => api('api/config/overview'),
-      set: async () => api('api/settings'),
-      log: async () => ({}),
-      system: async () => { const [info, settings, status] = await Promise.all([api('api/system/info'), api('api/settings'), api('api/system/upgrade-status')]); return { info, settings, status }; },
+      nodes: async () => {
+        const [d, n, l] = await Promise.all([dashboard(Boolean(options.refresh)), api('api/node'), api('api/landings')]);
+        return { d, n, l };
+      },
+      panel: async () => {
+        const [s, c, cfg] = await Promise.all([api('api/settings'), api('api/cert', { dataError: true }), api('api/cert/config')]);
+        return { s, c, cfg };
+      },
+      system: async () => {
+        const [info, settings, status, notify, overview] = await Promise.all([
+          api('api/system/info'),
+          api('api/settings'),
+          api('api/system/upgrade-status'),
+          api('api/notify'),
+          api('api/config/overview'),
+        ]);
+        return { info, settings, status, notify, overview };
+      },
     })[tab]();
     if (seq !== state.seq || !state.authed) return;
-    const root = pageShell(tab, tab !== 'log');
+    const anchors = ({
+      nodes: [
+        { label: '运行概况', id: 'sec-overview' },
+        { label: '代理服务', id: 'sec-services' },
+        { label: '落地服务', id: 'sec-landings' },
+        { label: '刷新状态', cls: 'quiet', onClick: () => { invalidateDashboard(); return showTab('nodes', { force: false, refresh: true }); } },
+      ],
+      panel: [
+        { label: '访问与安全', id: 'sec-access' },
+        { label: '网络与伪装', id: 'sec-network' },
+        { label: 'TLS 证书', id: 'sec-cert' },
+      ],
+      system: [
+        { label: '资源与升级', id: 'sec-upgrade' },
+        { label: '消息提醒', id: 'sec-notify' },
+        { label: '导入导出', id: 'sec-transfer' },
+        { label: '运行日志', id: 'sec-logs' },
+      ],
+    })[tab] || [];
+    const root = pageShell(tab, true, anchors);
     ({
-      dash: renderDash,
-      node: renderNode,
-      mgmt: renderMgmt,
-      landing: renderLanding,
-      cert: renderCert,
-      notify: renderNotify,
-      transfer: renderTransfer,
-      set: renderSet,
-      log: renderLog,
-      system: renderSystem,
-    })[tab](root, result);
+      nodes: renderNodes,
+      panel: renderPanelPage,
+      system: renderSystemPage,
+    })[tab](root, result, { origTab, anchor, logTarget: options.logTarget });
     target.focus({ preventScroll: true });
-    if (tab !== 'dash' && tab !== 'mgmt') refreshPanelDot();
+    if (tab !== 'nodes') refreshPanelDot();
+    if (options.logTarget && state.selectLogTarget) {
+      state.selectLogTarget(options.logTarget, true);
+    }
+    if (anchor) jumpToSection(anchor);
   } catch (e) {
     if (seq === state.seq) {
       const root = pageShell(tab, false);
-      root.append(note(e.message, 'warning'), button('重试', () => showTab(tab, { force: true })));
+      root.append(note(e.message, 'warning'), button('重试', () => showTab(tab, { force: true, anchor, logTarget: options.logTarget })));
     }
   }
 }
 
-function stat(label, value, sub) {
+function stat(label, value, sub, valueCls = '') {
   const s = el('div', 'stat');
-  s.append(el('div', 'stat-label', label), el('div', 'stat-value', value));
+  s.append(el('div', 'stat-label', label), el('div', valueCls ? 'stat-value ' + valueCls : 'stat-value', value));
   if (sub) s.append(el('small', '', sub));
   return s;
 }
@@ -1439,85 +1667,12 @@ function serviceDisplayTitle(item) {
   return item.name + ' · ' + proto;
 }
 
-function renderDash(root, { d }) {
-  const mem = d.mem || {};
-  const percent = mem.total ? Math.round(mem.used / mem.total * 100) : 0;
-  const metrics = el('div', 'metrics-strip');
-  const overview = fold('dash.overview', '服务器概况', percent + '% · TCP ' + (d.tcp ?? '—'), { open: true });
-  metrics.append(
-    stat('内存使用', percent + '%', Math.round((mem.used || 0) / 1024) + ' / ' + Math.round((mem.total || 0) / 1024) + ' MB'),
-    stat('系统负载', (d.load || []).map(v => Number(v).toFixed(2)).join(' / ') || '—', '1 / 5 / 15 min'),
-    stat('运行时长', Math.round(d.uptime || 0) + ' h'),
-    stat('TCP 连接', d.tcp ?? '—')
-  );
-  overview.body.append(metrics);
-  root.append(overview.root);
+function defaultProtoName(type) { return serviceNames[type] || type; }
+function isDefaultServiceIDUI(id) { return ['anytls', 'naive', 'ss', 'socks'].includes(String(id)); }
+function logTargetForServiceType(type) { return type === 'naive' ? 'naive' : type === 'socks' ? 'socks' : 'ss'; }
 
-  const items = resolveDashboardServices(d);
-  const services = fold('dash.services', '代理服务', items.filter(x => x.enabled).length + ' / ' + items.length + ' 启用', { open: true });
-  const grid = el('div', 'service-grid');
-  for (const item of items) {
-    const cell = el('div', 'service-cell');
-    const head = el('div', 'service-meta');
-    const out = el('div');
-    out.setAttribute('aria-live', 'polite');
-    const target = item.is_default ? item.id : ('svc-' + item.id);
-    head.append(el('h3', '', serviceDisplayTitle(item)), serviceStatus(item.enabled, item.active));
-    const foot = el('div', 'service-meta');
-    foot.append(el('span', 'service-port', ':' + (item.port || '—')), button('健康检测', () => checkHealth(target, out), 'secondary'));
-    cell.append(head, foot, out);
-    grid.append(cell);
-  }
-  services.body.append(grid);
-  root.append(services.root);
-
-  const cert = fold('dash.cert', '共享证书', d.cert?.days_left == null ? '未就绪' : '剩余 ' + d.cert.days_left + ' 天');
-  cert.body.append(certDetails(d.cert));
-  root.append(cert.root);
-}
-
-function renderNode(root, { n }) {
-  if (n.server_ip_hint) root.append(note(n.server_ip_hint, 'warning'));
-  let count = 0;
-  function card(key, title, node, naive = false, healthTarget = key) {
-    if (!node?.enabled || !node.uri) return;
-    count++;
-    const addr = naive ? (n.domain || node.host) : (n.server_ip || node.host || n.domain);
-    const p = fold('node.' + key, title, addr + ':' + node.port, { open: true });
-    const failoverLabel = node.failover_state
-      ? '主备 ' + node.failover_state.nodes.length + ' 节点（当前：' + (node.failover_state.active_name || node.failover_state.active_id) + '）'
-      : (((Array.isArray(node.failover_ids) && node.failover_ids.length > 0) || node.failover_id) ? '已配置主备' : '');
-    p.body.append(
-      dataList([
-        ['连接地址', addr],
-        ['端口', node.port],
-        ['加密方式', node.method],
-        ['用户名', node.user],
-        ['密码 / 密钥', node.password || node.pass],
-        ['SNI', node.sni],
-        ['出口', node.via],
-        ['故障转移', failoverLabel],
-      ], true),
-      el('pre', 'uri-box', node.uri)
-    );
-    const ops = el('div', 'actions');
-    const out = el('div');
-    out.setAttribute('aria-live', 'polite');
-    ops.append(
-      button('复制 URI', () => copy(node.uri), 'primary', 'copy'),
-      button('二维码', () => showQR(title, node.uri)),
-      button('健康检测', () => checkHealth(healthTarget, out), 'secondary')
-    );
-    p.body.append(ops, out);
-    root.append(p.root);
-  }
-  for (const svc of resolveNodeServices(n)) {
-    const foldKey = svc.is_default ? svc.id : ('svc.' + svc.id);
-    const target = svc.is_default ? svc.id : ('svc-' + svc.id);
-    card(foldKey, serviceDisplayTitle(svc), svc, svc.type === 'naive', target);
-  }
-  for (const l of n.landings || []) card('landing.' + l.id, '落地 · ' + l.name, l, false, 'landing-' + l.id);
-  if (!count) root.append(note('暂无已启用节点，请到服务管理或落地服务页安装。'));
+function openServiceLogs(logTarget) {
+  showTab('system', { anchor: 'sec-logs', logTarget });
 }
 
 let modalReturn = null, modalLocked = false;
@@ -1661,13 +1816,16 @@ async function checkHealth(target, out, options = {}) {
     details.append(help('远端 SS/SOCKS5 协议探测会访问公共连通性 URL。'));
   }
   box.append(details);
+  out.dataset.probeKind = 'health';
   out.replaceChildren(box);
 }
 
 async function probeLandingDraft(entry, out) {
   const seq = state.seq;
+  const ver = entry.draftVersion || 0;
+  const pseq = ++entry.probeSeq;
   const j = await post('landings/probe', landingPayload(entry, { forProbe: true }));
-  if (seq !== state.seq || !out.isConnected) return;
+  if (seq !== state.seq || ver !== (entry.draftVersion || 0) || pseq !== entry.probeSeq || !out.isConnected) return;
   const nodes = Array.isArray(j.nodes) ? j.nodes : [];
   const box = el('div', 'diagnostic');
   const head = el('div', 'row');
@@ -1681,7 +1839,96 @@ async function probeLandingDraft(entry, out) {
     appendTimeDiag(details, j.time_diag);
     box.append(details);
   }
+  out.dataset.probeKind = 'draft';
   out.replaceChildren(box);
+}
+
+// ===================== 页面 1：节点与服务 =====================
+
+function renderNodes(root, { d, n, l }) {
+  if (d.deploy_mode) state.deployMode = d.deploy_mode;
+  const ctx = {
+    domain: n.domain || d.domain || '',
+    server_ip: n.server_ip || '',
+    server_ip_hint: n.server_ip_hint || d.server_ip_hint || '',
+  };
+
+  // 1. 顶部紧凑运行概况
+  const mem = d.mem || {};
+  const percent = mem.total ? Math.round(mem.used / mem.total * 100) : 0;
+  const certErr = Boolean(d.cert?.error);
+  const certDays = d.cert?.days_left;
+  const certWarn = certErr || (certDays != null && certDays <= 14);
+  const overview = fold('nodes.overview', '运行概况', '', { open: true });
+  overview.root.id = 'sec-overview';
+  const metrics = el('div', 'metrics-strip');
+  const nodesStat = stat('代理与落地', '—', 'TCP ' + (d.tcp ?? '—'));
+  const certValueText = certErr ? '异常' : certDays == null ? '未就绪' : certDays + ' 天';
+  metrics.append(
+    stat('内存使用', percent + '%', Math.round((mem.used || 0) / 1024) + ' / ' + Math.round((mem.total || 0) / 1024) + ' MB'),
+    stat('系统负载', (d.load || []).map(v => Number(v).toFixed(2)).join(' / ') || '—', '运行 ' + Math.round(d.uptime || 0) + ' h'),
+    nodesStat,
+    stat('共享证书', certValueText, d.cert?.subject || (certErr ? '请检查证书' : '未签发'), certErr ? 'bad' : certWarn ? 'warning' : 'good')
+  );
+  overview.body.append(metrics);
+  if (certWarn) {
+    const certNote = note(certErr ? ('证书异常：' + d.cert.error) : ('共享证书仅剩 ' + certDays + ' 天，请及时续期或更新。'), 'warning');
+    certNote.append(plainButton('前往证书管理', () => showTab('panel', { anchor: 'sec-cert' }), 'secondary'));
+    overview.body.append(certNote);
+  }
+  if (ctx.server_ip_hint) {
+    const ipNote = note(ctx.server_ip_hint, 'warning');
+    ipNote.append(plainButton('配置公网 IP', () => showTab('panel', { anchor: 'sec-network' }), 'secondary'));
+    overview.body.append(ipNote);
+  }
+  root.append(overview.root);
+
+  // 2. 代理服务区
+  const svcBadge = badge('');
+  const svcGroup = sectionGroup('sec-services', '代理服务', svcBadge);
+  const serviceListEl = el('div', 'stack');
+  serviceListEl.id = 'serviceList';
+  const createSvcCard = renderServiceCreateCard(serviceListEl, ctx);
+  svcGroup.wrap.append(createSvcCard.root, serviceListEl);
+  root.append(svcGroup.wrap);
+
+  const dashItems = resolveDashboardServices(d);
+  const nodeItems = resolveNodeServices(n);
+  const nodeByID = new Map(nodeItems.map(x => [String(x.id), x]));
+  for (const item of dashItems) {
+    const merged = { ...(nodeByID.get(item.id) || {}), ...item };
+    serviceListEl.append(renderServiceCard(merged, ctx).root);
+  }
+
+  // 3. 落地服务区
+  state.landingList = (l.landings || []).map(landingData);
+  state.failoverCatalogVersion++;
+  const ldBadge = badge('');
+  const ldGroup = sectionGroup('sec-landings', '落地服务', ldBadge);
+  renderLandingSection(ldGroup.wrap, ctx);
+  root.append(ldGroup.wrap);
+
+  const refreshCounts = () => {
+    const svcs = [...state.services.values()];
+    const enabledSvcs = svcs.filter(x => x.enabled).length;
+    const failedSvcs = svcs.filter(x => x.enabled && x.active !== 'active').length;
+    const enabledLds = state.landingList.filter(x => x.enabled).length;
+    const failedLds = state.landingList.filter(x => x.failover_state?.all_down).length;
+    svcBadge.textContent = enabledSvcs + ' / ' + svcs.length + ' 启用' + (failedSvcs ? ' · ' + failedSvcs + ' 异常' : '');
+    svcBadge.className = failedSvcs ? 'badge bad' : 'badge';
+    ldBadge.textContent = enabledLds + ' 启用 · ' + state.landingList.length + ' 总计' + (failedLds ? ' · ' + failedLds + ' 异常' : '');
+    ldBadge.className = failedLds ? 'badge bad' : 'badge';
+    const valNode = nodesStat.querySelector('.stat-value');
+    const subNode = nodesStat.querySelector('small');
+    if (valNode) valNode.textContent = enabledSvcs + ' 代理 · ' + enabledLds + ' 落地';
+    if (subNode) {
+      const abnormal = failedSvcs + failedLds;
+      subNode.textContent = 'TCP ' + (d.tcp ?? '—') + (abnormal ? ' · ' + abnormal + ' 异常' : '');
+    }
+    overview.sub.textContent = '内存 ' + percent + '% · TCP ' + (d.tcp ?? '—') + ' · 代理 ' + enabledSvcs + '/' + svcs.length + ' · 落地 ' + enabledLds + '/' + state.landingList.length + ' · 证书 ' + certValueText;
+  };
+  state.refreshNodesOverviewCounts = refreshCounts;
+  refreshCounts();
 }
 
 function openServiceCreateFor(proto) {
@@ -1696,7 +1943,7 @@ function openServiceCreateFor(proto) {
   sc.inputs.name.focus?.();
 }
 
-function renderServiceCreateCard(listEl) {
+function renderServiceCreateCard(listEl, ctx) {
   const p = fold('service.create', '新增代理服务', '同协议或不同协议可配置多个独立端口');
   const inputs = {};
   const baseGrid = el('div', 'grid');
@@ -1706,9 +1953,7 @@ function renderServiceCreateCard(listEl) {
     parent.append(f.wrap);
     return f;
   }
-  add(baseGrid, 'type', '服务协议', 'anytls', {
-    choices: Object.entries(serviceNames),
-  });
+  add(baseGrid, 'type', '服务协议', 'anytls', { choices: Object.entries(serviceNames) });
   add(baseGrid, 'name', '服务名称', '', { maxLength: 64, placeholder: '留空自动命名（如 AnyTLS-2）' });
   randomize(add(baseGrid, 'port', '监听端口', '', { type: 'number', placeholder: '留空自动分配不冲突端口' }), () => randPort());
   add(baseGrid, 'enabled', '创建后状态', 'true', { choices: [['true', '立即启用'], ['false', '暂不启用']] });
@@ -1786,10 +2031,11 @@ function renderServiceCreateCard(listEl) {
       if (!j.service) throw new Error('创建响应缺少服务信息，请刷新核实');
       invalidateDashboard();
       if (!listEl.isConnected) return;
-      const card = renderExtraServiceCard(j.service);
+      const card = renderServiceCard(j.service, ctx);
       card.root.open = true;
       listEl.append(card.root);
       reset();
+      state.refreshNodesOverviewCounts?.();
       toast('代理服务已创建（:' + j.service.port + '）');
     }), 'primary'),
     plainButton('清空', reset, 'quiet')
@@ -1800,130 +2046,69 @@ function renderServiceCreateCard(listEl) {
   return entry;
 }
 
-function renderMgmt(root, { d, n, info }) {
-  state.deployMode = info.deploy_mode;
-  const list = el('div', 'stack');
-  list.id = 'serviceList';
-  const createCard = renderServiceCreateCard(list);
-  root.append(createCard.root, list);
-
-  const dashItems = resolveDashboardServices(d);
-  const nodeItems = resolveNodeServices(n);
-  const nodeByID = new Map(nodeItems.map(x => [String(x.id), x]));
-  for (const item of dashItems) {
-    if (item.is_default) {
-      list.append(renderServiceCard(item.id, d, n).root);
-    } else {
-      const merged = { ...(nodeByID.get(item.id) || {}), ...item };
-      list.append(renderExtraServiceCard(merged).root);
-    }
-  }
-
-  const p = fold('mgmt.panel', '管理面板', ':' + d.ports?.panel, { badge: serviceStatus(true, d.services?.panel) });
-  const f = field('面板端口', d.ports?.panel, { type: 'number' });
-  const out = el('div');
-  out.setAttribute('aria-live', 'polite');
-  const ops = el('div', 'actions end');
-  p.body.append(f.wrap);
-  const form = watchForm(p.root, { port: f.input }, p.mark);
-  const recovery = adminCmd('restart panel');
-  const ssh = state.deployMode === 'docker' ? '宿主机 SSH' : '服务器 SSH';
-  ops.append(
-    button('应用并重启', () => formAction(form, async () => {
-      const port = validPort(f.input.value);
-      if (String(port) === String(form.initial.port)) { toast('端口未变化'); return; }
-      if (!confirm('修改面板端口会重启面板，继续？')) return;
-      const j = await post('port', { target: 'panel', port });
-      invalidateDashboard();
-      form.accept();
-      handleRestart(j);
-    }), 'primary'),
-    button('健康检测', () => checkHealth('panel', out)),
-    button('重启面板', async () => {
-      if (!confirm('重启管理面板？')) return;
-      await post('service', { target: 'panel', action: 'restart' });
-      showRestartOverlay('面板正在重启', location.href, 4);
-    }),
-    button('停止面板', async () => {
-      if (!confirm('停止后必须通过' + ssh + '执行 ' + recovery + ' 恢复，确认停止？')) return;
-      await post('service', { target: 'panel', action: 'stop' });
-      toast('面板已停止，请通过' + ssh + '执行 ' + recovery + ' 恢复');
-    }, 'danger')
+function buildServiceConnBlock(svc, ctx, healthTarget, out) {
+  const wrap = el('div', 'node-conn');
+  const title = serviceDisplayTitle(svc);
+  const addr = svc.type === 'naive' ? (ctx.domain || svc.host) : (ctx.server_ip || svc.host || ctx.domain);
+  wrap.append(
+    dataList([
+      ['连接地址', addr],
+      ['端口', svc.port],
+      ['SNI', svc.sni],
+      ['加密方式', svc.type === 'ss' ? svc.method : ''],
+    ], true),
+    el('pre', 'uri-box', svc.uri)
   );
-  p.body.append(ops, help('恢复命令（' + ssh + '）'), commandBlock(recovery), out);
-  if (state.deployMode === 'docker') p.body.append(help('若改过容器名，请将 ansgo 替换为实际容器名。'));
-  root.append(p.root);
+  const ops = el('div', 'actions');
+  ops.append(
+    button('复制 URI', () => copy(svc.uri), 'primary', 'copy'),
+    button('二维码', () => showQR(title, svc.uri)),
+    button('健康检测', () => checkHealth(healthTarget, out), 'secondary'),
+    plainButton('查看日志', () => openServiceLogs(logTargetForServiceType(svc.type)), 'quiet')
+  );
+  wrap.append(ops);
+  return wrap;
 }
 
-function renderServiceCard(key, d, n) {
-  const v = n[key] || {};
-  const enabled = !!d.svc_enabled?.[key];
-  const active = d.services?.[key];
-  const port = d.ports?.[key];
-  const p = fold('service.' + key, serviceNames[key], ':' + port, { badge: serviceStatus(enabled, active) });
-  const grid = el('div', 'grid');
-  const inputs = {};
-  function add(name, label, value, options = {}) {
-    const f = field(label, value, options);
-    inputs[name] = f.input;
-    grid.append(f.wrap);
-    return f;
-  }
-  add('port', '监听端口', port, { type: 'number' });
-  if (key === 'ss') {
-    add('method', '加密方式', v.method || '2022-blake3-aes-128-gcm');
-    randomize(add('key', 'SS 密钥', v.password), () => randKey(inputs.method.value));
-  } else if (key === 'anytls') {
-    randomize(add('pass', 'AnyTLS 密码', v.password), () => randString());
-  } else {
-    randomize(add('user', '用户名', v.user), () => randString(8));
-    randomize(add('pass', '密码', v.password || v.pass), () => randString());
-  }
-  const ops = el('div', 'actions end');
-  const out = el('div');
-  out.setAttribute('aria-live', 'polite');
-  p.body.append(grid, ops, out);
-  const form = watchForm(p.root, inputs, p.mark);
-  const entry = { ...p, form, key, enabled, inputs };
-  state.services.set(key, entry);
-  ops.append(button(enabled ? '保存修改' : '保存参数并安装', () => formAction(form, () => saveService(entry, !enabled)), 'primary'));
-  ops.append(plainButton('+ 加端口', () => openServiceCreateFor(key), 'quiet', '新增一个 ' + serviceNames[key] + ' 独立端口'));
-  if (enabled) {
-    for (const [label, action] of [[active === 'active' ? '停止' : '启动', active === 'active' ? 'stop' : 'start'], ['重启', 'restart']]) {
-      ops.append(button(label, () => formAction(form, async () => {
-        if (!confirm(label + ' ' + serviceNames[key] + '？现有连接可能中断。')) return;
-        await post('service', { target: key, action });
-        invalidateDashboard();
-        await refreshService(entry);
-      })));
-    }
-    ops.append(
-      button('健康检测', () => checkHealth(key, out)),
-      button('修复', () => formAction(form, async () => {
-        if (!confirm('重新生成配置并重启服务？未保存的表单仍会保留。')) return;
-        await post('repair', { target: key === 'naive' ? 'caddy' : 'sing-box' });
-        invalidateDashboard();
-        toast('配置已修复');
-        await refreshService(entry);
-      })),
-      button('卸载', () => formAction(form, async () => {
-        if (!confirm('卸载 ' + serviceNames[key] + '？该服务将停止。')) return;
-        await post('svc-install', { service: key, action: 'uninstall' });
-        invalidateDashboard();
-        await refreshService(entry);
-      }), 'danger')
-    );
-  }
-  return entry;
-}
-
-function renderExtraServiceCard(svc) {
+function renderServiceCard(svc, ctx) {
   const id = String(svc.id);
   const type = String(svc.type);
+  const isDefault = svc.is_default !== undefined ? !!svc.is_default : isDefaultServiceIDUI(id);
   const enabled = !!svc.enabled;
   const active = svc.active || 'inactive';
   const port = svc.port || '';
-  const p = fold('service.' + id, serviceDisplayTitle(svc), ':' + port, { badge: serviceStatus(enabled, active) });
+  const title = serviceDisplayTitle({ ...svc, is_default: isDefault });
+  const healthTarget = isDefault ? id : ('svc-' + id);
+
+  const summaryQuick = el('span', 'summary-quick');
+  const p = fold('service.' + id, title, ':' + (port || '—'), {
+    quick: summaryQuick,
+    badge: serviceStatus(enabled, active),
+  });
+
+  const connHost = el('div');
+  const out = el('div');
+  out.setAttribute('aria-live', 'polite');
+
+  const paintConn = curSvc => {
+    const hasURI = Boolean(curSvc.enabled && curSvc.uri);
+    summaryQuick.replaceChildren();
+    connHost.replaceChildren();
+    summaryQuick.hidden = !hasURI;
+    connHost.hidden = !hasURI;
+    if (hasURI) {
+      const curTitle = serviceDisplayTitle({ ...curSvc, is_default: isDefault });
+      summaryQuick.append(
+        summaryButton('复制 URI', () => copy(curSvc.uri), 'secondary', '复制节点 URI'),
+        summaryButton('二维码', () => showQR(curTitle, curSvc.uri), 'quiet', '查看二维码')
+      );
+      connHost.append(buildServiceConnBlock(curSvc, ctx, healthTarget, out));
+    }
+  };
+  paintConn(svc);
+
+  const editSec = el('div', enabled && svc.uri ? 'sub-section' : 'stack');
+  if (enabled && svc.uri) editSec.append(el('div', 'sub-title', '参数与凭证编辑'));
   const grid = el('div', 'grid');
   const inputs = {};
   function add(name, label, value, options = {}) {
@@ -1932,7 +2117,7 @@ function renderExtraServiceCard(svc) {
     grid.append(f.wrap);
     return f;
   }
-  add('name', '服务名称', svc.name || defaultProtoName(type), { maxLength: 64 });
+  if (!isDefault) add('name', '服务名称', svc.name || defaultProtoName(type), { maxLength: 64 });
   add('port', '监听端口', port, { type: 'number' });
   add('enabled', '启用状态', String(enabled), { choices: [['true', '启用'], ['false', '停用']] });
   if (type === 'ss') {
@@ -1943,47 +2128,133 @@ function renderExtraServiceCard(svc) {
   } else {
     randomize(add('user', '用户名', svc.user || ''), () => randString(8));
     randomize(add('pass', '密码', svc.pass || svc.password || ''), () => randString());
-    if (type === 'naive') {
+    if (type === 'naive' && !isDefault) {
       add('disguise', '独立伪装站（可选）', svc.disguise || '', { placeholder: '留空沿用全局 Naive 伪装' });
     }
   }
+
   const ops = el('div', 'actions end');
-  const out = el('div');
-  out.setAttribute('aria-live', 'polite');
-  p.body.append(grid, ops, out);
+  editSec.append(grid, ops);
+  p.body.append(connHost, editSec, out);
+
   const form = watchForm(p.root, inputs, p.mark);
-  const entry = { ...p, form, id, key: id, type, enabled, isExtra: true, inputs };
+  const entry = {
+    ...p,
+    form,
+    id,
+    key: id,
+    type,
+    isDefault,
+    isExtra: !isDefault,
+    enabled,
+    active,
+    raw: svc,
+    ctx,
+    inputs,
+    out,
+    refreshConn: paintConn,
+  };
   state.services.set(id, entry);
-  const healthTarget = 'svc-' + id;
+
+  ops.append(button('保存修改', () => formAction(form, () => saveService(entry)), 'primary'));
+  if (!enabled) {
+    ops.append(button('保存并启用', () => formAction(form, () => saveService(entry, { forceEnable: true })), 'secondary'));
+  }
   ops.append(
-    button('保存修改', () => formAction(form, () => saveExtraService(entry)), 'primary'),
-    button('重置凭证', () => formAction(form, () => regenExtraService(entry))),
-    button('健康检测', () => checkHealth(healthTarget, out), 'secondary'),
-    button('删除', () => formAction(form, () => deleteExtraService(entry)), 'danger')
+    button('重置凭证', () => formAction(form, () => regenService(entry))),
+    plainButton('+ 加端口', () => openServiceCreateFor(type), 'quiet', '新增一个 ' + defaultProtoName(type) + ' 独立端口')
   );
+  if (isDefault && enabled) {
+    for (const [label, action] of [[active === 'active' ? '停止' : '启动', active === 'active' ? 'stop' : 'start'], ['重启', 'restart']]) {
+      ops.append(button(label, () => formAction(form, async () => {
+        if (!confirm(label + ' ' + defaultProtoName(type) + '？现有连接可能中断。')) return;
+        await post('service', { target: id, action });
+        invalidateDashboard();
+        await refreshService(entry);
+      })));
+    }
+    ops.append(button('修复', () => formAction(form, async () => {
+      if (!confirm('重新生成配置并重启服务？未保存的表单仍会保留。')) return;
+      await post('repair', { target: type === 'naive' ? 'caddy' : 'sing-box' });
+      invalidateDashboard();
+      toast('配置已修复');
+      await refreshService(entry);
+    })));
+  }
+  if (!enabled || !svc.uri) {
+    ops.append(
+      button('健康检测', () => checkHealth(healthTarget, out), 'secondary'),
+      plainButton('查看日志', () => openServiceLogs(logTargetForServiceType(type)), 'quiet')
+    );
+  }
+  if (!isDefault) {
+    ops.append(button('删除', () => formAction(form, () => deleteExtraService(entry)), 'danger'));
+  }
   return entry;
 }
 
-function defaultProtoName(type) { return serviceNames[type] || type; }
+function validateCredentials(key, b) {
+  if (key === 'naive' && (/[\s{}#:"'\\$]/.test(b.user) || /[\s{}#:"'\\$]/.test(b.pass))) {
+    throw new Error('NaiveProxy 用户名和密码不能包含空白、冒号、引号、#、$、\\ 或花括号');
+  }
+  if (key === 'socks' && (/[:\s]/.test(b.user) || /[:\s]/.test(b.pass))) {
+    throw new Error('SOCKS5 用户名和密码不能包含冒号或空白');
+  }
+  for (const [k, v] of Object.entries(b)) {
+    if (k !== 'target' && !String(v ?? '').trim()) throw new Error('请填写完整凭证，或使用随机按钮生成');
+  }
+  if (key === 'ss' && String(b.method || '').startsWith('2022-')) {
+    let raw;
+    try { raw = atob(String(b.key || '').replace(/-/g, '+').replace(/_/g, '/')); } catch { throw new Error('SS2022 密钥必须是有效 base64'); }
+    if (raw.length !== (/aes-128/.test(b.method) ? 16 : 32)) throw new Error('SS2022 密钥长度与加密方式不符');
+  }
+}
 
-async function saveExtraService(entry) {
+async function saveService(entry, { forceEnable = false } = {}) {
   const { id, type, inputs, form } = entry;
-  const name = inputs.name.value.trim();
-  if (!name) throw new Error('服务名称不能为空');
-  const port = validPort(inputs.port.value);
-  const body = { id, name, port, enabled: inputs.enabled.value === 'true' };
+  const changed = new Set(Object.keys(inputs).filter(k => inputs[k].value !== form.initial[k]));
+  const willEnable = forceEnable ? true : inputs.enabled.value === 'true';
+  if (forceEnable && form.initial.enabled !== 'true') changed.add('enabled');
+  if (!changed.size) {
+    toast('没有需要保存的修改');
+    return;
+  }
+  const body = { id };
+  if (changed.has('name')) {
+    const name = inputs.name.value.trim();
+    if (!name) throw new Error('服务名称不能为空');
+    body.name = name;
+  }
+  if (changed.has('port') || willEnable) {
+    const port = validPort(inputs.port.value);
+    if (changed.has('port')) body.port = port;
+  }
+  if (changed.has('enabled')) body.enabled = willEnable;
   if (type === 'ss') {
-    body.method = inputs.method.value.trim() || '2022-blake3-aes-128-gcm';
-    body.key = inputs.key.value;
-    validateCredentials('ss', { method: body.method, key: body.key });
+    const method = inputs.method.value.trim() || '2022-blake3-aes-128-gcm';
+    const key = inputs.key.value;
+    if (changed.has('method') || changed.has('key') || (willEnable && key.trim())) {
+      validateCredentials('ss', { method, key });
+    }
+    if (changed.has('method')) body.method = method;
+    if (changed.has('key')) body.key = key;
   } else if (type === 'anytls') {
-    body.pass = inputs.pass.value;
-    validateCredentials('anytls', { pass: body.pass });
+    const pass = inputs.pass.value;
+    if (changed.has('pass') || (willEnable && pass.trim())) {
+      validateCredentials('anytls', { pass });
+    }
+    if (changed.has('pass')) body.pass = pass;
   } else {
-    body.user = inputs.user.value;
-    body.pass = inputs.pass.value;
-    validateCredentials(type, { user: body.user, pass: body.pass });
-    if (type === 'naive') body.disguise = inputs.disguise.value.trim();
+    const user = inputs.user.value;
+    const pass = inputs.pass.value;
+    if (changed.has('user') || changed.has('pass') || (willEnable && (user.trim() || pass.trim()))) {
+      validateCredentials(type, { user, pass });
+    }
+    if (changed.has('user')) body.user = user;
+    if (changed.has('pass')) body.pass = pass;
+    if (type === 'naive' && inputs.disguise && changed.has('disguise')) {
+      body.disguise = inputs.disguise.value.trim();
+    }
   }
   const seq = state.seq;
   const j = await post('services/update', body);
@@ -1992,26 +2263,41 @@ async function saveExtraService(entry) {
   if (seq === state.seq && entry.root.isConnected) {
     const wasOpen = entry.root.open;
     state.forms.delete(form);
-    const next = renderExtraServiceCard(j.service);
+    const next = renderServiceCard(j.service, entry.ctx);
     next.root.open = wasOpen;
     entry.root.replaceWith(next.root);
+    state.refreshNodesOverviewCounts?.();
   }
-  toast('代理服务已保存并应用');
+  toast(j.restarted === false ? '代理服务已保存（未重启运行进程）' : '代理服务已保存并应用');
 }
 
-async function regenExtraService(entry) {
-  if (!confirm('重置此代理服务的凭证？旧连接将失效。')) return;
+async function regenService(entry) {
+  if (!confirm('重置此代理服务的凭证？旧连接将失效，其他未保存字段会保留。')) return;
   const seq = state.seq;
   const j = await post('services/regen', { id: entry.id });
   if (!j.service) throw new Error('重置响应缺少服务信息');
   invalidateDashboard();
-  if (seq === state.seq && entry.root.isConnected) {
-    const wasOpen = entry.root.open;
-    state.forms.delete(entry.form);
-    const next = renderExtraServiceCard(j.service);
-    next.root.open = wasOpen;
-    entry.root.replaceWith(next.root);
+  if (seq !== state.seq || !entry.root.isConnected) return;
+  const s = j.service;
+  if (entry.type === 'ss' && entry.inputs.key) {
+    entry.inputs.key.value = s.key || s.password || '';
+    entry.form.initial.key = entry.inputs.key.value;
+  } else if (entry.type === 'anytls' && entry.inputs.pass) {
+    entry.inputs.pass.value = s.pass || s.password || '';
+    entry.form.initial.pass = entry.inputs.pass.value;
+  } else {
+    if (entry.inputs.user && s.user !== undefined) {
+      entry.inputs.user.value = s.user || '';
+      entry.form.initial.user = entry.inputs.user.value;
+    }
+    if (entry.inputs.pass) {
+      entry.inputs.pass.value = s.pass || s.password || '';
+      entry.form.initial.pass = entry.inputs.pass.value;
+    }
   }
+  entry.raw = { ...entry.raw, ...s };
+  entry.refreshConn(entry.raw);
+  entry.form.update();
   toast('服务凭证已重置');
 }
 
@@ -2024,81 +2310,35 @@ async function deleteExtraService(entry) {
     state.forms.delete(entry.form);
     state.services.delete(entry.id);
     entry.root.remove();
+    state.refreshNodesOverviewCounts?.();
   }
   toast('代理服务已删除');
-}
-
-function credentials(entry) {
-  const body = { target: entry.key };
-  for (const [k, i] of Object.entries(entry.inputs)) if (k !== 'port') body[k] = i.value;
-  return body;
-}
-
-function validateCredentials(key, b) {
-  if (key === 'naive' && (/[\s{}#:"'\\$]/.test(b.user) || /[\s{}#:"'\\$]/.test(b.pass))) {
-    throw new Error('NaiveProxy 用户名和密码不能包含空白、冒号、引号、#、$、\\ 或花括号');
-  }
-  if (key === 'socks' && (/[:\s]/.test(b.user) || /[:\s]/.test(b.pass))) {
-    throw new Error('SOCKS5 用户名和密码不能包含冒号或空白');
-  }
-  for (const [k, v] of Object.entries(b)) {
-    if (k !== 'target' && !v.trim()) throw new Error('请填写完整凭证，或使用随机按钮生成');
-  }
-  if (key === 'ss' && b.method.startsWith('2022-')) {
-    let raw;
-    try { raw = atob(b.key.replace(/-/g, '+').replace(/_/g, '/')); } catch { throw new Error('SS2022 密钥必须是有效 base64'); }
-    if (raw.length !== (/aes-128/.test(b.method) ? 16 : 32)) throw new Error('SS2022 密钥长度与加密方式不符');
-  }
-}
-
-async function saveService(entry, install = false) {
-  const { key, form, inputs } = entry;
-  const port = validPort(inputs.port.value);
-  const body = credentials(entry);
-  validateCredentials(key, body);
-  if (!confirm((install ? '保存参数并安装 ' : '保存修改并重启 ') + serviceNames[key] + '？')) return;
-  let changed = false;
-  if (String(port) !== String(form.initial.port)) {
-    await post('port', { target: key, port });
-    form.initial.port = inputs.port.value;
-    form.update();
-    changed = true;
-  }
-  if (Object.entries(body).some(([k, v]) => k !== 'target' && v !== form.initial[k])) {
-    await post('key', body);
-    for (const [k, v] of Object.entries(body)) if (k !== 'target') form.initial[k] = v;
-    form.update();
-    changed = true;
-  }
-  if (install) {
-    await post('svc-install', { service: key, action: 'install' });
-    changed = true;
-  }
-  invalidateDashboard();
-  form.accept();
-  toast(changed ? '参数已保存并应用' : '没有需要保存的修改');
-  if (changed) await refreshService(entry);
 }
 
 async function refreshService(entry) {
   const seq = state.seq;
   const wasOpen = entry.root.open;
-  const [d, n] = await Promise.all([api('api/dashboard'), api('api/node')]);
-  state.dashboard = d;
-  state.dashboardAt = Date.now();
-  updatePanelDot(d);
+  const [d, n] = await Promise.all([dashboard(true), api('api/node')]);
   if (seq !== state.seq || !entry.root.isConnected) return;
+  const dashItems = resolveDashboardServices(d);
+  const nodeItems = resolveNodeServices(n);
+  const dItem = dashItems.find(x => x.id === entry.id);
+  const nItem = nodeItems.find(x => x.id === entry.id);
+  const merged = { ...(nItem || {}), ...(dItem || {}) };
   const values = Object.fromEntries(Object.entries(entry.inputs).map(([k, i]) => [k, i.value]));
   const dirty = entry.form.dirty();
   state.forms.delete(entry.form);
-  const next = renderServiceCard(entry.key, d, n);
+  const next = renderServiceCard(merged, entry.ctx);
   next.root.open = wasOpen;
   entry.root.replaceWith(next.root);
   if (dirty) {
-    for (const [k, v] of Object.entries(values)) next.inputs[k].value = v;
+    for (const [k, v] of Object.entries(values)) if (next.inputs[k]) next.inputs[k].value = v;
     next.form.update();
   }
+  state.refreshNodesOverviewCounts?.();
 }
+
+// ===================== 落地服务 =====================
 
 function normalizeFailoverIDsUI(l) {
   const raw = Array.isArray(l.failover_ids) && l.failover_ids.length
@@ -2132,17 +2372,6 @@ function landingData(l) {
   };
 }
 
-function plainButton(label, fn, cls = '', title = '') {
-  const b = el('button', cls, label);
-  b.type = 'button';
-  if (title) {
-    b.title = title;
-    b.setAttribute('aria-label', title);
-  }
-  b.addEventListener('click', () => fn(b));
-  return b;
-}
-
 function failoverNodeLabel(fid) {
   if (fid === 'direct') return '本机直连（direct）';
   const item = (state.landingList || []).find(x => String(x.id) === String(fid));
@@ -2167,9 +2396,34 @@ function failoverAddChoices(selfID, selectedIDs = []) {
   return out;
 }
 
-function renderFailoverSelection(entry, changed = true) {
+function ensureFailoverSelectOptions(entry, force = false) {
+  if (!entry?.failoverSelect || !entry.failoverSelect.isConnected) return;
+  const sig = state.failoverCatalogVersion + ':' + (entry.failoverIDs || []).join(',');
+  if (!force && entry.failoverOptionsSig === sig && entry.failoverSelect.children.length > 0) return;
+  const prev = entry.failoverSelect.value;
+  const choices = failoverAddChoices(entry.id, entry.failoverIDs || []);
+  entry.failoverSelect.replaceChildren();
+  for (const [v, t] of choices) {
+    const o = el('option', '', t);
+    o.value = v;
+    entry.failoverSelect.append(o);
+  }
+  entry.failoverSelect.value = choices.some(([v]) => v === prev) ? prev : '';
+  entry.failoverOptionsSig = sig;
+}
+
+function markLandingDraftChanged(entry) {
+  entry.draftVersion = (entry.draftVersion || 0) + 1;
+  if (entry.out && entry.out.dataset.probeKind === 'draft') {
+    entry.out.replaceChildren();
+    delete entry.out.dataset.probeKind;
+  }
+}
+
+function renderFailoverSelection(entry, changed = true, focusIntent = null) {
   const ids = entry.failoverIDs || [];
   entry.failoverList.replaceChildren();
+  const rowButtons = [];
   ids.forEach((fid, idx) => {
     const row = el('div', 'failover-item');
     const idxEl = el('span', 'failover-idx', '备 ' + (idx + 1));
@@ -2183,21 +2437,38 @@ function renderFailoverSelection(entry, changed = true) {
     ops.append(upBtn, downBtn, delBtn);
     row.append(idxEl, labelEl, ops);
     entry.failoverList.append(row);
+    rowButtons.push({ upBtn, downBtn, delBtn });
   });
   entry.failoverList.hidden = !ids.length;
   entry.inputs.failover_ids.value = JSON.stringify(ids);
-  if (entry.failoverSelect) {
-    const prev = entry.failoverSelect.value;
-    const choices = failoverAddChoices(entry.id, ids);
+  entry.failoverOptionsSig = '';
+  if (entry.root.open) {
+    ensureFailoverSelectOptions(entry, true);
+  } else if (entry.failoverSelect && !changed) {
+    // 收起卡片懒构建下拉选项，仅在展开或聚焦时填充，避免 64 卡全量构建上千个 option
     entry.failoverSelect.replaceChildren();
-    for (const [v, t] of choices) {
-      const o = el('option', '', t);
-      o.value = v;
-      entry.failoverSelect.append(o);
-    }
-    entry.failoverSelect.value = choices.some(([v]) => v === prev) ? prev : '';
   }
-  if (changed && entry.form) entry.form.update();
+  if (focusIntent) {
+    if (focusIntent.action === 'up' || focusIntent.action === 'down') {
+      const rb = rowButtons[focusIntent.index];
+      if (rb) {
+        const primary = focusIntent.action === 'up' ? rb.upBtn : rb.downBtn;
+        const fallback = focusIntent.action === 'up' ? rb.downBtn : rb.upBtn;
+        (!primary.disabled ? primary : !fallback.disabled ? fallback : rb.delBtn).focus();
+      }
+    } else if (focusIntent.action === 'remove') {
+      if (rowButtons.length) {
+        rowButtons[Math.min(focusIntent.index, rowButtons.length - 1)].delBtn.focus();
+      } else if (entry.failoverSelect) {
+        ensureFailoverSelectOptions(entry);
+        entry.failoverSelect.focus();
+      }
+    }
+  }
+  if (changed) {
+    markLandingDraftChanged(entry);
+    if (entry.form) entry.form.update();
+  }
 }
 
 function addFailoverNode(entry, fid) {
@@ -2219,13 +2490,13 @@ function moveFailoverNode(entry, idx, delta) {
   if (idx < 0 || nextIdx < 0 || nextIdx >= entry.failoverIDs.length) return;
   const [item] = entry.failoverIDs.splice(idx, 1);
   entry.failoverIDs.splice(nextIdx, 0, item);
-  renderFailoverSelection(entry, true);
+  renderFailoverSelection(entry, true, { action: delta < 0 ? 'up' : 'down', index: nextIdx });
 }
 
 function removeFailoverNode(entry, idx) {
   if (idx < 0 || idx >= entry.failoverIDs.length) return;
   entry.failoverIDs.splice(idx, 1);
-  renderFailoverSelection(entry, true);
+  renderFailoverSelection(entry, true, { action: 'remove', index: idx });
 }
 
 function landingPayload(entry, options = {}) {
@@ -2257,9 +2528,15 @@ function landingPayload(entry, options = {}) {
 }
 
 function refreshFailoverSelects() {
+  state.failoverCatalogVersion++;
   const targets = [...state.landings.values(), ...(state.landingCreate ? [state.landingCreate] : [])];
   for (const entry of targets) {
     if (!entry.failoverList || !entry.failoverList.isConnected) continue;
+    // 跳过正处于保存/请求忙碌中的卡片，避免重绘插入未禁用按钮；忙碌结束后补刷
+    if (entry.form?.busy) {
+      entry.pendingFailoverRefresh = true;
+      continue;
+    }
     renderFailoverSelection(entry, false);
   }
 }
@@ -2365,7 +2642,12 @@ function populateLandingRemoteSection(entry, l, { isCreate = false, probeOut = n
   const failoverPicker = el('div', 'failover-picker');
   const failoverSelect = el('select');
   failoverSelect.setAttribute('aria-label', '选择兜底落地节点');
-  const failoverAddBtn = plainButton('添加兜底', () => addFailoverNode(entry, failoverSelect.value), 'secondary');
+  failoverSelect.addEventListener('focus', () => ensureFailoverSelectOptions(entry));
+  failoverSelect.addEventListener('mousedown', () => ensureFailoverSelectOptions(entry));
+  const failoverAddBtn = plainButton('添加兜底', () => {
+    ensureFailoverSelectOptions(entry);
+    addFailoverNode(entry, failoverSelect.value);
+  }, 'secondary');
   failoverPicker.append(failoverSelect, failoverAddBtn);
   const failoverList = el('div', 'failover-list');
   failoverList.hidden = true;
@@ -2383,12 +2665,12 @@ function populateLandingRemoteSection(entry, l, { isCreate = false, probeOut = n
     failoverList,
     failoverSelect,
     failoverIDs: [...(l.failover_ids || [])],
+    failoverOptionsSig: '',
     manualRemoteOff: false,
+    draftVersion: 0,
+    probeSeq: 0,
+    pendingFailoverRefresh: false,
   });
-  if (!isCreate) {
-    entry.failoverBar = el('div', 'failover-bar');
-    entry.failoverBar.hidden = true;
-  }
 
   for (const [type, label] of [['ss', 'Shadowsocks'], ['socks', 'SOCKS5']]) {
     const b = button(label, () => switchRemote(entry, type));
@@ -2420,8 +2702,10 @@ function populateLandingRemoteSection(entry, l, { isCreate = false, probeOut = n
       }
       entry.form?.update();
     }
+    markLandingDraftChanged(entry);
   });
   entry.uriImport = mainURI;
+  inputs.uri_draft = mainURI.input;
 
   const remoteTools = el('div', 'sub-tools');
   remoteTools.append(segment, mainURI.toggleBtn);
@@ -2436,7 +2720,6 @@ function populateLandingRemoteSection(entry, l, { isCreate = false, probeOut = n
     failoverPicker,
     help('添加多个落地服务后可在此按优先级互设为兜底节点（可关闭入站仅作备用）；主节点异常时自动无缝切换。')
   );
-  if (entry.failoverBar) failoverSec.append(entry.failoverBar);
   remoteTop.append(remoteToggle.wrap, remoteTools);
   remoteSec.append(remoteTop, mainURI.bar, ss, socks, failoverSec);
 
@@ -2449,6 +2732,10 @@ function populateLandingRemoteSection(entry, l, { isCreate = false, probeOut = n
   }
   renderFailoverSelection(entry, false);
 
+  entry.root.addEventListener('toggle', () => {
+    if (entry.root.open) ensureFailoverSelectOptions(entry);
+  });
+
   entry.syncRemoteDim = () => {
     const off = inputs.remote_enabled.value !== 'true';
     ss.classList.toggle('dimmed', off);
@@ -2458,7 +2745,14 @@ function populateLandingRemoteSection(entry, l, { isCreate = false, probeOut = n
   inputs.remote_enabled.addEventListener('change', () => {
     if (isCreate) entry.manualRemoteOff = inputs.remote_enabled.value !== 'true';
     entry.syncRemoteDim();
+    markLandingDraftChanged(entry);
   });
+  for (const k of ['ss_host', 'ss_port', 'ss_method', 'ss_password', 'socks_host', 'socks_port', 'socks_user', 'socks_password']) {
+    inputs[k].addEventListener('input', () => {
+      markLandingDraftChanged(entry);
+      if (isCreate && k !== 'ss_method' && inputs[k].value.trim()) entry.autoEnableRemote?.();
+    });
+  }
   if (isCreate) {
     entry.autoEnableRemote = () => {
       if (!entry.manualRemoteOff && inputs.remote_enabled.value !== 'true') {
@@ -2467,26 +2761,21 @@ function populateLandingRemoteSection(entry, l, { isCreate = false, probeOut = n
         entry.form?.update();
       }
     };
-    for (const k of ['ss_host', 'ss_port', 'ss_password', 'socks_host', 'socks_port', 'socks_user', 'socks_password']) {
-      inputs[k].addEventListener('input', () => { if (inputs[k].value.trim()) entry.autoEnableRemote(); });
-    }
   }
   entry.syncRemoteDim();
   return remoteSec;
 }
 
-function renderLanding(root, data) {
-  state.landingList = (data.landings || []).map(landingData);
+function renderLandingSection(parent, ctx) {
   const create = fold('landing.create', '新增落地服务', '一步完成入站、远端与故障转移', { open: !state.landingList.length });
   const inputs = {};
   const inboundGrid = el('div', 'grid');
-  function add(parent, k, label, value, options = {}) {
+  function add(parentNode, k, label, value, options = {}) {
     const f = field(label, value, options);
     inputs[k] = f.input;
-    parent.append(f.wrap);
+    parentNode.append(f.wrap);
     return f;
   }
-  // 保持前两个 input 依次为名称与入站端口，兼顾键盘顺序与回归脚本兼容
   add(inboundGrid, 'name', '名称', '', { maxLength: 64, placeholder: '例如：节点 A' });
   randomize(add(inboundGrid, 'port', 'AnyTLS 入站端口', '', { type: 'number', placeholder: '留空自动分配' }), () => randPort());
   add(inboundGrid, 'enabled', '入站服务', 'true', { choices: [['true', '启用'], ['false', '关闭（仅作备用落地）']] });
@@ -2495,7 +2784,7 @@ function renderLanding(root, data) {
 
   const createOut = el('div');
   createOut.setAttribute('aria-live', 'polite');
-  const createEntry = { ...create, id: '', inputs, type: 'ss', out: createOut };
+  const createEntry = { ...create, id: '', inputs, type: 'ss', out: createOut, ctx };
   create.body.append(populateLandingRemoteSection(createEntry, blankLanding(), { isCreate: true, probeOut: createOut }));
 
   const ops = el('div', 'actions end');
@@ -2529,6 +2818,7 @@ function renderLanding(root, data) {
     switchRemote(createEntry, 'ss', false);
     createEntry.syncRemoteDim();
     createOut.replaceChildren();
+    delete createOut.dataset.probeKind;
     createEntry.form.accept();
   };
 
@@ -2536,10 +2826,13 @@ function renderLanding(root, data) {
   const empty = el('div', 'empty', '暂无落地服务');
   list.id = 'landingList';
   empty.hidden = !!state.landingList.length;
-  root.append(create.root, list, empty);
+  parent.append(create.root, list, empty);
 
   ops.append(
     button('创建落地', () => formAction(createEntry.form, async () => {
+      if (createEntry.uriImport?.input.value.trim()) {
+        throw new Error('检测到未解析的节点 URI，请先点击「解析填入」或取消导入栏');
+      }
       const body = landingPayload(createEntry, { forCreate: true });
       if (!body.name) throw new Error('请填写落地名称');
       const j = await post('landings', body);
@@ -2547,27 +2840,74 @@ function renderLanding(root, data) {
       invalidateDashboard();
       if (!list.isConnected) return;
       state.landingList.push(landingData(j.landing));
-      const createdCard = renderLandingCard(j.landing);
+      const createdCard = renderLandingCard(j.landing, ctx);
       createdCard.root.open = true;
+      ensureFailoverSelectOptions(createdCard);
       list.append(createdCard.root);
       refreshFailoverSelects();
       resetCreateForm();
       empty.hidden = true;
+      state.refreshNodesOverviewCounts?.();
       toast('落地已创建并生效（:' + j.landing.port + '）');
+    }, () => {
+      if (createEntry.pendingFailoverRefresh) {
+        createEntry.pendingFailoverRefresh = false;
+        renderFailoverSelection(createEntry, false);
+      }
     }), 'primary'),
     button('检测主/备远端', () => probeLandingDraft(createEntry, createOut), 'secondary'),
     plainButton('清空', resetCreateForm, 'quiet')
   );
-  for (const l of state.landingList) list.append(renderLandingCard(l).root);
+  for (const l of state.landingList) list.append(renderLandingCard(l, ctx).root);
 }
 
-function renderLandingCard(raw) {
+function buildLandingConnBlock(l, ctx, entry, out) {
+  const wrap = el('div', 'node-conn');
+  const addr = l.host || ctx.server_ip || ctx.domain;
+  const failoverLabel = l.failover_state
+    ? '主备 ' + l.failover_state.nodes.length + ' 节点（当前：' + (l.failover_state.active_name || l.failover_state.active_id) + '）'
+    : (l.failover_ids?.length ? '已配置主备' : '');
+  wrap.append(
+    dataList([
+      ['连接地址', addr],
+      ['端口', l.port],
+      ['SNI', l.sni || ctx.domain],
+      ['出口', l.remote_via || l.via || (l.remote_enabled ? (l.remote_type === 'socks' ? 'socks5-landing' : 'ss-landing') : 'direct')],
+      ['故障转移', failoverLabel],
+    ], true),
+    el('pre', 'uri-box', l.uri)
+  );
+  const ops = el('div', 'actions');
+  ops.append(
+    button('复制 URI', () => copy(l.uri), 'primary', 'copy'),
+    button('二维码', () => showQR('落地 · ' + (l.name || l.id), l.uri)),
+    button('健康检测', () => checkHealth('landing-' + entry.id, out, {
+      onResult: j => { if (j.failover_state) syncLandingFailoverUI(entry, j.failover_state); },
+    }), 'secondary'),
+    plainButton('查看日志', () => openServiceLogs('ss'), 'quiet')
+  );
+  wrap.append(ops);
+  return wrap;
+}
+
+function renderLandingCard(raw, ctx) {
   const l = landingData(raw);
   const exitBadge = landingExitBadge(l);
-  const p = fold('landing.' + l.id, l.name || '落地服务', (l.enabled ? '启用' : '关闭') + ' · :' + l.port, {
+  const summaryQuick = el('span', 'summary-quick');
+  const p = fold('landing.' + l.id, l.name || '落地服务', (l.enabled ? '启用' : '纯备用') + ' · :' + l.port, {
+    quick: summaryQuick,
     badge: exitBadge,
   });
+
+  const connHost = el('div');
+  const failoverBar = el('div', 'failover-bar');
+  failoverBar.hidden = true;
+  const out = el('div');
+  out.setAttribute('aria-live', 'polite');
+
   const inputs = {};
+  const inboundSec = el('div', l.enabled && l.uri ? 'sub-section' : 'stack');
+  if (l.enabled && l.uri) inboundSec.append(el('div', 'sub-title', '入站与远端配置'));
   const inboundGrid = el('div', 'grid');
   function add(parent, k, label, value, options = {}) {
     const f = field(label, value, options);
@@ -2576,32 +2916,61 @@ function renderLandingCard(raw) {
     return f;
   }
 
-  // 入站 2x2 网格
   add(inboundGrid, 'name', '名称', l.name, { maxLength: 64 });
   add(inboundGrid, 'port', 'AnyTLS 入站端口', l.port, { type: 'number' });
-  add(inboundGrid, 'enabled', '入站服务', String(!!l.enabled), { choices: [['true', '启用'], ['false', '关闭']] });
+  add(inboundGrid, 'enabled', '入站服务', String(!!l.enabled), { choices: [['true', '启用'], ['false', '关闭（纯备用）']] });
   randomize(add(inboundGrid, 'password', 'AnyTLS 密码', l.password), () => randString());
-  p.body.append(inboundGrid);
+  inboundSec.append(inboundGrid);
 
-  const out = el('div');
-  out.setAttribute('aria-live', 'polite');
-  const entry = { ...p, id: l.id, inputs, type: l.remote_type, raw: l, exitBadge, out };
-  p.body.append(populateLandingRemoteSection(entry, l, { isCreate: false, probeOut: out }));
-  renderFailoverBar(entry.failoverBar, entry, l.failover_state);
+  const entry = { ...p, id: l.id, inputs, type: l.remote_type, raw: l, exitBadge, failoverBar, out, ctx };
+
+  const paintConn = curL => {
+    const hasURI = Boolean(curL.enabled && curL.uri);
+    summaryQuick.replaceChildren();
+    connHost.replaceChildren();
+    summaryQuick.hidden = !hasURI;
+    connHost.hidden = !hasURI;
+    if (hasURI) {
+      summaryQuick.append(
+        summaryButton('复制 URI', () => copy(curL.uri), 'secondary', '复制落地 URI'),
+        summaryButton('二维码', () => showQR('落地 · ' + (curL.name || curL.id), curL.uri), 'quiet', '查看二维码')
+      );
+      connHost.append(buildLandingConnBlock(curL, ctx, entry, out));
+    }
+  };
+  entry.refreshConn = paintConn;
+  paintConn(l);
+
+  const remoteSec = populateLandingRemoteSection(entry, l, { isCreate: false, probeOut: out });
+  renderFailoverBar(failoverBar, entry, l.failover_state);
+
+  const ops = el('div', 'actions end');
+  p.body.append(connHost, failoverBar, inboundSec, remoteSec, ops, out);
 
   entry.form = watchForm(p.root, inputs, p.mark);
   switchRemote(entry, l.remote_type, false);
 
-  const ops = el('div', 'actions end');
+  const flushFailover = () => {
+    if (entry.pendingFailoverRefresh) {
+      entry.pendingFailoverRefresh = false;
+      renderFailoverSelection(entry, false);
+    }
+  };
+
   ops.append(
-    button('保存修改', () => formAction(entry.form, () => saveLanding(entry)), 'primary'),
-    button('重置凭证', () => formAction(entry.form, () => regenLanding(entry))),
-    button('健康检测', () => checkHealth('landing-' + entry.id, out, {
-      onResult: j => { if (j.failover_state) syncLandingFailoverUI(entry, j.failover_state); },
-    })),
-    button('删除', () => formAction(entry.form, () => deleteLanding(entry)), 'danger')
+    button('保存修改', () => formAction(entry.form, () => saveLanding(entry), flushFailover), 'primary'),
+    button('重置凭证', () => formAction(entry.form, () => regenLanding(entry), flushFailover))
   );
-  p.body.append(ops, out);
+  if (!l.enabled || !l.uri) {
+    ops.append(
+      button('健康检测', () => checkHealth('landing-' + entry.id, out, {
+        onResult: j => { if (j.failover_state) syncLandingFailoverUI(entry, j.failover_state); },
+      }), 'secondary'),
+      plainButton('查看日志', () => openServiceLogs('ss'), 'quiet')
+    );
+  }
+  ops.append(button('删除', () => formAction(entry.form, () => deleteLanding(entry), flushFailover), 'danger'));
+
   state.landings.set(l.id, entry);
   return entry;
 }
@@ -2614,7 +2983,10 @@ function switchRemote(entry, type, changed = true) {
   for (const b of entry.segment.querySelectorAll('button')) {
     b.setAttribute('aria-pressed', String(b.dataset.type === type));
   }
-  if (changed) entry.form.update();
+  if (changed) {
+    markLandingDraftChanged(entry);
+    entry.form.update();
+  }
 }
 
 function replaceLanding(entry, l) {
@@ -2622,22 +2994,64 @@ function replaceLanding(entry, l) {
   const idx = state.landingList.findIndex(x => String(x.id) === String(l.id));
   if (idx >= 0) state.landingList[idx] = landingData(l);
   state.forms.delete(entry.form);
-  const next = renderLandingCard(l);
-  entry.root.replaceWith(next.root);
+  const next = renderLandingCard(l, entry.ctx);
   next.root.open = entry.root.open;
+  entry.root.replaceWith(next.root);
   refreshFailoverSelects();
 }
 
 async function saveLanding(entry) {
-  const body = landingPayload(entry);
-  if (!body.name.trim()) throw new Error('名称不能为空');
-  if (!body.password.trim()) throw new Error('入站密码不能为空');
+  const { inputs, form } = entry;
+  if (entry.uriImport?.input.value.trim()) {
+    throw new Error('检测到未解析的节点 URI，请先点击「解析填入」或取消导入栏');
+  }
+  const changed = new Set(Object.keys(inputs).filter(k => k !== 'uri_draft' && inputs[k].value !== form.initial[k]));
+  if (!changed.size) {
+    toast('没有需要保存的修改');
+    return;
+  }
+  const body = { id: entry.id };
+  if (changed.has('name')) {
+    const name = inputs.name.value.trim();
+    if (!name) throw new Error('名称不能为空');
+    body.name = name;
+  }
+  if (changed.has('port')) body.port = validPort(inputs.port.value);
+  if (changed.has('enabled')) body.enabled = inputs.enabled.value === 'true';
+  if (changed.has('password')) {
+    if (!inputs.password.value.trim()) throw new Error('入站密码不能为空');
+    body.password = inputs.password.value;
+  }
+  if (changed.has('remote_enabled')) body.remote_enabled = inputs.remote_enabled.value === 'true';
+  if (changed.has('remote_type')) body.remote_type = entry.type;
+  if (changed.has('failover_ids')) body.failover_ids = [...(entry.failoverIDs || [])];
+  const ssKeys = ['ss_host', 'ss_port', 'ss_method', 'ss_password'];
+  const socksKeys = ['socks_host', 'socks_port', 'socks_user', 'socks_password'];
+  if (ssKeys.some(k => changed.has(k))) {
+    body.remote_ss = {
+      host: inputs.ss_host.value.trim(),
+      port: Number(inputs.ss_port.value) || 0,
+      method: inputs.ss_method.value.trim(),
+      password: inputs.ss_password.value,
+    };
+  }
+  if (socksKeys.some(k => changed.has(k))) {
+    body.remote_socks = {
+      host: inputs.socks_host.value.trim(),
+      port: Number(inputs.socks_port.value) || 0,
+      user: inputs.socks_user.value.trim(),
+      password: inputs.socks_password.value,
+    };
+  }
   const seq = state.seq;
   const j = await post('landings/update', body);
   if (!j.landing) throw new Error('保存响应缺少落地信息，请刷新核实');
   invalidateDashboard();
-  if (seq === state.seq) replaceLanding(entry, j.landing);
-  toast('落地配置已保存，服务已应用');
+  if (seq === state.seq) {
+    replaceLanding(entry, j.landing);
+    state.refreshNodesOverviewCounts?.();
+  }
+  toast(j.restarted === false ? '落地配置已保存（未重启运行进程）' : '落地配置已保存，服务已应用');
 }
 
 async function regenLanding(entry) {
@@ -2649,6 +3063,7 @@ async function regenLanding(entry) {
   entry.inputs.password.value = j.landing.password || '';
   entry.form.initial.password = entry.inputs.password.value;
   entry.raw = landingData(j.landing);
+  entry.refreshConn?.(entry.raw);
   entry.form.update();
   toast('入站凭证已重置');
 }
@@ -2664,7 +3079,186 @@ async function deleteLanding(entry) {
   state.landings.delete(entry.id);
   refreshFailoverSelects();
   if (!state.landings.size) $('#landingList').nextElementSibling.hidden = false;
+  state.refreshNodesOverviewCounts?.();
   toast('落地已删除');
+}
+
+// ===================== 页面 2：面板与证书 =====================
+
+function renderPanelPage(root, { s, c, cfg }) {
+  state.deployMode = cfg.docker_mode ? 'docker' : 'metal';
+
+  const settingsWrap = el('div', 'stack');
+  const inputs = {};
+  const panels = [];
+  let resolvedNode = null;
+  let serverIPEditSeq = 0;
+
+  // 1. 访问与安全（面板端口全站唯一修改入口）
+  const accessGroup = sectionGroup('sec-access', '面板访问与安全');
+  const accessPanel = fold('settings.basic', '访问、账号与安全策略', ':' + (s.panel_port || '') + ' · ' + (s.url_path || '/'), { open: true });
+  const accessGrid = el('div', 'grid');
+  const accessKeys = [];
+  const accessFields = [
+    ['panel_title', '节点信息', 'text', { placeholder: '留空使用 Manage' }],
+    ['url_path', 'URL 路径', 'text', { placeholder: '/panel/' }],
+    ['panel_port', '面板端口', 'number', { min: 1, max: 65535 }],
+    ['admin_user', '管理员账号', 'text', {}],
+    ['admin_pass', '新密码', 'password', { placeholder: '留空不修改' }],
+    ['session_hours', '会话时长（小时）', 'number', { min: 1, max: 720 }],
+    ['login_lock_threshold', '锁定阈值（次）', 'number', { min: 1, max: 100 }],
+    ['login_lock_minutes', '锁定时长（分钟）', 'number', { min: 1, max: 1440 }],
+  ];
+  for (const [name, label, type, opts] of accessFields) {
+    const f = field(label, name === 'admin_pass' ? '' : s[name], { type, id: 's_' + name, ...opts });
+    inputs[name] = f.input;
+    accessKeys.push(name);
+    accessGrid.append(f.wrap);
+  }
+  accessPanel.body.append(accessGrid);
+
+  // 面板进程控制与 SSH 恢复命令
+  const lifeSec = el('div', 'sub-section');
+  lifeSec.id = 'panelLifecycle';
+  const recovery = adminCmd('restart panel');
+  const ssh = state.deployMode === 'docker' ? '宿主机 SSH' : '服务器 SSH';
+  const panelOut = el('div');
+  panelOut.setAttribute('aria-live', 'polite');
+  const lifeOps = el('div', 'actions');
+  lifeOps.append(
+    button('健康检测', () => checkHealth('panel', panelOut), 'secondary'),
+    button('重启面板', async () => {
+      if (!confirm('重启管理面板？')) return;
+      await post('service', { target: 'panel', action: 'restart' });
+      showRestartOverlay('面板正在重启', location.href, 4);
+    }),
+    button('停止面板', async () => {
+      if (!confirm('停止后必须通过' + ssh + '执行 ' + recovery + ' 恢复，确认停止？')) return;
+      await post('service', { target: 'panel', action: 'stop' });
+      toast('面板已停止，请通过' + ssh + '执行 ' + recovery + ' 恢复');
+    }, 'danger'),
+    plainButton('查看面板日志', () => openServiceLogs('panel'), 'quiet')
+  );
+  lifeSec.append(el('div', 'sub-title', '面板进程与应急恢复'), lifeOps, help('恢复命令（' + ssh + '）'), commandBlock(recovery));
+  if (state.deployMode === 'docker') lifeSec.append(help('若改过容器名，请将 ansgo 替换为实际容器名。'));
+  lifeSec.append(panelOut);
+  accessPanel.body.append(lifeSec);
+  accessGroup.wrap.append(accessPanel.root);
+  settingsWrap.append(accessGroup.wrap);
+  panels.push({ panel: accessPanel, keys: accessKeys });
+
+  // 2. 网络入口与伪装
+  const netGroup = sectionGroup('sec-network', '网络入口与伪装');
+  const netPanel = fold('settings.network', '公网 IP 与伪装站', s.server_ip_resolved || s.server_ip || '域名回退', { open: true });
+  const netGrid = el('div', 'grid');
+  const netKeys = [];
+  const netFields = [
+    ['server_ip', '服务器公网 IP', 'text', { placeholder: '留空自动检测或回退域名' }],
+    ...(s.caddy_enable === 'true' ? [['disguise_panel', '直访伪装 :443', 'text', { placeholder: 'proxy:https://example.com 或 page' }]] : []),
+    ['disguise_naive', 'NaiveProxy 伪装', 'text', { placeholder: 'proxy:https://example.com 或 page' }],
+  ];
+  let detectHint = null;
+  for (const [name, label, type, opts] of netFields) {
+    const f = field(label, s[name], { type, id: 's_' + name, ...opts });
+    inputs[name] = f.input;
+    netKeys.push(name);
+    netGrid.append(f.wrap);
+    if (name === 'server_ip') {
+      f.input.addEventListener('input', () => { serverIPEditSeq++; });
+      f.line.append(button('自动检测', async () => {
+        const snapSeq = serverIPEditSeq;
+        const seq = state.seq;
+        const j = await api('api/detect-public-ip');
+        if (seq !== state.seq || !f.input.isConnected) return;
+        if (snapSeq !== serverIPEditSeq) {
+          if (detectHint) {
+            detectHint.hidden = false;
+            detectHint.textContent = '自动检测候选公网 IP：' + j.ip + '（检测到期间你已手动编辑，未覆盖当前输入）';
+          }
+          toast('检测到候选 IP：' + j.ip + '（已保留你手工输入的内容）');
+          return;
+        }
+        f.input.value = j.ip;
+        f.input.dispatchEvent(new Event('input', { bubbles: true }));
+        if (detectHint) detectHint.hidden = true;
+        toast('已填入候选 IP，保存后生效');
+      }, 'secondary'));
+    }
+  }
+  netPanel.body.append(netGrid);
+  detectHint = help('');
+  detectHint.hidden = true;
+  resolvedNode = help('当前生效地址：' + (s.server_ip_resolved || s.server_ip || '域名回退'));
+  netPanel.body.append(resolvedNode, detectHint);
+  if (s.server_ip_hint) netPanel.body.append(note(s.server_ip_hint, 'warning'));
+
+  const updateMarks = form => {
+    for (const { panel, keys } of panels) {
+      panel.mark.hidden = !keys.some(k => inputs[k].value !== form.initial[k]);
+    }
+  };
+  const form = watchForm(settingsWrap, inputs, null, updateMarks);
+
+  const limits = {
+    panel_port: [1, 65535, '面板端口'],
+    session_hours: [1, 720, '会话时长'],
+    login_lock_threshold: [1, 100, '锁定阈值'],
+    login_lock_minutes: [1, 1440, '锁定时长'],
+  };
+
+  const setOps = el('div', 'actions end');
+  setOps.append(button('保存设置', () => formAction(form, async () => {
+    const body = {};
+    for (const [k, i] of Object.entries(inputs)) {
+      if (k === 'admin_pass' && !i.value) continue;
+      if (i.value === form.initial[k]) continue;
+      if (k === 'url_path') validateClientURLPath(i.value);
+      if (i.type === 'number') {
+        const num = Number(i.value);
+        const [min, max, label] = limits[k] || [1, 65535, k];
+        if (!Number.isInteger(num) || num < min || num > max) {
+          throw new Error(label + '必须为 ' + min + '–' + max + ' 的整数');
+        }
+        body[k] = num;
+      } else {
+        body[k] = i.value;
+      }
+    }
+    if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
+    const j = await post('settings', body);
+    invalidateDashboard();
+    if ('panel_title' in body && !String(inputs.panel_title.value).trim()) {
+      inputs.panel_title.value = 'ANS-GO 管理面板';
+    }
+    document.title = panelDisplayTitle(inputs.panel_title.value);
+    if ('admin_user' in body && inputs.admin_user.value.trim()) {
+      $('#topuser').textContent = inputs.admin_user.value.trim();
+    }
+    if ('server_ip' in body && resolvedNode) {
+      const nextResolved = inputs.server_ip.value.trim() || s.server_ip_resolved || '域名回退';
+      resolvedNode.textContent = '当前生效地址：' + nextResolved;
+      netPanel.sub.textContent = nextResolved;
+    }
+    inputs.admin_pass.value = '';
+    form.accept();
+    if (handleRestart(j)) return;
+    if (j.relogin) {
+      toast(j.msg || '管理员账号或密码已修改，请重新登录');
+      showLogin(true);
+      return;
+    }
+    toast('设置已保存');
+  }), 'primary'));
+  netPanel.body.append(setOps);
+  netGroup.wrap.append(netPanel.root);
+  settingsWrap.append(netGroup.wrap);
+  root.append(settingsWrap);
+  panels.push({ panel: netPanel, keys: netKeys });
+
+  // 3. TLS 证书管理区
+  const certGroup = sectionGroup('sec-cert', 'TLS 证书');
+  renderCertSection(certGroup.wrap, { c, cfg });
+  root.append(certGroup.wrap);
 }
 
 function shq(s) { return "'" + String(s ?? '').replace(/'/g, "'\\''") + "'"; }
@@ -2704,12 +3298,12 @@ function certOverviewSubtitle(c = {}) {
   return c.error ? '需要关注' : (c.subject || '共享证书') + ' · 剩余 ' + (c.days_left ?? '未知') + ' 天';
 }
 
-function renderCert(root, { c, cfg }) {
+function renderCertSection(root, { c, cfg }) {
   const overview = fold('cert.overview', '证书状态', certOverviewSubtitle(c), { open: true });
   overview.body.append(certDetails(c));
   root.append(overview.root);
 
-  const source = fold('cert.source', '证书来源', cfg.mode === 'manual' ? '手动证书' : 'ACME · Dynu DNS-01');
+  const source = fold('cert.source', '证书来源', cfg.mode === 'manual' ? '手动证书' : 'ACME · Dynu DNS-01', { open: true });
   const mode = field('证书来源', cfg.mode || 'acme', { id: 'cert_mode', choices: [['acme', 'ACME 自动签发'], ['manual', '手动证书']] });
   const acme = el('div', 'sub-section');
   const manual = el('div', 'sub-section');
@@ -2738,7 +3332,9 @@ function renderCert(root, { c, cfg }) {
   const ops = el('div', 'actions end');
   const pending = note('来源已切换，请先保存后再执行证书操作。', 'warning');
   pending.id = 'cert_mode_pending';
-  source.body.append(ops, pending);
+  const dockerAcmeHint = help('提示：若此前在 Docker 宿主机安装过手动证书定时同步任务，切回 ACME 后建议删除 /etc/cron.d/ansgo-docker-manual-cert-sync（容器端也已自动保护非 manual 模式）。');
+  dockerAcmeHint.hidden = true;
+  source.body.append(ops, pending, dockerAcmeHint);
   root.append(source.root);
 
   const form = watchForm(source.root, { mode: mode.input, apiKey: apiKey.input, email: email.input, full: full.input, key: key.input }, source.mark);
@@ -2774,7 +3370,7 @@ function renderCert(root, { c, cfg }) {
     root.append(scriptWrap);
   }
 
-  const issueSwitchBtn = button('签发并切换到 ACME', () => formAction(form, () => certOperation(certEntry, 'issue')), 'primary');
+  const issueSwitchBtn = button('签发并切换到 ACME', () => withBusyOp(() => formAction(form, () => certOperation(certEntry, 'issue'))), 'primary');
   const certEntry = {
     form, mode, acmeOps, manualOps, pending, cfg, log, apiKey, email, actions, overview,
     refreshOverview(cert) {
@@ -2791,6 +3387,7 @@ function renderCert(root, { c, cfg }) {
     acme.hidden = false;
     manual.hidden = selected !== 'manual';
     pending.hidden = !changed;
+    dockerAcmeHint.hidden = !(cfg.docker_mode && savedMode === 'manual' && selected === 'acme');
     acmeOps.hidden = changed || selected !== 'acme';
     manualOps.hidden = changed || selected !== 'manual';
     issueSwitchBtn.hidden = savedMode !== 'manual';
@@ -2801,7 +3398,7 @@ function renderCert(root, { c, cfg }) {
   }
   mode.input.addEventListener('change', sync);
 
-  ops.append(button('保存来源设置', () => formAction(form, async () => {
+  ops.append(button('保存来源设置', () => withBusyOp(() => formAction(form, async () => {
     const selected = mode.input.value;
     const body = { mode: selected };
     const newKey = apiKey.input.value.trim();
@@ -2814,7 +3411,8 @@ function renderCert(root, { c, cfg }) {
       body.fullchain = full.input.value;
       body.privkey = key.input.value;
     }
-    if (!confirm(savedMode === 'manual' && selected === 'acme' ? '签发成功后切换到 ACME？失败时保留手动证书。约需 1–3 分钟。' : '保存证书来源？相关服务及面板可能重启。')) return;
+    const switchingToAcme = savedMode === 'manual' && selected === 'acme';
+    if (!confirm(switchingToAcme ? '签发成功后切换到 ACME？失败时保留手动证书。约需 1–3 分钟。' : '保存证书来源？相关服务及面板可能重启。')) return;
     let j;
     try {
       j = await post('cert/config', body);
@@ -2836,13 +3434,15 @@ function renderCert(root, { c, cfg }) {
     form.accept();
     source.sub.textContent = selected === 'manual' ? '手动证书' : 'ACME · Dynu DNS-01';
     sync();
-    if (!handleRestart(j)) toast('证书来源设置已保存');
-  }), 'primary'), issueSwitchBtn);
+    if (!handleRestart(j)) {
+      toast(switchingToAcme && cfg.docker_mode ? '已切换到 ACME，如曾配置宿主机手动证书 cron 建议一并清理' : '证书来源设置已保存');
+    }
+  })), 'primary'), issueSwitchBtn);
 
   for (const [label, endpoint] of [['立即签发证书', 'issue'], ['手动续期', 'renew']]) {
-    acmeOps.append(button(label, () => formAction(form, () => certOperation(certEntry, endpoint)), endpoint === 'issue' ? 'primary' : ''));
+    acmeOps.append(button(label, () => withBusyOp(() => formAction(form, () => certOperation(certEntry, endpoint))), endpoint === 'issue' ? 'primary' : ''));
   }
-  manualOps.append(button(cfg.docker_mode ? '同步并重新加载证书' : '重新加载证书', () => formAction(form, () => certOperation(certEntry, 'reload')), 'primary'));
+  manualOps.append(button(cfg.docker_mode ? '同步并重新加载证书' : '重新加载证书', () => withBusyOp(() => formAction(form, () => certOperation(certEntry, 'reload'))), 'primary'));
   sync();
 }
 
@@ -2876,12 +3476,248 @@ async function certOperation(entry, operation) {
   }
 }
 
+// ===================== 页面 3：系统维护 =====================
+
 function formatTime(sec) {
   if (!sec) return '—';
   const d = new Date(sec * 1000);
   const pad = n => String(n).padStart(2, '0');
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
 }
+
+function bytes(v) {
+  const n = Number(v) || 0;
+  if (n < 1024) return n + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)) - 1, 3);
+  return (n / 1024 ** (i + 1)).toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+}
+
+const hostUpgrade = 'curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh | bash -s -- --yes';
+
+function systemResources(info) {
+  const body = el('div', 'stack');
+  const grid = el('div', 'metrics-strip');
+  const disk = info.disk || {};
+  const usage = info.usage || {};
+  grid.append(
+    stat('当前版本', info.version || '未知', info.arch || '未知架构'),
+    stat('部署形态', info.deploy_mode === 'docker' ? 'Docker' : '裸金属'),
+    stat('物理内存', bytes((info.mem_total_kb || 0) * 1024)),
+    stat('磁盘可用', bytes(disk.avail), bytes(disk.used) + ' / ' + bytes(disk.total))
+  );
+  body.append(grid, dataList([
+    ['配置备份', bytes(usage.backups_bytes) + ' · ' + (usage.backups_count || 0) + ' 份'],
+    ['项目日志', bytes(usage.logs_bytes)],
+    ['Journal', bytes(usage.journal_bytes)],
+    ['临时探测文件', bytes(usage.probe_tmp_bytes)],
+    ['面板资源上限', info.limits?.panel_mem_max || '未报告'],
+    ['sing-box 上限', info.limits?.singbox_mem_max || '未报告'],
+    ['Caddy 上限', info.limits?.caddy_mem_max || '未报告'],
+  ]));
+  return body;
+}
+
+function renderSystemPage(root, { info, settings, status, notify, overview }, navOpts = {}) {
+  state.deployMode = info.deploy_mode;
+
+  // 1. 资源、升级与清理
+  const upgGroup = sectionGroup('sec-upgrade', '资源与升级');
+  const resPanel = fold('system.resources', '系统资源', info.version + ' · ' + (info.deploy_mode === 'docker' ? 'Docker' : '裸金属') + ' · ' + info.arch, { open: true });
+  resPanel.body.append(systemResources(info));
+  upgGroup.wrap.append(resPanel.root);
+
+  const upgrade = fold('system.upgrade', '版本与升级', '', { open: true });
+  const ops = el('div', 'actions');
+  const result = el('div', 'help', '');
+  result.hidden = true;
+  const log = el('pre', 'logs');
+  const progress = el('p', 'help');
+  log.id = 'upgradeLog';
+  progress.id = 'upgradeMessage';
+  let latest = '';
+  const start = button('一键升级', async () => {
+    if (!confirm('升级会中断面板与代理连接，确认现在升级？')) return;
+    const baseline = await api('api/system/upgrade-status');
+    await post('system/upgrade', latest ? { version: latest } : {});
+    state.upgradeBaseline = baseline;
+    state.upgradeSeen = false;
+    state.upgradeLog = '';
+    state.upgradeMessage = '升级任务已提交，正在等待进度…';
+    state.upgrading = true;
+    state.upgradeStarted = Date.now();
+    start.disabled = true;
+    paintUpgrade(true);
+    pollUpgrade();
+  }, 'primary');
+  start.disabled = !info.upgrade_supported || info.deploy_mode === 'docker' || state.upgrading;
+  ops.append(button('检查更新', async () => {
+    const j = await post('system/check-update');
+    // 仅在确实有更新时缓存目标版本，避免“已是最新”后误提交旧版本
+    latest = j.has_update ? (j.latest || '') : '';
+    result.hidden = false;
+    result.textContent = j.has_update ? '发现新版本 ' + j.latest + '（当前 ' + j.current + '）' : '当前已是最新稳定版本 ' + j.current;
+    toast(result.textContent);
+  }), start);
+  upgrade.body.append(ops, result, progress, log);
+  state.upgradeButton = start;
+  if (info.deploy_mode === 'docker' || !info.upgrade_supported) {
+    const cmdWrap = el('div', 'cmd-block');
+    cmdWrap.append(
+      note('Docker 请在宿主机执行下方升级命令。', 'warning'),
+      el('pre', 'uri-box', hostUpgrade),
+      button('复制宿主升级命令', () => copy(hostUpgrade), 'quiet', 'copy')
+    );
+    upgrade.body.append(cmdWrap);
+  }
+  upgGroup.wrap.append(upgrade.root);
+
+  const policy = fold('system.policy', '自动升级与保留策略', (info.auto_upgrade ? '自动升级已开启' : '自动升级已关闭') + ' · 保留 ' + (settings.backup_keep || 5) + ' 份');
+  const auto = field('自动升级', String(!!info.auto_upgrade), { choices: [['false', '关闭'], ['true', '开启 · 每周检查稳定版']] });
+  const keep = field('每类备份保留份数', settings.backup_keep || 5, { type: 'number', min: 1, max: 30, id: 'backup_keep' });
+  const pg = el('div', 'grid');
+  auto.input.disabled = !info.auto_upgrade_supported || info.deploy_mode === 'docker';
+  pg.append(auto.wrap, keep.wrap);
+  policy.body.append(pg);
+  const policyForm = watchForm(policy.root, { auto: auto.input, keep: keep.input }, policy.mark);
+  const savePolicyOps = el('div', 'actions end');
+  savePolicyOps.append(button('保存策略', () => formAction(policyForm, async () => {
+    const count = Number(keep.input.value);
+    if (!Number.isInteger(count) || count < 1 || count > 30) throw new Error('备份保留份数必须为 1–30');
+    let changed = false;
+    if (keep.input.value !== policyForm.initial.keep) {
+      await post('settings', { backup_keep: count });
+      policyForm.initial.keep = keep.input.value;
+      changed = true;
+    }
+    if (info.auto_upgrade_supported && info.deploy_mode !== 'docker' && auto.input.value !== policyForm.initial.auto) {
+      await post('system/auto-upgrade', { enabled: auto.input.value === 'true' });
+      policyForm.initial.auto = auto.input.value;
+      changed = true;
+    }
+    policyForm.accept();
+    policy.sub.textContent = (auto.input.value === 'true' ? '自动升级已开启' : '自动升级已关闭') + ' · 保留 ' + count + ' 份';
+    toast(changed ? '维护策略已保存' : '没有需要保存的修改');
+  }), 'primary'));
+  policy.body.append(savePolicyOps);
+  upgGroup.wrap.append(policy.root);
+
+  const cleanup = fold('system.cleanup', '空间清理');
+  const cleanupOps = el('div', 'actions');
+  const cleanupLog = el('pre', 'logs', '尚未执行清理');
+  cleanupOps.append(button('一键清理', async () => {
+    if (!confirm('按保留策略清理旧备份、日志与过期临时文件？')) return;
+    const j = await post('system/cleanup');
+    cleanupLog.textContent = '已释放 ' + bytes(j.freed_bytes) + '\n' + (j.log || '清理完成');
+    toast('清理完成，释放 ' + bytes(j.freed_bytes));
+    const fresh = await api('api/system/info');
+    if (resPanel.root.isConnected) resPanel.body.replaceChildren(systemResources(fresh));
+  }, 'primary'));
+  cleanup.body.append(cleanupOps, cleanupLog);
+  upgGroup.wrap.append(cleanup.root);
+  root.append(upgGroup.wrap);
+
+  if (status.running) {
+    state.upgrading = true;
+    state.upgradeStarted = state.upgradeStarted || Date.now();
+    start.disabled = true;
+  }
+  state.upgradeLog = status.log || state.upgradeLog;
+  state.upgradeMessage = status.running ? '升级进行中；面板重启时将自动重连' : status.result === 'success' ? '上次升级成功' : status.result === 'failed' ? '上次升级失败，请查看日志' : state.upgradeMessage;
+  paintUpgrade(true);
+  if (state.upgrading) pollUpgrade();
+
+  // 2. 消息提醒
+  const notifyGroup = sectionGroup('sec-notify', '消息提醒', badge(notify.enabled ? '已开启' : '未开启', notify.enabled ? 'good' : ''));
+  renderNotifySection(notifyGroup.wrap, notify, { forceOpen: navOpts.origTab === 'notify' || navOpts.anchor === 'sec-notify' });
+  root.append(notifyGroup.wrap);
+
+  // 3. 配置与节点导入导出
+  const transferGroup = sectionGroup('sec-transfer', '迁移与恢复（导入导出）');
+  renderTransferSection(transferGroup.wrap, overview, { forceOpen: navOpts.origTab === 'transfer' || navOpts.anchor === 'sec-transfer' });
+  root.append(transferGroup.wrap);
+
+  // 4. 运行日志
+  const logGroup = sectionGroup('sec-logs', '运行日志');
+  renderLogSection(logGroup.wrap, { forceOpen: navOpts.origTab === 'log' || navOpts.anchor === 'sec-logs' || Boolean(navOpts.logTarget) });
+  root.append(logGroup.wrap);
+}
+
+function paintUpgrade(forceScroll = false) {
+  const log = $('#upgradeLog'), message = $('#upgradeMessage');
+  if (log) {
+    const nextText = state.upgradeLog || '等待升级日志…';
+    if (log.textContent !== nextText) {
+      const nearBottom = forceScroll || !log.scrollHeight || (log.scrollHeight - (log.scrollTop || 0) - (log.clientHeight || 0) <= 40);
+      log.textContent = nextText;
+      if (nearBottom) log.scrollTop = log.scrollHeight;
+    }
+  }
+  if (message) message.textContent = state.upgradeMessage;
+}
+
+function upgradePollDelay() {
+  const hidden = typeof document.visibilityState === 'string' && document.visibilityState === 'hidden';
+  return (state.tab === 'system' && !hidden) ? 2000 : 8000;
+}
+
+async function pollUpgrade() {
+  clearTimeout(state.upgradeTimer);
+  if (!state.upgrading || !state.authed || state.upgradePolling) return;
+  state.upgradePolling = true;
+  try {
+    const j = await api('api/system/upgrade-status', { quiet: true, timeoutMs: 12000 });
+    state.upgradeLog = j.log || state.upgradeLog;
+    if (j.running) {
+      state.upgradeSeen = true;
+      state.upgradeMessage = '升级进行中；面板重启后会自动重新连接';
+    } else if (['success', 'failed'].includes(j.result) && (state.upgradeSeen || !state.upgradeBaseline || j.result !== state.upgradeBaseline.result || j.log !== state.upgradeBaseline.log)) {
+      state.upgrading = false;
+      state.upgradeSeen = false;
+      state.upgradeBaseline = null;
+      state.upgradeMessage = j.result === 'success' ? '升级成功，已重新连接面板' : '升级失败，请查看日志与回滚结果';
+      if (state.upgradeButton?.isConnected) state.upgradeButton.disabled = false;
+      toast(state.upgradeMessage);
+      if (j.result === 'success') {
+        invalidateDashboard();
+        const a = await api('api/auth', { quiet: true, timeoutMs: 10000 });
+        if (!a.authed) { showLogin(true); return; }
+        $('#verTag').textContent = 'v' + String(a.version || '-').replace(/^v/, '');
+        if (state.tab === 'system') {
+          const seq = state.seq;
+          const fresh = await api('api/system/info', { quiet: true, timeoutMs: 10000 });
+          if (seq === state.seq) {
+            const p = $('#content').querySelector('[data-fold="system.resources"]');
+            if (p) {
+              p.querySelector('.panel-body').replaceChildren(systemResources(fresh));
+              const sub = p.querySelector('small');
+              if (sub) sub.textContent = fresh.version + ' · 升级后已重新连接';
+            }
+          }
+        }
+      }
+    } else {
+      state.upgradeMessage = '等待升级任务启动…';
+    }
+  } catch (e) {
+    state.upgradeMessage = e.status === 401 ? '面板已恢复，请登录后继续查看进度' : '面板暂时离线，正在自动重连…';
+  } finally {
+    state.upgradePolling = false;
+    paintUpgrade();
+    if (state.upgrading && state.authed) {
+      if (Date.now() - (state.upgradeStarted || 0) > 20 * 60 * 1000) {
+        state.upgrading = false;
+        state.upgradeMessage = '等待超过 20 分钟，请重新进入维护页核实升级状态';
+        if (state.upgradeButton?.isConnected) state.upgradeButton.disabled = false;
+        paintUpgrade();
+      } else {
+        state.upgradeTimer = setTimeout(pollUpgrade, upgradePollDelay());
+      }
+    }
+  }
+}
+
+// ===================== 消息提醒分区 =====================
 
 function renderNotifyHistory(container, history = []) {
   if (!history || !history.length) {
@@ -2907,7 +3743,7 @@ function renderNotifyHistory(container, history = []) {
   container.replaceChildren(list);
 }
 
-function renderNotify(root, n) {
+function renderNotifySection(root, n, { forceOpen = false } = {}) {
   const inputs = {};
   const panels = [];
   let hasTGToken = !!n.has_tg_token;
@@ -2922,8 +3758,9 @@ function renderNotify(root, n) {
     return f;
   };
 
-  // 1. 总开关与触发事件
-  const eventsPanel = fold('notify.events', '提醒事件', n.enabled ? '已开启' : '已关闭', { open: true });
+  const notifyWrap = el('div', 'stack');
+
+  const eventsPanel = fold('notify.events', '提醒事件', n.enabled ? '已开启' : '已关闭', { forceOpen });
   const evKeys = [];
   const topGrid = el('div', 'grid');
   add(topGrid, evKeys, 'enabled', '后台提醒', String(!!n.enabled), { choices: boolChoices });
@@ -2937,11 +3774,10 @@ function renderNotify(root, n) {
   add(evGrid, evKeys, 'on_upgrade', '系统升级结果', String(n.on_upgrade !== false), { choices: boolChoices });
   evSub.append(el('div', 'sub-title', '触发事件'), evGrid);
   eventsPanel.body.append(topGrid, evSub);
-  root.append(eventsPanel.root);
+  notifyWrap.append(eventsPanel.root);
   panels.push({ panel: eventsPanel, keys: evKeys });
 
-  // 2. Telegram Bot
-  const tgPanel = fold('notify.telegram', 'Telegram Bot', n.tg_enabled ? (n.tg_chat_id || '已开启') : '未开启', { open: true });
+  const tgPanel = fold('notify.telegram', 'Telegram Bot', n.tg_enabled ? (n.tg_chat_id || '已开启') : '未开启', { forceOpen });
   const tgKeys = [];
   const tgGrid = el('div', 'grid');
   add(tgGrid, tgKeys, 'tg_enabled', 'Telegram 提醒', String(!!n.tg_enabled), { choices: boolChoices });
@@ -2960,11 +3796,10 @@ function renderNotify(root, n) {
   });
   const tgOps = el('div', 'actions end');
   tgPanel.body.append(tgGrid, tgOps);
-  root.append(tgPanel.root);
+  notifyWrap.append(tgPanel.root);
   panels.push({ panel: tgPanel, keys: tgKeys });
 
-  // 3. 邮箱 SMTP
-  const mailPanel = fold('notify.email', '邮箱（SMTP）', n.email_enabled ? (n.email_to || '已开启') : '未开启', { open: true });
+  const mailPanel = fold('notify.email', '邮箱（SMTP）', n.email_enabled ? (n.email_to || '已开启') : '未开启', { forceOpen });
   const mailKeys = [];
   const mailGrid = el('div', 'grid');
   add(mailGrid, mailKeys, 'email_enabled', '邮箱提醒', String(!!n.email_enabled), { choices: boolChoices });
@@ -2988,7 +3823,7 @@ function renderNotify(root, n) {
   add(mailGrid, mailKeys, 'email_to', '收件人', n.email_to || '', { maxLength: 512, placeholder: 'ops@example.com，多个逗号分隔' });
   const mailOps = el('div', 'actions end');
   mailPanel.body.append(mailGrid, mailOps);
-  root.append(mailPanel.root);
+  notifyWrap.append(mailPanel.root);
   panels.push({ panel: mailPanel, keys: mailKeys });
 
   const syncNotifyDim = () => {
@@ -3008,7 +3843,7 @@ function renderNotify(root, n) {
       panel.mark.hidden = !keys.some(k => inputs[k].value !== form.initial[k]);
     }
   };
-  const form = watchForm(root, inputs, null, updateMarks);
+  const form = watchForm(notifyWrap, inputs, null, updateMarks);
 
   const historyPanel = fold('notify.history', '最近记录', (n.history?.length || 0) + ' 条');
   const historyBox = el('div');
@@ -3022,12 +3857,12 @@ function renderNotify(root, n) {
   historyPanel.body.append(historyOps, historyBox);
   renderNotifyHistory(historyBox, n.history || []);
 
-  const buildPayload = () => {
+  const buildPayload = (onlyChanged = false) => {
     const warnDays = Number(inputs.cert_days_warn.value);
     if (!Number.isInteger(warnDays) || warnDays < 1 || warnDays > 90) throw new Error('证书临期阈值必须为 1–90 的整数');
     const port = Number(inputs.smtp_port.value || 465);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('SMTP 端口必须为 1–65535 的整数');
-    const body = {
+    const full = {
       enabled: inputs.enabled.value === 'true',
       on_failover: inputs.on_failover.value === 'true',
       on_service: inputs.on_service.value === 'true',
@@ -3046,9 +3881,16 @@ function renderNotify(root, n) {
       email_from: inputs.email_from.value.trim(),
       email_to: inputs.email_to.value.trim(),
     };
-    if (inputs.tg_bot_token.value.trim()) body.tg_bot_token = inputs.tg_bot_token.value.trim();
-    if (inputs.smtp_pass.value) body.smtp_pass = inputs.smtp_pass.value;
-    return body;
+    if (inputs.tg_bot_token.value.trim()) full.tg_bot_token = inputs.tg_bot_token.value.trim();
+    if (inputs.smtp_pass.value) full.smtp_pass = inputs.smtp_pass.value;
+    if (!onlyChanged) return full;
+    const diff = {};
+    for (const [k, val] of Object.entries(full)) {
+      if (k === 'tg_bot_token' || k === 'smtp_pass' || inputs[k].value !== form.initial[k]) {
+        diff[k] = val;
+      }
+    }
+    return diff;
   };
 
   const applySaved = j => {
@@ -3069,14 +3911,14 @@ function renderNotify(root, n) {
   };
 
   const sendTest = channel => formAction(form, async () => {
-    const body = { ...buildPayload(), channel };
+    const body = { ...buildPayload(false), channel };
     try {
       const j = await post('notify/test', body);
       if (j.history && historyBox.isConnected) {
         renderNotifyHistory(historyBox, j.history);
         historyPanel.sub.textContent = j.history.length + ' 条';
       }
-      toast(channel === 'telegram' ? 'Telegram 测试消息已发送' : channel === 'email' ? '测试邮件已发送' : '测试提醒已发送');
+      toast(channel === 'telegram' ? 'Telegram 测试消息已发送（仅测试，未保存配置）' : channel === 'email' ? '测试邮件已发送（仅测试，未保存配置）' : '测试提醒已发送（仅测试，未保存配置）');
     } catch (e) {
       if (e.data?.history && historyBox.isConnected) {
         renderNotifyHistory(historyBox, e.data.history);
@@ -3086,154 +3928,25 @@ function renderNotify(root, n) {
     }
   });
 
-  tgOps.append(button('测试 Telegram', () => sendTest('telegram'), 'secondary'));
-  mailOps.append(button('测试邮件', () => sendTest('email'), 'secondary'));
+  tgOps.append(button('测试 Telegram 草稿', () => sendTest('telegram'), 'secondary'));
+  mailOps.append(button('测试邮件草稿', () => sendTest('email'), 'secondary'));
 
-  const ops = el('div', 'actions');
-  ops.append(
+  const saveBar = el('div', 'actions');
+  saveBar.append(
     button('保存提醒配置', () => formAction(form, async () => {
-      const j = await post('notify', buildPayload());
+      const diff = buildPayload(true);
+      if (!Object.keys(diff).length) { toast('没有需要保存的修改'); return; }
+      const j = await post('notify', diff);
       applySaved(j);
       toast('提醒配置已保存');
     }), 'primary'),
-    button('全部测试', () => sendTest('all'))
+    button('测试全部草稿', () => sendTest('all'), 'secondary')
   );
-  root.append(ops, historyPanel.root);
+  notifyWrap.append(saveBar, historyPanel.root);
+  root.append(notifyWrap);
 }
 
-function renderSet(root, s) {
-  const groups = [
-    ['basic', '基础设置', [
-      ['panel_title', '节点信息', 'text', { placeholder: '留空使用 Manage' }],
-      ['url_path', 'URL 路径', 'text', { placeholder: '/panel/' }],
-      ['panel_port', '面板端口', 'number', { min: 1, max: 65535 }],
-    ]],
-    ['security', '安全设置', [
-      ['admin_user', '管理员账号', 'text', {}],
-      ['admin_pass', '新密码', 'password', { placeholder: '留空不修改' }],
-      ['session_hours', '会话时长（小时）', 'number', { min: 1, max: 720 }],
-      ['login_lock_threshold', '锁定阈值（次）', 'number', { min: 1, max: 100 }],
-      ['login_lock_minutes', '锁定时长（分钟）', 'number', { min: 1, max: 1440 }],
-    ]],
-    ['disguise', '伪装设置', [
-      ...(s.caddy_enable === 'true' ? [['disguise_panel', '直访伪装 :443', 'text', { placeholder: 'proxy:https://example.com 或 page' }]] : []),
-      ['disguise_naive', 'NaiveProxy 伪装', 'text', { placeholder: 'proxy:https://example.com 或 page' }],
-    ]],
-    ['network', '网络入口', [
-      ['server_ip', '服务器公网 IP', 'text', { placeholder: '留空自动检测或回退域名' }],
-    ]],
-  ];
-
-  const inputs = {};
-  const panels = [];
-  let resolvedNode = null;
-
-  for (const [key, title, fields] of groups) {
-    const p = fold('settings.' + key, title, '', { open: true });
-    const grid = el('div', 'grid');
-    const panelKeys = [];
-    for (const [name, label, type, opts] of fields) {
-      const f = field(label, name === 'admin_pass' ? '' : s[name], { type, id: 's_' + name, ...opts });
-      inputs[name] = f.input;
-      panelKeys.push(name);
-      grid.append(f.wrap);
-      if (name === 'server_ip') {
-        f.line.append(button('自动检测', async () => {
-          const j = await api('api/detect-public-ip');
-          f.input.value = j.ip;
-          f.input.dispatchEvent(new Event('input', { bubbles: true }));
-          toast('已填入候选 IP，保存后生效');
-        }, 'secondary'));
-      }
-    }
-    p.body.append(grid);
-    if (key === 'network') {
-      resolvedNode = help('当前生效地址：' + (s.server_ip_resolved || s.server_ip || '域名回退'));
-      p.body.append(resolvedNode);
-      if (s.server_ip_hint) p.body.append(note(s.server_ip_hint, 'warning'));
-    }
-    root.append(p.root);
-    panels.push({ panel: p, keys: panelKeys });
-  }
-
-  const updateMarks = form => {
-    for (const { panel, keys } of panels) {
-      panel.mark.hidden = !keys.some(k => inputs[k].value !== form.initial[k]);
-    }
-  };
-  const form = watchForm(root, inputs, null, updateMarks);
-
-  const limits = {
-    panel_port: [1, 65535, '面板端口'],
-    session_hours: [1, 720, '会话时长'],
-    login_lock_threshold: [1, 100, '锁定阈值'],
-    login_lock_minutes: [1, 1440, '锁定时长'],
-  };
-
-  const ops = el('div', 'actions');
-  ops.append(button('保存设置', () => formAction(form, async () => {
-    const body = {};
-    for (const [k, i] of Object.entries(inputs)) {
-      if (k === 'admin_pass' && !i.value) continue;
-      if (i.value === form.initial[k]) continue;
-      if (i.type === 'number') {
-        const num = Number(i.value);
-        const [min, max, label] = limits[k] || [1, 65535, k];
-        if (!Number.isInteger(num) || num < min || num > max) {
-          throw new Error(label + '必须为 ' + min + '–' + max + ' 的整数');
-        }
-        body[k] = num;
-      } else {
-        body[k] = i.value;
-      }
-    }
-    if (!Object.keys(body).length) { toast('没有需要保存的修改'); return; }
-    const j = await post('settings', body);
-    invalidateDashboard();
-    if ('panel_title' in body && !String(inputs.panel_title.value).trim()) {
-      inputs.panel_title.value = 'ANS-GO 管理面板';
-    }
-    document.title = panelDisplayTitle(inputs.panel_title.value);
-    if ('admin_user' in body && inputs.admin_user.value.trim()) {
-      $('#topuser').textContent = inputs.admin_user.value.trim();
-    }
-    if ('server_ip' in body && resolvedNode) {
-      resolvedNode.textContent = '当前生效地址：' + (inputs.server_ip.value.trim() || s.server_ip_resolved || '域名回退');
-    }
-    inputs.admin_pass.value = '';
-    form.accept();
-    if (!handleRestart(j)) toast('设置已保存');
-  }), 'primary'));
-  root.append(ops);
-}
-
-function renderLog(root) {
-  const p = fold('logs', '服务日志', '最近 200 行', { open: true });
-  const s = field('服务', 'naive', {
-    choices: [
-      ['naive', 'NaiveProxy / Caddy'],
-      ['ss', 'Shadowsocks / AnyTLS / sing-box'],
-      ['socks', 'SOCKS5 / sing-box'],
-      ['panel', 'ANS-GO 面板'],
-    ],
-  });
-  const box = el('pre', 'logs', '选择服务后点击刷新');
-  const line = el('div', 'row bottom');
-  let request = 0;
-  const refresh = async () => {
-    const serial = ++request;
-    const seq = state.seq;
-    const target = s.input.value;
-    const j = await api('api/logs?target=' + encodeURIComponent(target) + '&n=200');
-    if (serial === request && seq === state.seq && box.isConnected) {
-      box.textContent = j.logs || '暂无日志';
-    }
-  };
-  line.append(s.wrap, button('刷新日志', refresh, 'primary'));
-  s.input.addEventListener('change', () => { box.textContent = '点击刷新查看此服务日志'; request++; });
-  p.body.append(line, box);
-  root.append(p.root);
-}
+// ===================== 导入导出分区 =====================
 
 function downloadTextFile(filename, text) {
   if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') return false;
@@ -3292,10 +4005,10 @@ function buildTransferSelector(source, options = {}) {
   const bundleSections = new Set(Array.isArray(source.sections) ? source.sections : []);
   const hasServices = isImport ? (services.length > 0 || bundleSections.has('services')) : true;
   const hasLandings = isImport ? (landings.length > 0 || bundleSections.has('landings')) : true;
-  const hasBasic = isImport ? Boolean(source.settings_basic) : Boolean(source.settings_basic);
-  const hasAccess = isImport ? Boolean(source.settings_access) : Boolean(source.settings_access);
-  const hasNotify = isImport ? Boolean(source.notify) : Boolean(source.notify);
-  const hasCert = isImport ? Boolean(source.cert) : Boolean(source.cert);
+  const hasBasic = Boolean(source.settings_basic);
+  const hasAccess = Boolean(source.settings_access);
+  const hasNotify = Boolean(source.notify);
+  const hasCert = Boolean(source.cert);
 
   let svcMeta = null, ldMeta = null;
 
@@ -3324,7 +4037,6 @@ function buildTransferSelector(source, options = {}) {
     if (cfgKeys.length) parts.push('系统配置 ' + cfgChecked + '/' + cfgKeys.length);
     counter.textContent = parts.join(' · ') || '无可选项';
 
-    // 检查落地兜底依赖：若某选中落地引用了未选中的同包落地，给出友好提示
     if (landings.length) {
       const selectedLd = new Set(sel.landing_ids);
       const ldByID = new Map(landings.map(l => [String(l.id), l]));
@@ -3430,45 +4142,25 @@ function buildTransferSelector(source, options = {}) {
 
   if (hasBasic) {
     const sb = source.settings_basic || {};
-    makeGroup(
-      'settings_basic',
-      '面板基础与伪装设置',
-      sb.panel_title || '',
-      '包含节点标题、伪装设置（:443 / Naive）、会话时长、登录锁定阈值与备份保留份数。'
-    );
+    makeGroup('settings_basic', '面板基础与伪装设置', sb.panel_title || '', '包含节点标题、伪装设置（:443 / Naive）、会话时长、登录锁定阈值与备份保留份数。');
   }
 
   if (hasAccess) {
     const sa = source.settings_access || {};
     const meta = [sa.panel_port ? ':' + sa.panel_port : '', sa.url_path || '', sa.admin_user || ''].filter(Boolean).join(' · ');
-    makeGroup(
-      'settings_access',
-      '面板访问与账号凭证',
-      meta,
-      '包含面板端口、URL 路径、服务器公网 IP、管理员账号及密码哈希。同机重装建议勾选，跨机迁移可按需取消以避免覆盖新机面板入口。'
-    );
+    makeGroup('settings_access', '面板访问与账号凭证', meta, '包含面板端口、URL 路径、服务器公网 IP、管理员账号及密码哈希。同机重装建议勾选，跨机迁移可按需取消以避免覆盖新机面板入口。');
   }
 
   if (hasNotify) {
     const n = source.notify || {};
     const channels = [n.tg_enabled ? 'Telegram' : '', n.email_enabled ? '邮件' : ''].filter(Boolean).join(' + ') || '未开启通道';
-    makeGroup(
-      'notify',
-      '消息提醒配置',
-      (n.enabled ? '已开启' : '未开启') + ' · ' + channels,
-      '包含告警事件开关、证书提前预警天数、Telegram Bot 与 SMTP 邮件配置。'
-    );
+    makeGroup('notify', '消息提醒配置', (n.enabled ? '已开启' : '未开启') + ' · ' + channels, '包含告警事件开关、证书提前预警天数、Telegram Bot 与 SMTP 邮件配置。');
   }
 
   if (hasCert) {
     const ce = source.cert || {};
     const hasKey = isImport ? Boolean(ce.dynu_api_key) : Boolean(ce.has_dynu_api_key);
-    makeGroup(
-      'cert',
-      '证书与 ACME 凭证',
-      (ce.cert_mode || 'acme').toUpperCase() + ' · ' + (hasKey ? '含 Dynu API Key' : '无 API Key'),
-      '包含 ACME 注册邮箱、Dynu API Key 及证书模式参考；导入时绝不会强制切到目标机不存在的证书文件。'
-    );
+    makeGroup('cert', '证书与 ACME 凭证', (ce.cert_mode || 'acme').toUpperCase() + ' · ' + (hasKey ? '含 Dynu API Key' : '无 API Key'), '包含 ACME 注册邮箱、Dynu API Key 及证书模式参考；导入时绝不会强制切到目标机不存在的证书文件。');
   }
 
   function setAll(val) {
@@ -3493,22 +4185,15 @@ function buildTransferSelector(source, options = {}) {
     const sections = [];
     const service_ids = [...serviceBoxes.entries()].filter(([, cb]) => cb.checked).map(([id]) => id);
     const landing_ids = [...landingBoxes.entries()].filter(([, cb]) => cb.checked).map(([id]) => id);
-
-    if (hasServices && (service_ids.length > 0 || (services.length === 0 && sectionBoxes.get('services')?.checked))) {
-      sections.push('services');
-    }
-    if (hasLandings && (landing_ids.length > 0 || (landings.length === 0 && sectionBoxes.get('landings')?.checked))) {
-      sections.push('landings');
-    }
+    if (hasServices && (service_ids.length > 0 || (services.length === 0 && sectionBoxes.get('services')?.checked))) sections.push('services');
+    if (hasLandings && (landing_ids.length > 0 || (landings.length === 0 && sectionBoxes.get('landings')?.checked))) sections.push('landings');
     for (const k of ['settings_basic', 'settings_access', 'notify', 'cert']) {
       if (sectionBoxes.get(k)?.checked) sections.push(k);
     }
-
     const allServicesChecked = !hasServices || (services.length ? service_ids.length === services.length : Boolean(sectionBoxes.get('services')?.checked));
     const allLandingsChecked = !hasLandings || (landings.length ? landing_ids.length === landings.length : Boolean(sectionBoxes.get('landings')?.checked));
     const allOthersChecked = ['settings_basic', 'settings_access', 'notify', 'cert'].every(k => !sectionBoxes.has(k) || sectionBoxes.get(k).checked);
     const select_all = availableSections.length > 0 && allServicesChecked && allLandingsChecked && allOthersChecked;
-
     return {
       select_all,
       sections,
@@ -3538,8 +4223,22 @@ function buildTransferSelector(source, options = {}) {
   };
 }
 
-function isDefaultServiceIDUI(id) {
-  return ['anytls', 'naive', 'ss', 'socks'].includes(String(id));
+function formatImportImpactLines(impact) {
+  if (!impact || typeof impact !== 'object') return [];
+  const defs = [
+    ['added_services', '新增代理', false],
+    ['updated_services', '更新/覆盖代理', false],
+    ['disabled_services', '将被停用的原有代理', true],
+    ['removed_services', '将被删除的原有扩展代理', true],
+    ['added_landings', '新增落地', false],
+    ['removed_landings', '将被删除的原有落地', true],
+  ];
+  const out = [];
+  for (const [k, label, warn] of defs) {
+    const items = Array.isArray(impact[k]) ? impact[k].filter(Boolean) : [];
+    if (items.length) out.push({ text: label + '（' + items.length + '）：' + items.join('、'), warn });
+  }
+  return out;
 }
 
 function renderTransferResult(box, data, isDryRun) {
@@ -3572,6 +4271,16 @@ function renderTransferResult(box, data, isDryRun) {
   }
   wrap.append(dataList(rows));
 
+  const impactLines = formatImportImpactLines(data.impact);
+  if (impactLines.length) {
+    const ul = el('ul', 'impact-list');
+    for (const item of impactLines) {
+      const li = el('li', item.warn ? 'warning' : '', item.text);
+      ul.append(li);
+    }
+    wrap.append(ul);
+  }
+
   if (Array.isArray(data.conflicts) && data.conflicts.length) {
     const ul = el('ul', 'err-list');
     for (const c of data.conflicts) ul.append(el('li', '', c));
@@ -3592,11 +4301,8 @@ function renderTransferResult(box, data, isDryRun) {
   box.replaceChildren(wrap);
 }
 
-function renderTransfer(root, overview) {
-  state.deployMode = overview.deploy_mode;
-
-  // ---- 1. 导出配置与节点 ----
-  const exportPanel = fold('transfer.export', '导出配置与节点', (overview.services?.length || 0) + ' 代理 · ' + (overview.landings?.length || 0) + ' 落地', { open: true });
+function renderTransferSection(root, overview, { forceOpen = false } = {}) {
+  const exportPanel = fold('transfer.export', '导出配置与节点', (overview.services?.length || 0) + ' 代理 · ' + (overview.landings?.length || 0) + ' 落地', { forceOpen });
   let exportSelector = buildTransferSelector(overview, { isImport: false, defaultChecked: true });
   const includeSecrets = makeCheckbox('包含敏感凭证（推荐用于迁移或重装一键恢复；取消可导出脱敏模板）', true, 'exportIncludeSecrets');
   const exportOut = el('div');
@@ -3625,23 +4331,29 @@ function renderTransfer(root, overview) {
         toast(includeSecrets.input.checked ? '所选范围内暂无已启用的节点 URI' : '脱敏模式不包含节点 URI，请勾选「包含敏感凭证」');
         return;
       }
-      await copy(lines.join('\n'));
-      exportOut.replaceChildren(note('已复制 ' + lines.length + ' 条所选节点 URI 到剪贴板。'));
+      const ok = await copy(lines.join('\n'));
+      exportOut.replaceChildren(note(ok
+        ? '已复制 ' + lines.length + ' 条所选节点 URI 到剪贴板。'
+        : '剪贴板写入失败，请改用「下载 JSON 配置包」或在 HTTPS 环境下重试。', ok ? '' : 'warning'));
       return;
     }
     if (action === 'copy') {
-      await copy(pretty);
-      exportOut.replaceChildren(note('已复制 JSON 配置包（含 ' + (j.bundle.sections?.length || 0) + ' 组配置），可直接粘贴到目标服务器导入。'));
+      const ok = await copy(pretty);
+      exportOut.replaceChildren(note(ok
+        ? '已复制 JSON 配置包（含 ' + (j.bundle.sections?.length || 0) + ' 组配置），可直接粘贴到目标服务器导入。'
+        : '剪贴板写入失败，请改用「下载 JSON 配置包」。', ok ? '' : 'warning'));
       return;
     }
     const downloaded = downloadTextFile(j.filename || 'ansgo-config.json', pretty);
     if (downloaded) {
       toast('配置包已下载：' + (j.filename || 'ansgo-config.json'));
+      exportOut.replaceChildren(note('已导出 ' + (j.filename || 'ansgo-config.json') + '（含 ' + (j.bundle.sections?.length || 0) + ' 组配置、' + (j.uris?.length || 0) + ' 条启用节点 URI）。'));
     } else {
-      await copy(pretty);
-      toast('配置包已生成并复制到剪贴板');
+      const ok = await copy(pretty);
+      exportOut.replaceChildren(note(ok
+        ? '配置包已生成并复制到剪贴板（含 ' + (j.bundle.sections?.length || 0) + ' 组配置）。'
+        : '当前环境不支持文件下载且剪贴板写入失败，请换用常规浏览器重试。', ok ? '' : 'warning'));
     }
-    exportOut.replaceChildren(note('已导出 ' + (j.filename || 'ansgo-config.json') + '（含 ' + (j.bundle.sections?.length || 0) + ' 组配置、' + (j.uris?.length || 0) + ' 条启用节点 URI）。'));
   }
 
   const exportOps = el('div', 'actions end');
@@ -3659,8 +4371,8 @@ function renderTransfer(root, overview) {
   );
   root.append(exportPanel.root);
 
-  // ---- 2. 导入与一键恢复 ----
-  const importPanel = fold('transfer.import', '导入与一键恢复', '支持可选导入与全选恢复', { open: true });
+  // ---- 导入与一键恢复 ----
+  const importPanel = fold('transfer.import', '导入与一键恢复', '支持可选导入与全选恢复', { forceOpen });
   const fileInput = el('input');
   fileInput.type = 'file';
   fileInput.id = 'importFileInput';
@@ -3691,11 +4403,22 @@ function renderTransfer(root, overview) {
 
   let parsedBundle = null;
   let importSelector = null;
+  let lastDryRun = null;
+  let lastDryRunSig = '';
 
-  function clearImport() {
+  const importForm = watchForm(importPanel.root, { json: jsonArea }, importPanel.mark);
+
+  function invalidateDryRun() {
+    lastDryRun = null;
+    lastDryRunSig = '';
+    importOut.replaceChildren();
+  }
+
+  function invalidateParsedImport() {
     parsedBundle = null;
     importSelector = null;
-    jsonArea.value = '';
+    lastDryRun = null;
+    lastDryRunSig = '';
     parsedWrap.hidden = true;
     selectorHost.replaceChildren();
     metaBar.replaceChildren();
@@ -3706,7 +4429,21 @@ function renderTransfer(root, overview) {
     }
   }
 
+  function clearImport() {
+    invalidateParsedImport();
+    jsonArea.value = '';
+    importForm.accept();
+  }
+
+  jsonArea.addEventListener('input', () => {
+    // 文本变动立即作废旧解析包与预检，避免旧包残留被误提交
+    if (parsedBundle || !parsedWrap.hidden) invalidateParsedImport();
+  });
+  modeField.input.addEventListener('change', invalidateDryRun);
+  autoPorts.input.addEventListener('change', invalidateDryRun);
+
   function parseImportText(raw) {
+    invalidateParsedImport();
     const text = String(raw || '').trim();
     if (!text) {
       toast('请先上传 JSON 文件或粘贴配置内容');
@@ -3719,7 +4456,6 @@ function renderTransfer(root, overview) {
       toast('JSON 解析失败：' + e.message);
       return false;
     }
-    // 兼容用户误粘贴外层 { ok, bundle } 响应的情况
     if (obj && obj.bundle && obj.bundle.format === 'ansgo-config-bundle') {
       obj = obj.bundle;
     }
@@ -3738,7 +4474,7 @@ function renderTransfer(root, overview) {
       badge(obj.includes_secrets ? '含完整凭证' : '脱敏模板', obj.includes_secrets ? 'good' : 'warning'),
       el('span', '', [meta.panel_title, meta.domain, obj.exported_at ? '导出于 ' + obj.exported_at.replace('T', ' ').replace('Z', ' UTC') : ''].filter(Boolean).join(' · '))
     );
-    importSelector = buildTransferSelector(obj, { isImport: true, defaultChecked: true });
+    importSelector = buildTransferSelector(obj, { isImport: true, defaultChecked: true, onChange: invalidateDryRun });
     selectorHost.replaceChildren(importSelector.root);
     parsedWrap.hidden = false;
     importOut.replaceChildren();
@@ -3753,6 +4489,7 @@ function renderTransfer(root, overview) {
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
+    invalidateParsedImport();
     try {
       const text = typeof file.text === 'function' ? await file.text() : await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -3761,6 +4498,7 @@ function renderTransfer(root, overview) {
         reader.readAsText(file);
       });
       jsonArea.value = text;
+      importForm.update();
       parseImportText(text);
     } catch (e) {
       toast(e.message || '读取文件失败');
@@ -3789,6 +4527,17 @@ function renderTransfer(root, overview) {
     };
   }
 
+  function importPayloadSig(p) {
+    return JSON.stringify({
+      mode: p.mode,
+      auto_resolve_ports: p.auto_resolve_ports,
+      select_all: p.select_all,
+      sections: p.sections,
+      service_ids: p.service_ids,
+      landing_ids: p.landing_ids,
+    });
+  }
+
   const inputOps = el('div', 'actions');
   inputOps.append(
     plainButton('选择 JSON 文件', () => fileInput.click(), 'secondary'),
@@ -3798,23 +4547,41 @@ function renderTransfer(root, overview) {
 
   const importOps = el('div', 'actions end');
   importOps.append(
-    button('预检变更', async () => {
+    button('预检变更', () => formAction(importForm, async () => {
       const payload = buildImportPayload(true);
       const j = await post('config/import', payload);
+      lastDryRun = j;
+      lastDryRunSig = importPayloadSig(payload);
       renderTransferResult(importOut, j, true);
       toast(j.can_apply ? '预检通过，可点击「确认导入并应用」生效' : '预检发现端口冲突，请查看下方详情');
-    }, 'secondary'),
-    button('确认导入并应用', async () => {
+    }), 'secondary'),
+    button('确认导入并应用', () => withBusyOp(() => formAction(importForm, async () => {
       const payload = buildImportPayload(false);
+      const sig = importPayloadSig(payload);
+      let dry = (lastDryRun && lastDryRunSig === sig) ? lastDryRun : null;
+      if (!dry) {
+        dry = await post('config/import', { ...payload, dry_run: true });
+        lastDryRun = dry;
+        lastDryRunSig = sig;
+        renderTransferResult(importOut, dry, true);
+        if (dry.can_apply === false) {
+          toast('预检发现端口冲突，请先勾选「端口冲突时自动避让」或调整后再导入');
+          return;
+        }
+      }
       const modeLabel = payload.mode === 'merge' ? '增量合并' : '覆盖恢复';
       const secText = payload.sections.map(transferSectionLabel).join('、');
-      if (!confirm('确认以「' + modeLabel + '」模式导入：' + secText + '？\n应用将自动校验并重载受影响的代理服务（任一步失败将自动完整回滚）。')) return;
+      const impactText = formatImportImpactLines(dry?.impact).map(x => '· ' + x.text).join('\n');
+      const msg = '确认以「' + modeLabel + '」模式导入：' + secText + '？' +
+        (impactText ? '\n\n具体变更影响：\n' + impactText : '') +
+        '\n\n应用将自动校验并重载受影响的代理服务（任一步失败将自动完整回滚）。';
+      if (!confirm(msg)) return;
       const j = await post('config/import', payload);
       invalidateDashboard();
       renderTransferResult(importOut, j, false);
+      importForm.accept();
       if (handleRestart(j)) return;
       toast(j.msg || '配置与节点已导入并生效');
-      // 刷新当前页导出概览，使最新节点立即可见
       const seq = state.seq;
       const fresh = await api('api/config/overview', { quiet: true });
       if (seq === state.seq && exportPanel.root.isConnected) {
@@ -3824,7 +4591,7 @@ function renderTransfer(root, overview) {
         if (state.transfer) state.transfer.exportSelector = freshSel;
         exportPanel.sub.textContent = (fresh.services?.length || 0) + ' 代理 · ' + (fresh.landings?.length || 0) + ' 落地';
       }
-    }, 'primary')
+    })), 'primary')
   );
 
   const strategyGrid = el('div', 'stack');
@@ -3845,205 +4612,52 @@ function renderTransfer(root, overview) {
     bundle: null,
     importSelector: null,
     lastExport: null,
+    importForm,
   };
 }
 
-function bytes(v) {
-  const n = Number(v) || 0;
-  if (n < 1024) return n + ' B';
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)) - 1, 3);
-  return (n / 1024 ** (i + 1)).toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
-}
+// ===================== 运行日志分区 =====================
 
-const hostUpgrade = 'curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh | bash -s -- --yes';
-
-function systemResources(info) {
-  const body = el('div', 'stack');
-  const grid = el('div', 'metrics-strip');
-  const disk = info.disk || {};
-  const usage = info.usage || {};
-  grid.append(
-    stat('当前版本', info.version || '未知', info.arch || '未知架构'),
-    stat('部署形态', info.deploy_mode === 'docker' ? 'Docker' : '裸金属'),
-    stat('物理内存', bytes((info.mem_total_kb || 0) * 1024)),
-    stat('磁盘可用', bytes(disk.avail), bytes(disk.used) + ' / ' + bytes(disk.total))
-  );
-  body.append(grid, dataList([
-    ['配置备份', bytes(usage.backups_bytes) + ' · ' + (usage.backups_count || 0) + ' 份'],
-    ['项目日志', bytes(usage.logs_bytes)],
-    ['Journal', bytes(usage.journal_bytes)],
-    ['临时探测文件', bytes(usage.probe_tmp_bytes)],
-    ['面板资源上限', info.limits?.panel_mem_max || '未报告'],
-    ['sing-box 上限', info.limits?.singbox_mem_max || '未报告'],
-    ['Caddy 上限', info.limits?.caddy_mem_max || '未报告'],
-  ]));
-  return body;
-}
-
-function renderSystem(root, { info, settings, status }) {
-  state.deployMode = info.deploy_mode;
-  const overview = fold('system.resources', '系统资源', info.version + ' · ' + (info.deploy_mode === 'docker' ? 'Docker' : '裸金属') + ' · ' + info.arch, { open: true });
-  overview.body.append(systemResources(info));
-  root.append(overview.root);
-
-  const upgrade = fold('system.upgrade', '版本与升级', '', { open: true });
-  const ops = el('div', 'actions');
-  const result = el('div', 'help', '');
-  result.hidden = true;
-  const log = el('pre', 'logs');
-  const progress = el('p', 'help');
-  log.id = 'upgradeLog';
-  progress.id = 'upgradeMessage';
-  let latest = '';
-  const start = button('一键升级', async () => {
-    if (!confirm('升级会中断面板与代理连接，确认现在升级？')) return;
-    const baseline = await api('api/system/upgrade-status');
-    await post('system/upgrade', latest ? { version: latest } : {});
-    state.upgradeBaseline = baseline;
-    state.upgradeSeen = false;
-    state.upgradeLog = '';
-    state.upgradeMessage = '升级任务已提交，正在等待进度…';
-    state.upgrading = true;
-    state.upgradeStarted = Date.now();
-    start.disabled = true;
-    paintUpgrade();
-    pollUpgrade();
-  }, 'primary');
-  start.disabled = !info.upgrade_supported || info.deploy_mode === 'docker' || state.upgrading;
-  ops.append(button('检查更新', async () => {
-    const j = await post('system/check-update');
-    latest = j.latest || '';
-    result.hidden = false;
-    result.textContent = j.has_update ? '发现新版本 ' + j.latest + '（当前 ' + j.current + '）' : '当前已是最新稳定版本 ' + j.current;
-    toast(result.textContent);
-  }), start);
-  upgrade.body.append(ops, result, progress, log);
-  state.upgradeButton = start;
-  if (info.deploy_mode === 'docker' || !info.upgrade_supported) {
-    const cmdWrap = el('div', 'cmd-block');
-    cmdWrap.append(
-      note('Docker 请在宿主机执行下方升级命令。', 'warning'),
-      el('pre', 'uri-box', hostUpgrade),
-      button('复制宿主升级命令', () => copy(hostUpgrade), 'quiet', 'copy')
-    );
-    upgrade.body.append(cmdWrap);
-  }
-  root.append(upgrade.root);
-
-  const policy = fold('system.policy', '自动升级与保留策略', (info.auto_upgrade ? '自动升级已开启' : '自动升级已关闭') + ' · 保留 ' + (settings.backup_keep || 5) + ' 份');
-  const auto = field('自动升级', String(!!info.auto_upgrade), { choices: [['false', '关闭'], ['true', '开启 · 每周检查稳定版']] });
-  const keep = field('每类备份保留份数', settings.backup_keep || 5, { type: 'number', min: 1, max: 30, id: 'backup_keep' });
-  const pg = el('div', 'grid');
-  auto.input.disabled = !info.auto_upgrade_supported || info.deploy_mode === 'docker';
-  pg.append(auto.wrap, keep.wrap);
-  policy.body.append(pg);
-  const form = watchForm(policy.root, { auto: auto.input, keep: keep.input }, policy.mark);
-  const save = el('div', 'actions end');
-  save.append(button('保存策略', () => formAction(form, async () => {
-    const count = Number(keep.input.value);
-    if (!Number.isInteger(count) || count < 1 || count > 30) throw new Error('备份保留份数必须为 1–30');
-    if (keep.input.value !== form.initial.keep) {
-      await post('settings', { backup_keep: count });
-      form.initial.keep = keep.input.value;
+function renderLogSection(root, { forceOpen = false } = {}) {
+  const p = fold('logs', '服务日志', '按共享进程查看最近 200 行', { forceOpen });
+  const s = field('进程 / 服务', 'naive', {
+    id: 'logTargetSelect',
+    choices: [
+      ['naive', 'NaiveProxy / Caddy'],
+      ['ss', 'Shadowsocks / AnyTLS / 落地 / sing-box'],
+      ['socks', 'SOCKS5 / sing-box'],
+      ['panel', 'ANS-GO 面板'],
+    ],
+  });
+  const box = el('pre', 'logs', '选择服务后点击刷新');
+  const line = el('div', 'row bottom');
+  let request = 0;
+  const refresh = async () => {
+    const serial = ++request;
+    const seq = state.seq;
+    const target = s.input.value;
+    const j = await api('api/logs?target=' + encodeURIComponent(target) + '&n=200');
+    if (serial === request && seq === state.seq && box.isConnected) {
+      box.textContent = j.logs || '暂无日志';
     }
-    if (info.auto_upgrade_supported && info.deploy_mode !== 'docker' && auto.input.value !== form.initial.auto) {
-      await post('system/auto-upgrade', { enabled: auto.input.value === 'true' });
-      form.initial.auto = auto.input.value;
+  };
+  line.append(s.wrap, button('刷新日志', refresh, 'primary'));
+  s.input.addEventListener('change', () => { box.textContent = '点击刷新查看此服务日志'; request++; });
+  p.body.append(line, box);
+  root.append(p.root);
+
+  state.selectLogTarget = (target, autoRefresh = false) => {
+    if (!p.root.isConnected) return;
+    p.root.open = true;
+    remember('ansgo_fold:logs', 'open');
+    if (['naive', 'ss', 'socks', 'panel'].includes(target)) {
+      s.input.value = target;
     }
-    form.accept();
-    policy.sub.textContent = (auto.input.value === 'true' ? '自动升级已开启' : '自动升级已关闭') + ' · 保留 ' + count + ' 份';
-    toast('维护策略已保存');
-  }), 'primary'));
-  policy.body.append(save);
-  root.append(policy.root);
-
-  const cleanup = fold('system.cleanup', '空间清理');
-  const cleanupOps = el('div', 'actions');
-  const cleanupLog = el('pre', 'logs', '尚未执行清理');
-  cleanupOps.append(button('一键清理', async () => {
-    if (!confirm('按保留策略清理旧备份、日志与过期临时文件？')) return;
-    const j = await post('system/cleanup');
-    cleanupLog.textContent = '已释放 ' + bytes(j.freed_bytes) + '\n' + (j.log || '清理完成');
-    toast('清理完成，释放 ' + bytes(j.freed_bytes));
-    const fresh = await api('api/system/info');
-    if (overview.root.isConnected) overview.body.replaceChildren(systemResources(fresh));
-  }, 'primary'));
-  cleanup.body.append(cleanupOps, cleanupLog);
-  root.append(cleanup.root);
-
-  if (status.running) {
-    state.upgrading = true;
-    state.upgradeStarted = state.upgradeStarted || Date.now();
-    start.disabled = true;
-  }
-  state.upgradeLog = status.log || state.upgradeLog;
-  state.upgradeMessage = status.running ? '升级进行中；面板重启时将自动重连' : status.result === 'success' ? '上次升级成功' : status.result === 'failed' ? '上次升级失败，请查看日志' : state.upgradeMessage;
-  paintUpgrade();
-  if (state.upgrading) pollUpgrade();
+    if (autoRefresh) refresh().catch(() => {});
+  };
 }
 
-function paintUpgrade() {
-  const log = $('#upgradeLog'), message = $('#upgradeMessage');
-  if (log) { log.textContent = state.upgradeLog || '等待升级日志…'; log.scrollTop = log.scrollHeight; }
-  if (message) message.textContent = state.upgradeMessage;
-}
-
-async function pollUpgrade() {
-  clearTimeout(state.upgradeTimer);
-  if (!state.upgrading || !state.authed || state.upgradePolling) return;
-  state.upgradePolling = true;
-  try {
-    const j = await api('api/system/upgrade-status', { quiet: true });
-    state.upgradeLog = j.log || state.upgradeLog;
-    if (j.running) {
-      state.upgradeSeen = true;
-      state.upgradeMessage = '升级进行中；面板重启后会自动重新连接';
-    } else if (['success', 'failed'].includes(j.result) && (state.upgradeSeen || !state.upgradeBaseline || j.result !== state.upgradeBaseline.result || j.log !== state.upgradeBaseline.log)) {
-      state.upgrading = false;
-      state.upgradeSeen = false;
-      state.upgradeBaseline = null;
-      state.upgradeMessage = j.result === 'success' ? '升级成功，已重新连接面板' : '升级失败，请查看日志与回滚结果';
-      if (state.upgradeButton?.isConnected) state.upgradeButton.disabled = false;
-      toast(state.upgradeMessage);
-      if (j.result === 'success') {
-        invalidateDashboard();
-        const a = await api('api/auth', { quiet: true });
-        if (!a.authed) { showLogin(true); return; }
-        $('#verTag').textContent = 'v' + String(a.version || '-').replace(/^v/, '');
-        if (state.tab === 'system') {
-          const seq = state.seq;
-          const fresh = await api('api/system/info', { quiet: true });
-          if (seq === state.seq) {
-            const p = $('#content').querySelector('[data-fold="system.resources"]');
-            if (p) {
-              p.querySelector('.panel-body').replaceChildren(systemResources(fresh));
-              const sub = p.querySelector('small');
-              if (sub) sub.textContent = fresh.version + ' · 升级后已重新连接';
-            }
-          }
-        }
-      }
-    } else {
-      state.upgradeMessage = '等待升级任务启动…';
-    }
-  } catch (e) {
-    state.upgradeMessage = e.status === 401 ? '面板已恢复，请登录后继续查看进度' : '面板暂时离线，正在自动重连…';
-  } finally {
-    state.upgradePolling = false;
-    paintUpgrade();
-    if (state.upgrading && state.authed) {
-      if (Date.now() - (state.upgradeStarted || 0) > 20 * 60 * 1000) {
-        state.upgrading = false;
-        state.upgradeMessage = '等待超过 20 分钟，请重新进入维护页核实升级状态';
-        if (state.upgradeButton?.isConnected) state.upgradeButton.disabled = false;
-        paintUpgrade();
-      } else {
-        state.upgradeTimer = setTimeout(pollUpgrade, 2000);
-      }
-    }
-  }
-}
+// ===================== 导航与全局事件绑定 =====================
 
 for (const [tab, info] of Object.entries(pages)) {
   const b = button('', () => showTab(tab), '', info[1]);
@@ -4071,6 +4685,12 @@ else if (themeMedia?.addListener) themeMedia.addListener(onSystemThemeChange);
 mobileMedia.addEventListener?.('change', syncDrawer);
 syncDrawer();
 
+document.addEventListener('visibilitychange', () => {
+  if (state.upgrading && state.authed && !state.upgradePolling && document.visibilityState === 'visible') {
+    pollUpgrade();
+  }
+});
+
 $('#logoutBtn').addEventListener('click', () => run($('#logoutBtn'), async () => {
   if (busyForms()) { toast('配置正在应用，请稍候'); return; }
   if (dirtyForms() && !confirm('退出会放弃未保存修改，继续？')) return;
@@ -4080,7 +4700,9 @@ $('#logoutBtn').addEventListener('click', () => run($('#logoutBtn'), async () =>
   state.landingCreate = null;
   state.services.clear();
   state.serviceCreate = null;
+  state.cert = null;
   state.transfer = null;
+  state.selectLogTarget = null;
   state.upgrading = false;
   clearTimeout(state.upgradeTimer);
   showLogin();

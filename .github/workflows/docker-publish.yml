@@ -3,7 +3,7 @@
 #
 # 触发：
 #   1. 推送 v* tag 自动触发（标准发版路径）
-#   2. 手动 workflow_dispatch（可指定 version 输入，如 v1.9.0；用于补资产/补镜像）
+#   2. 手动 workflow_dispatch（可指定 version 输入，如 v1.10.0；用于补资产/补镜像）
 #
 # 背景（v1.5.36 教训）：v1.5.17~v1.5.35 连续 19 个版本 release 漏传 caddy/sing-box
 # 资产（全新裸金属部署 caddy 必 404 → xcaddy 现场编译 → 低配机必败），根因是发版
@@ -28,7 +28,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本 tag（如 v1.9.0；留空则取 ref 名）"
+        description: "版本 tag（如 v1.10.0；留空则取 ref 名）"
         required: false
         default: ""
   push:

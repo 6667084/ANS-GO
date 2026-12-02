@@ -44,8 +44,16 @@ if a[:2] == ["image","ls"]:
 elif a[:2] == ["image","inspect"]:
     image = find(a[-1])
     print("\n".join(image["tags"]+image.get("digests",[])))
+elif a[0] == "inspect":
+    if len(a) >= 2 and a[1] == "ansgo":
+        for v in s.get("container_volumes", []):
+            print(v)
 elif a[0] == "ps":
-    if find(a[-1].split("=",1)[1]).get("used"): print("other-container")
+    filt = a[-1]
+    if filt.startswith("ancestor=") and find(filt.split("=",1)[1]).get("used"):
+        print("other-container")
+    elif filt.startswith("volume=") and filt.split("=",1)[1] in s.get("busy_volumes", []):
+        print("other-container")
 elif a[:2] == ["image","rm"]:
     assert len(a)==4 and a[2]=="--force" and a[3].startswith("sha256:"), a
     image = find(a[-1])
@@ -94,10 +102,11 @@ def run(mode, piped, purge, provenance="managed"):
         ]
         state = pathlib.Path(tmp) / "images.json"
         project_volumes = ["ansgo_backup", "ansgo-docker_ansgo_backup", "custom_ansgo_backup", "ansgo_etc"]
-        other_volumes = ["unrelated_backup", "ansgo_backup_extra", "ansgo_backup_other", "other_volume"]
+        other_volumes = ["unrelated_backup", "otherproj_ansgo_backup", "ansgo_backup_extra", "ansgo_backup_other", "other_volume"]
         state.write_text(json.dumps(dict(images=images, calls=[],
                                         volumes=project_volumes+other_volumes,
-                                        project_volumes=project_volumes)))
+                                        project_volumes=project_volumes,
+                                        container_volumes=["custom_ansgo_backup"])))
         calls = pathlib.Path(tmp) / "system-calls"
         source = re.sub(r"/(?:etc|var|usr/local/bin|root)/", lambda m: str(root) + m[0], original)
         source = re.sub(r"^readtty\(\)\{.*?^\}", "readtty(){ printf yes; }",
@@ -129,6 +138,9 @@ def run(mode, piped, purge, provenance="managed"):
             (root / "root/.acme.sh/your-domain.com_ecc/fullchain.cer").write_text("cert\n")
             (root / "root/.acme.sh/other.example.com_ecc").mkdir(parents=True, exist_ok=True)
             (root / "root/.acme.sh/other.example.com_ecc/fullchain.cer").write_text("other-cert\n")
+            (root / "etc/systemd/system/caddy.service").parent.mkdir(parents=True, exist_ok=True)
+            (root / "etc/systemd/system/caddy.service").write_text("[Unit]\nDescription=Third-party Caddy\n[Service]\nExecStart=/usr/bin/caddy run\n")
+            (root / "etc/systemd/system/sing-box.service").write_text("[Unit]\nDescription=ANS-GO sing-box\n[Service]\nExecStart=/usr/local/bin/sing-box run\n")
         if mode == "docker": files.append("etc/ansgo-docker/docker-compose.yml")
         for name in files:
             path = root / name
@@ -180,6 +192,9 @@ def run(mode, piped, purge, provenance="managed"):
                               "etc/systemd/system/ansgo-autoupgrade.service",
                               "etc/systemd/system/ansgo-autoupgrade.timer"):
                 assert not (root / extra_bin).exists(), (purge, extra_bin)
+            # 非 ANS-GO 托管的第三方 caddy.service 必须保留，ANS-GO 托管的 sing-box.service 应被移除
+            assert (root / "etc/systemd/system/caddy.service").exists(), "第三方 caddy.service 不应被误删"
+            assert not (root / "etc/systemd/system/sing-box.service").exists(), "ANS-GO sing-box.service 应被移除"
             # 无论是否 purge，用户自定义 /var/www/html 和其他域名证书都必须保留
             assert (root / "var/www/html/user.txt").read_text() == "user-site\n"
             assert (root / "var/www/html/index.html").read_text() == "<html>user custom page</html>\n"
@@ -187,7 +202,7 @@ def run(mode, piped, purge, provenance="managed"):
             # purge 仅删 ANS-GO 的 dns_dynukey.sh 与配置域名目录
             assert (root / "root/.acme.sh/dnsapi/dns_dynukey.sh").exists() == (not purge)
             assert (root / "root/.acme.sh/your-domain.com_ecc").exists() == (not purge)
-        actions = calls.read_text()
+        actions = calls.read_text() if calls.exists() else ""
         assert ("sysctl --system" in actions) == (purge and provenance == "managed")
         assert ("restart systemd-journald" in actions) == (purge and provenance == "managed")
         final = json.loads(state.read_text())

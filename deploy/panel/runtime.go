@@ -68,6 +68,7 @@ func commandContext(parent context.Context, name string, args ...string) *limite
 	timeout := commandTimeout(name, args...)
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Env = append(os.Environ(), "ANSGO_CONFIG_LOCK_HELD=1")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -144,6 +145,29 @@ func sessionCleanupLoop(ctx context.Context, d *sql.DB) {
 		case <-ticker.C:
 			_ = cleanupSessions(d)
 		}
+	}
+}
+
+var configLockPath = "/run/ansgo-config.lock"
+
+// acquireProcessConfigLock 与独立运维脚本 ansgo-admin 共享跨进程配置互斥锁；
+// 无法创建锁文件时（如非 root 单元测试环境）降级为空操作，不阻断测试。
+func acquireProcessConfigLock() func() {
+	if configLockPath == "" {
+		return func() {}
+	}
+	_ = os.MkdirAll(filepath.Dir(configLockPath), 0755)
+	f, err := os.OpenFile(configLockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return func() {}
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return func() {}
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
 	}
 }
 

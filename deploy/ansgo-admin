@@ -27,6 +27,16 @@ fi
 source "$LIB" || exit 1
 BVPANEL="$ROOT/usr/local/bin/ansgo-panel"
 DOMAIN_DEF="example.com"
+CONFIG_LOCK="${ANSGO_CONFIG_LOCK:-$ROOT/run/ansgo-config.lock}"
+
+# 与面板 Go 进程共用跨进程配置锁；当面板作为父进程调用 ansgo-admin 时已持有锁，直接跳过防死锁。
+_acquire_config_lock(){
+  [ "${ANSGO_CONFIG_LOCK_HELD:-0}" = 1 ] && return 0
+  command -v flock >/dev/null 2>&1 || return 0
+  mkdir -p "$(dirname "$CONFIG_LOCK")" 2>/dev/null || true
+  exec 8>"$CONFIG_LOCK" 2>/dev/null || return 0
+  flock -w 30 8 || { err "获取配置互斥锁超时（面板或另一运维任务正在修改配置）"; return 1; }
+}
 
 # ---------- 颜色 ----------
 if [ -t 1 ]; then C_R='\033[31m'; C_G='\033[32m'; C_Y='\033[33m'; C_B='\033[36m'; C_0='\033[0m'; else C_R='';C_G='';C_Y='';C_B='';C_0=''; fi
@@ -467,6 +477,7 @@ cmd_stop(){ local t="${1:-}"; [ -z "$t" ] && { err "用法: $(admin_cmd_hint "st
 cmd_logs(){ local t="${1:-all}"; case "$t" in ss|anytls|socks|sing-box) journalctl -u sing-box -n 50 --no-pager;; naive|caddy) journalctl -u caddy -n 50 --no-pager;; panel|ansgo-panel) journalctl -u ansgo-panel -n 50 --no-pager;; all) journalctl -u caddy -u sing-box -u ansgo-panel -n 30 --no-pager;; *) err "未知目标: $t";; esac; }
 
 cmd_regen(){
+  _acquire_config_lock || return 1
   local t="${1:-}"; [ -z "$t" ] && { err "用法: $(admin_cmd_hint "regen [ss|anytls|socks|naive]")"; return 1; }
   case "$t" in
     ss|anytls|socks|naive) ;;
@@ -475,6 +486,7 @@ cmd_regen(){
   do_backup >/dev/null || return 1
   local snap="" gen_target="" svc_target=""
   if [ -f "$SECRETS" ]; then snap=$(mktemp); cp -p "$SECRETS" "$snap"; fi
+  local set_ok=1
   case "$t" in
     ss)
       local k m
@@ -482,26 +494,26 @@ cmd_regen(){
       [ -n "$m" ] || m="$(_conf ss_method)"
       [ -n "$m" ] || m=2022-blake3-aes-128-gcm
       k="$(gen_ss_key "$m")"
-      _setsecret SS_KEY "$k"
-      _setsecret SS_METHOD "$m"
+      _setsecret SS_KEY "$k" && _setsecret SS_METHOD "$m" || set_ok=0
       warn "已重置 SS 密钥（${m}），将重启 sing-box（现有连接会断开）。"
       gen_target=sing-box; svc_target=sing-box;;
     anytls)
-      local p; p="$(gen_anytls_pass)"; _setsecret ANYTLS_PASS "$p"
+      local p; p="$(gen_anytls_pass)"; _setsecret ANYTLS_PASS "$p" || set_ok=0
       warn "已重置 AnyTLS 密码，将重启 sing-box。"
       gen_target=sing-box; svc_target=sing-box;;
     socks)
-      local u pw; u="$(gen_socks_user)"; pw="$(gen_socks_pass)"; _setsecret SOCKS_USER "$u"; _setsecret SOCKS_PASS "$pw"
+      local u pw; u="$(gen_socks_user)"; pw="$(gen_socks_pass)"; _setsecret SOCKS_USER "$u" && _setsecret SOCKS_PASS "$pw" || set_ok=0
       warn "已重置 SOCKS5 账号，将重启 sing-box。"
       gen_target=sing-box; svc_target=sing-box;;
     naive)
-      local u pw; u="$(gen_naive_user)"; pw="$(gen_naive_pass)"; _setsecret NAIVE_USER "$u"; _setsecret NAIVE_PASS "$pw"
+      local u pw; u="$(gen_naive_user)"; pw="$(gen_naive_pass)"; _setsecret NAIVE_USER "$u" && _setsecret NAIVE_PASS "$pw" || set_ok=0
       warn "已重置 NaiveProxy 账号，将重启 caddy。"
       gen_target=caddy; svc_target=caddy;;
   esac
-  if ! ansgo-genconf "$gen_target" || ! restart_svc "$svc_target"; then
+  if [ "$set_ok" != 1 ] || ! ansgo-genconf "$gen_target" || ! restart_svc "$svc_target"; then
     _rollback_secrets "$snap"
     ansgo-genconf "$gen_target" >/dev/null 2>&1 || true
+    restart_svc "$svc_target" >/dev/null 2>&1 || true
     [ -z "$snap" ] || rm -f "$snap"
     err "重置 ${t} 密钥后生效失败，已回滚 $SECRETS"
     return 1
@@ -639,14 +651,28 @@ PYCERT
 }
 
 cmd_panel_pass(){
+  _acquire_config_lock || return 1
   if [ -x "$BVPANEL" ]; then
-    local pw; pw="$(gen_panel_pass)"
-    "$BVPANEL" -setpass "$pw" && restart_svc ansgo-panel && ok "新面板密码（请立即保存，仅此一次显示）:" && printf "  %s\n" "$pw"
+    local pw; pw="$(gen_panel_pass)" || { err "生成随机密码失败"; return 1; }
+    # 优先通过标准输入传递密码，避免明文密码短时出现在 /proc/<pid>/cmdline。
+    if ! printf '%s\n' "$pw" | "$BVPANEL" -setpass-stdin 2>/dev/null; then
+      "$BVPANEL" -setpass "$pw" || { err "写入新面板密码失败"; return 1; }
+    fi
+    if ! restart_svc ansgo-panel; then
+      err "新密码已写入配置文件，但 ansgo-panel 重启失败，请检查日志后手动重启。新密码如下（请妥善保存）："
+      printf "  %s\n" "$pw"
+      return 1
+    fi
+    ok "新面板密码（请立即保存，仅此一次显示，旧会话已全部失效）:"
+    printf "  %s\n" "$pw"
   else err "ansgo-panel 二进制不存在，无法 bcrypt 哈希。安装面板后重试。"; return 1; fi
 }
 cmd_panel_path(){
+  _acquire_config_lock || return 1
   local p="/$(openssl rand -hex 4)/"
-  do_backup >/dev/null || return 1; _setconf url_path "$p"; restart_svc ansgo-panel
+  do_backup >/dev/null || return 1
+  _setconf url_path "$p" || { err "写入新路径失败"; return 1; }
+  restart_svc ansgo-panel || { err "面板重启失败，请检查配置并从备份恢复"; return 1; }
   ok "新面板 URL 路径: $p"
   echo "  完整地址: https://$(DOMAIN):$(_conf panel_port)$p"
 }

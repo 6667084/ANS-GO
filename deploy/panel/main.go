@@ -14,10 +14,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -152,13 +154,26 @@ type LandingService struct {
 }
 
 var (
-	cfg            Config
-	cfgMu          sync.RWMutex
-	db             *sql.DB
-	version        = "1.9.0"
-	configChangeMu sync.Mutex
-	loginSlots     = make(chan struct{}, 4)
+	cfg                Config
+	cfgMu              sync.RWMutex
+	txInFlight         bool
+	txCommittedSecrets map[string]string
+	db                 *sql.DB
+	version            = "1.10.0"
+	configChangeMu     sync.Mutex
+	loginSlots         = make(chan struct{}, 4)
+	credEpoch          atomic.Int64
+	portProbeFn        = defaultCheckExternalPortAvailable
 )
+
+func defaultCheckExternalPortAvailable(port int) error {
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return fmt.Errorf("端口 %d 已被宿主机其他进程占用（%v）", port, err)
+	}
+	_ = ln.Close()
+	return nil
+}
 
 func loadConfig() (Config, error) {
 	var c Config
@@ -261,6 +276,40 @@ func normalizePath(p string) string {
 	return p
 }
 
+// validateURLPath 严格校验面板 URL 路径，拒绝查询串(?)、片段(#)、反斜杠、百分号编码、
+// 空白/控制字符及 .. 越级段，确保浏览器请求路径与服务端 r.URL.Path 精确往返匹配。
+func validateURLPath(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "URL 路径不能为空"
+	}
+	if len(trimmed) > 128 {
+		return "", "URL 路径长度不得超过 128 字符"
+	}
+	if strings.ContainsAny(trimmed, "?#\\%;\"'<> \t\r\n") || hasControlOrSpace(trimmed) {
+		return "", "URL 路径仅允许字母、数字、/、-、_、.，不能包含 ?、#、%、空白或特殊字符"
+	}
+	norm := normalizePath(trimmed)
+	if strings.Contains(norm, "//") {
+		return "", "URL 路径不能包含连续斜杠 //"
+	}
+	for _, seg := range strings.Split(strings.Trim(norm, "/"), "/") {
+		if seg == "" {
+			continue
+		}
+		if seg == "." || seg == ".." {
+			return "", "URL 路径不能包含 . 或 .. 路径段"
+		}
+		for _, r := range seg {
+			ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.'
+			if !ok {
+				return "", "URL 路径仅允许字母、数字、/、-、_、."
+			}
+		}
+	}
+	return norm, ""
+}
+
 func nodeBaseName(c Config) string {
 	title := strings.TrimSpace(c.PanelTitle)
 	if title == "" || title == "ANS-GO 管理面板" {
@@ -298,6 +347,26 @@ func configGet() Config {
 	cfgMu.RLock()
 	defer cfgMu.RUnlock()
 	return cloneConfig(cfg)
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+// configAndSecretsSnapshot 在同一 cfgMu 读锁下返回一致的已提交配置与密钥快照；
+// 若写事务正在进行，返回事务开始前的已提交密钥快照，避免旧配置混读新密钥。
+func configAndSecretsSnapshot() (Config, map[string]string) {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	c := cloneConfig(cfg)
+	if txInFlight && txCommittedSecrets != nil {
+		return c, cloneStringMap(txCommittedSecrets)
+	}
+	return c, readSecretsFileUnlocked()
 }
 
 func configSet(c Config) error {
@@ -552,16 +621,30 @@ func clientIP(r *http.Request) string {
 	return remoteHost
 }
 
-func setSessionCookie(w http.ResponseWriter, tok string, hours int) {
+func setSessionCookie(w http.ResponseWriter, tok string, hours int, urlPath string) {
+	p := normalizePath(urlPath)
+	// 先清除旧版 Path=/ 的根路径会话 Cookie，再下发限定面板路径的新 Cookie，
+	// 既避免访问同域 :443 伪装反代时泄露给上游，又保证客户端最后收到的是有效新令牌。
+	if p != "/" {
+		http.SetCookie(w, &http.Cookie{
+			Name: "bv_sess", Value: "", Path: "/", HttpOnly: true,
+			Secure: true, SameSite: http.SameSiteStrictMode,
+			MaxAge: -1,
+		})
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name: "bv_sess", Value: tok, Path: "/", HttpOnly: true,
+		Name: "bv_sess", Value: tok, Path: p, HttpOnly: true,
 		Secure: true, SameSite: http.SameSiteStrictMode,
 		MaxAge: hours * 3600,
 	})
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{Name: "bv_sess", Value: "", Path: "/", HttpOnly: true, Secure: true, MaxAge: -1})
+func clearSessionCookie(w http.ResponseWriter, urlPath string) {
+	p := normalizePath(urlPath)
+	http.SetCookie(w, &http.Cookie{Name: "bv_sess", Value: "", Path: p, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	if p != "/" {
+		http.SetCookie(w, &http.Cookie{Name: "bv_sess", Value: "", Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+	}
 }
 
 func jwrite(w http.ResponseWriter, code int, v any) {
@@ -574,12 +657,35 @@ func jerr(w http.ResponseWriter, code int, msg string) {
 	jwrite(w, code, map[string]string{"error": msg})
 }
 
-// 鉴权中间件：未登录返回 401（前端据此跳登录）
+func checkSameOriginStateChange(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			return false
+		}
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return false
+		}
+	}
+	return true
+}
+
+// 鉴权中间件：未登录返回 401（前端据此跳登录），状态变更请求校验同源防 CSRF
 func requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := r.Cookie("bv_sess")
 		if err != nil || !sessionValid(c.Value) {
 			jerr(w, http.StatusUnauthorized, "未登录或会话过期")
+			return
+		}
+		if !checkSameOriginStateChange(r) {
+			jerr(w, http.StatusForbidden, "拒绝跨站状态变更请求")
 			return
 		}
 		next(w, r)
@@ -612,9 +718,28 @@ func scheduleSelfRestart(seconds int) {
 // ===================== main =====================
 
 func main() {
-	// CLI 子模式: -setpass <明文>  -> bcrypt 写入 config 并打印（供 ansgo-admin panel-pass 调用）
+	// CLI 子模式: -setpass <明文> 或 -setpass-stdin -> bcrypt 写入 config 并撤销旧会话
 	setpass := flag.String("setpass", "", "设置面板密码（明文），写入 bcrypt hash 到 config.json 后退出")
+	setpassStdin := flag.Bool("setpass-stdin", false, "从标准输入读取新面板密码（避免暴露在进程参数中），写入 bcrypt hash 后退出")
 	flag.Parse()
+
+	if *setpassStdin {
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "读取密码失败:", err)
+			os.Exit(1)
+		}
+		pw := strings.TrimRight(string(raw), "\r\n")
+		if pw == "" {
+			fmt.Fprintln(os.Stderr, "setpass-stdin 失败: 密码不能为空")
+			os.Exit(1)
+		}
+		if err := cliSetPass(pw); err != nil {
+			fmt.Fprintln(os.Stderr, "setpass 失败:", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *setpass != "" {
 		if err := cliSetPass(*setpass); err != nil {
@@ -779,8 +904,10 @@ func gzipMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// cliSetPass: 哈希明文密码并写入 config.json
+// cliSetPass: 哈希明文密码并写入 config.json，同时撤销旧会话（与 Web 改密语义一致）
 func cliSetPass(plain string) error {
+	unlock := acquireProcessConfigLock()
+	defer unlock()
 	c, err := loadConfig()
 	if err != nil {
 		// 配置缺失时用零值继续（允许首次设置）
@@ -791,5 +918,16 @@ func cliSetPass(plain string) error {
 		return err
 	}
 	c.AdminPassHash = string(hash)
-	return saveConfig(c)
+	if err := saveConfig(c); err != nil {
+		return err
+	}
+	if c.DBPath != "" {
+		if _, statErr := os.Stat(c.DBPath); statErr == nil {
+			if sdb, openErr := sql.Open("sqlite", c.DBPath); openErr == nil {
+				_, _ = sdb.Exec("DELETE FROM sessions")
+				_ = sdb.Close()
+			}
+		}
+	}
+	return nil
 }

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -247,9 +248,29 @@ func ensureSingBoxAPISecret() error {
 	return setSecret("SINGBOX_API_SECRET", hex.EncodeToString(b[:]))
 }
 
+type controlPlaneError struct {
+	err error
+}
+
+func (e *controlPlaneError) Error() string { return e.err.Error() }
+func (e *controlPlaneError) Unwrap() error { return e.err }
+
+func isControlPlaneOrCancelErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	var cpe *controlPlaneError
+	return errors.As(err, &cpe)
+}
+
 type failoverManager struct {
 	mu               sync.RWMutex
 	trackers         map[string]*landingFailoverTracker
+	landingLocks     map[string]*sync.Mutex
+	configEpoch      atomic.Int64
 	triggerCh        chan struct{}
 	interval         time.Duration
 	probeTimeout     time.Duration
@@ -267,6 +288,7 @@ type failoverManager struct {
 func newFailoverManager() *failoverManager {
 	return &failoverManager{
 		trackers:         map[string]*landingFailoverTracker{},
+		landingLocks:     map[string]*sync.Mutex{},
 		triggerCh:        make(chan struct{}, 1),
 		interval:         defaultFailoverInterval,
 		probeTimeout:     defaultFailoverTimeout,
@@ -294,7 +316,23 @@ func newFailoverManager() *failoverManager {
 
 var failoverMgr = newFailoverManager()
 
+func (m *failoverManager) lockLanding(id string) func() {
+	m.mu.Lock()
+	if m.landingLocks == nil {
+		m.landingLocks = map[string]*sync.Mutex{}
+	}
+	lmu, ok := m.landingLocks[id]
+	if !ok {
+		lmu = &sync.Mutex{}
+		m.landingLocks[id] = lmu
+	}
+	m.mu.Unlock()
+	lmu.Lock()
+	return lmu.Unlock
+}
+
 func (m *failoverManager) NotifyConfigChanged() {
+	m.configEpoch.Add(1)
 	m.pruneRemoved(configGet())
 	select {
 	case m.triggerCh <- struct{}{}:
@@ -505,6 +543,8 @@ func (m *failoverManager) ManualSwitch(ctx context.Context, landingID, targetTag
 	if m.singBoxActiveFn != nil && !m.singBoxActiveFn() {
 		return nil, errors.New("sing-box 未运行")
 	}
+	unlock := m.lockLanding(found.ID)
+	defer unlock()
 	base := m.apiBase(c)
 	secret := readSingBoxAPISecret()
 	if err := m.clashSelect(ctx, base, secret, landingSelectorTag(found.ID), target.Tag); err != nil {
@@ -543,6 +583,10 @@ func candidateByTag(chain []failoverCandidate, tag string) (int, failoverCandida
 }
 
 func (m *failoverManager) checkLanding(ctx context.Context, base, secret string, l LandingService, chain []failoverCandidate, probeAll bool, cache *cycleProbeCache) {
+	unlock := m.lockLanding(l.ID)
+	defer unlock()
+	startEpoch := m.configEpoch.Load()
+
 	selTag := landingSelectorTag(l.ID)
 	primary := chain[0]
 
@@ -575,7 +619,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	m.mu.Unlock()
 
 	probed := map[string]bool{}
-	probeNode := func(cand failoverCandidate) (bool, int64, string) {
+	probeNode := func(cand failoverCandidate) (bool, int64, string, bool) {
 		probed[cand.Tag] = true
 		ms, err := cache.Do(cand.Tag, func() (int64, error) {
 			return m.clashProbeDelay(ctx, base, secret, cand.Tag)
@@ -589,7 +633,11 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 			}
 			tr.failStreaks[cand.Tag] = 0
 			m.mu.Unlock()
-			return true, ms, ""
+			return true, ms, "", false
+		}
+		if isControlPlaneOrCancelErr(err) {
+			// 请求取消或控制面错误（401/403/127.0.0.1 连不上）不污染真实节点失败计数。
+			return false, 0, err.Error(), true
 		}
 		errMsg := err.Error()
 		m.mu.Lock()
@@ -600,7 +648,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 		}
 		tr.recoverStreaks[cand.Tag] = 0
 		m.mu.Unlock()
-		return false, 0, errMsg
+		return false, 0, errMsg, false
 	}
 
 	probeDirect := func() {
@@ -617,7 +665,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	// probeRemaining 确保本次尚未探测的候选节点（主节点及全部备用节点）也被更新状态。
 	probeRemaining := func() {
 		for _, cand := range chain {
-			if probed[cand.Tag] {
+			if probed[cand.Tag] || ctx.Err() != nil {
 				continue
 			}
 			if cand.Tag == "direct" {
@@ -634,12 +682,18 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	// 2. 检查当前激活节点健康状态
 	activeHealthy := true
 	activeErr := ""
+	activeCtrlErr := false
 	if activeCand.Tag == "direct" {
 		probeDirect()
 	} else {
-		ok, _, errMsg := probeNode(activeCand)
+		ok, _, errMsg, ctrlErr := probeNode(activeCand)
 		activeHealthy = ok
 		activeErr = errMsg
+		activeCtrlErr = ctrlErr
+	}
+
+	if activeCtrlErr {
+		return
 	}
 
 	if !activeHealthy {
@@ -651,6 +705,9 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 		m.mu.Unlock()
 
 		if streak >= m.failThreshold {
+			if m.configEpoch.Load() != startEpoch {
+				return
+			}
 			// 按优先级寻找第一个健康的候选节点（跳过当前已失效节点）
 			var chosen *failoverCandidate
 			for i := range chain {
@@ -663,10 +720,13 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 					probeDirect()
 					break
 				}
-				if ok, _, _ := probeNode(cand); ok {
+				if ok, _, _, _ := probeNode(cand); ok {
 					chosen = &cand
 					break
 				}
+			}
+			if m.configEpoch.Load() != startEpoch {
+				return
 			}
 			if chosen != nil {
 				if err := m.clashSelect(ctx, base, secret, selTag, chosen.Tag); err != nil {
@@ -724,7 +784,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 			if cand.Tag == "direct" {
 				continue
 			}
-			ok, ms, _ := probeNode(cand)
+			ok, ms, _, _ := probeNode(cand)
 			if !ok {
 				continue
 			}
@@ -734,6 +794,9 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 			rStreak := tr.recoverStreaks[cand.Tag]
 			m.mu.Unlock()
 			if rStreak >= m.recoverThreshold {
+				if m.configEpoch.Load() != startEpoch {
+					return
+				}
 				if err := m.clashSelect(ctx, base, secret, selTag, cand.Tag); err != nil {
 					log.Printf("failover: 回切 %s -> %s 失败: %v", selTag, cand.Tag, err)
 				} else {
@@ -892,8 +955,17 @@ func (m *failoverManager) clashProbeDelay(ctx context.Context, base, secret, out
 		code, data, err := m.clashRequest(reqCtx, http.MethodGet, u, secret, nil)
 		cancel()
 		if err != nil {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			if strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+				return 0, &controlPlaneError{err: err}
+			}
 			lastErr = err
 			continue
+		}
+		if code == http.StatusUnauthorized || code == http.StatusForbidden {
+			return 0, &controlPlaneError{err: fmt.Errorf("Clash API 鉴权失败（HTTP %d）", code)}
 		}
 		if code == http.StatusOK {
 			var out struct {

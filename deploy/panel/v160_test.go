@@ -300,7 +300,7 @@ func TestCheckUpdateUsesDirectBoundedClient(t *testing.T) {
 	old := releaseURL
 	t.Cleanup(func() { releaseURL = old })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"tag_name":"v1.10.0","html_url":"https://github.com/6667084/ANS-GO/releases"}`))
+		_, _ = w.Write([]byte(`{"tag_name":"v99.0.0","html_url":"https://github.com/6667084/ANS-GO/releases"}`))
 	}))
 	defer server.Close()
 	releaseURL = server.URL

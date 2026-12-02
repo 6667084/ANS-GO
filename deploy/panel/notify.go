@@ -366,38 +366,40 @@ func (m *notifyManager) nodePrefix(c Config) string {
 	return fmt.Sprintf("[%s]", name)
 }
 
-func (m *notifyManager) enqueue(event, title, body string) {
+func (m *notifyManager) enqueue(event, title, body string) bool {
 	c := configGet()
 	n := effectiveNotifyConfig(c.Notify)
 	if !n.Enabled || (!n.TGEnabled && !n.EmailEnabled) {
-		return
+		return false
 	}
 	switch event {
 	case "failover":
 		if !n.OnFailover {
-			return
+			return false
 		}
 	case "service":
 		if !n.OnService {
-			return
+			return false
 		}
 	case "cert":
 		if !n.OnCertExpiry {
-			return
+			return false
 		}
 	case "login_lock":
 		if !n.OnLoginLock {
-			return
+			return false
 		}
 	case "upgrade":
 		if !n.OnUpgrade {
-			return
+			return false
 		}
 	}
 	select {
 	case m.queue <- notifyMessage{Event: event, Title: title, Body: body}:
+		return true
 	default:
 		log.Printf("notify: 发送队列已满，丢弃事件 %s (%s)", event, title)
+		return false
 	}
 }
 
@@ -537,8 +539,8 @@ func (m *notifyManager) SendEmail(ctx context.Context, n NotifyConfig, title, bo
 			if err := client.StartTLS(m.tlsConfigFn(host)); err != nil {
 				return errors.New(redactNotifyError("SMTP STARTTLS 失败: "+err.Error(), n.SMTPPass))
 			}
-		} else if mode == "starttls" {
-			return errors.New("SMTP 服务器不支持 STARTTLS")
+		} else {
+			return errors.New("SMTP 服务器不支持 STARTTLS（为防明文泄露，auto/starttls 模式拒绝降级；如确需明文请显式选择「不加密」）")
 		}
 	}
 
@@ -693,12 +695,13 @@ func (m *notifyManager) checkCoreServices() {
 		}
 		m.svcDownCnt[unit]++
 		if m.svcDownCnt[unit] >= 2 && !m.svcAlerted[unit] {
-			m.svcAlerted[unit] = true
 			if n.Enabled && n.OnService {
 				title := fmt.Sprintf("%s 服务运行异常：%s", m.nodePrefix(c), unit)
 				body := fmt.Sprintf("服务：%s\n当前状态：%s\n建议检查：%s\n时间：%s",
 					unit, st, adminCmdHint("logs "+unit), time.Now().Format("2006-01-02 15:04:05"))
-				m.enqueue("service", title, body)
+				if m.enqueue("service", title, body) {
+					m.svcAlerted[unit] = true
+				}
 			}
 		}
 	}
@@ -730,8 +733,9 @@ func (m *notifyManager) checkCertExpiry() {
 			return
 		}
 	}
-	kvSet("last_cert_alert_at", strconv.FormatInt(now, 10))
-	m.enqueue("cert", title, body)
+	if m.enqueue("cert", title, body) {
+		kvSet("last_cert_alert_at", strconv.FormatInt(now, 10))
+	}
 }
 
 func (m *notifyManager) checkUpgradeResult() {
@@ -755,7 +759,6 @@ func (m *notifyManager) checkUpgradeResult() {
 	if kvGet("last_upgrade_notified") == rec.TaskID {
 		return
 	}
-	kvSet("last_upgrade_notified", rec.TaskID)
 	statusText := "成功"
 	if rec.Result == "failed" {
 		statusText = "失败（已尝试回滚）"
@@ -764,7 +767,9 @@ func (m *notifyManager) checkUpgradeResult() {
 	body := fmt.Sprintf("结果：%s\n当前运行版本：v%s\n任务 ID：%s\n完成时间：%s",
 		statusText, strings.TrimPrefix(version, "v"), rec.TaskID,
 		time.Unix(rec.FinishedAt, 0).Format("2006-01-02 15:04:05"))
-	m.enqueue("upgrade", title, body)
+	if m.enqueue("upgrade", title, body) {
+		kvSet("last_upgrade_notified", rec.TaskID)
+	}
 }
 
 // ===================== SQLite 通知日志与 KV 状态 =====================

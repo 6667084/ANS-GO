@@ -94,12 +94,37 @@ func systemInfoHandler(w http.ResponseWriter, r *http.Request) {
 		disk["used"] = (st.Blocks - st.Bfree) * size
 		disk["avail"] = st.Bavail * size
 	}
-	limits := map[string]string{}
-	for key, unit := range map[string]string{"panel_mem_max": "ansgo-panel", "singbox_mem_max": "sing-box", "caddy_mem_max": "caddy"} {
-		out, err := command("systemctl", "show", "-p", "MemoryMax", "--value", unit).Output()
-		limits[key] = ""
-		if err == nil {
-			limits[key] = strings.TrimSpace(string(out))
+	limits := map[string]string{
+		"panel_mem_max":   "",
+		"singbox_mem_max": "",
+		"caddy_mem_max":   "",
+	}
+	unitToKey := map[string]string{
+		"ansgo-panel":         "panel_mem_max",
+		"ansgo-panel.service": "panel_mem_max",
+		"sing-box":            "singbox_mem_max",
+		"sing-box.service":    "singbox_mem_max",
+		"caddy":               "caddy_mem_max",
+		"caddy.service":       "caddy_mem_max",
+	}
+	if out, err := command("systemctl", "show", "-p", "Id", "-p", "MemoryMax", "ansgo-panel", "sing-box", "caddy").Output(); err == nil {
+		for _, block := range strings.Split(strings.TrimSpace(string(out)), "\n\n") {
+			var id, memMax string
+			for _, line := range strings.Split(block, "\n") {
+				k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+				if !ok {
+					continue
+				}
+				switch k {
+				case "Id":
+					id = strings.TrimSpace(v)
+				case "MemoryMax":
+					memMax = strings.TrimSpace(v)
+				}
+			}
+			if key, ok := unitToKey[id]; ok {
+				limits[key] = memMax
+			}
 		}
 	}
 	_, timerErr := os.Stat("/etc/systemd/system/ansgo-autoupgrade.timer")
@@ -447,12 +472,18 @@ func reloadProxyServices() error {
 		return commandError("生成服务配置", out, err)
 	}
 	c := configGet()
-	if c.SvcSSEnabled == "true" || c.SvcAnyTLSEnabled == "true" || c.SvcSocksEnabled == "true" || len(enabledLandings(c)) > 0 {
+	if raw, rerr := os.ReadFile(confPath); rerr == nil {
+		var disk Config
+		if json.Unmarshal(raw, &disk) == nil {
+			c = disk
+		}
+	}
+	if needSingBox(c) {
 		if _, err := restartVerify("sing-box"); err != nil {
 			return err
 		}
 	}
-	if c.CaddyEnable != "false" || c.SvcNaiveEnabled == "true" {
+	if needCaddy(c) {
 		if _, err := restartVerify("caddy"); err != nil {
 			return err
 		}

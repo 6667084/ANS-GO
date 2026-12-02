@@ -307,6 +307,10 @@ func migrateLandingsWithSplit(c *Config) (bool, []string) {
 				continue
 			}
 
+			if len(c.Landings) >= maxLandings {
+				// 防止拆分旧版内联备用后超过 64 条上限导致 ansgo-genconf 拒绝启动
+				continue
+			}
 			newID := strconv.Itoa(c.LandingNextID)
 			c.LandingNextID++
 			baseName := strings.TrimSpace(l.Name)
@@ -616,6 +620,9 @@ func applyLandingTransaction(next Config, secrets func() error) error {
 }
 
 func applyConfigTransaction(next Config, secrets func() error, apply func() error, generatedPaths []string) error {
+	unlockProc := acquireProcessConfigLock()
+	defer unlockProc()
+
 	var saved []fileSnapshot
 	for _, path := range append([]string{confPath, secretsPath}, generatedPaths...) {
 		s, err := snapshot(path)
@@ -624,7 +631,23 @@ func applyConfigTransaction(next Config, secrets func() error, apply func() erro
 		}
 		saved = append(saved, s)
 	}
+	cfgMu.Lock()
+	txCommittedSecrets = readSecretsFileUnlocked()
+	txInFlight = true
+	cfgMu.Unlock()
+
+	finishTx := func(commit bool) {
+		cfgMu.Lock()
+		if commit {
+			cfg = cloneConfig(next)
+		}
+		txInFlight = false
+		txCommittedSecrets = nil
+		cfgMu.Unlock()
+	}
+
 	if err := saveConfig(next); err != nil {
+		finishTx(false)
 		return err
 	}
 	err := secrets()
@@ -632,9 +655,7 @@ func applyConfigTransaction(next Config, secrets func() error, apply func() erro
 		err = apply()
 	}
 	if err == nil {
-		cfgMu.Lock()
-		cfg = cloneConfig(next)
-		cfgMu.Unlock()
+		finishTx(true)
 		return nil
 	}
 	var recovery error
@@ -649,6 +670,7 @@ func applyConfigTransaction(next Config, secrets func() error, apply func() erro
 	for _, s := range saved[2:] {
 		recovery = errors.Join(recovery, s.restore())
 	}
+	finishTx(false)
 	if recovery != nil {
 		return fmt.Errorf("%w；旧配置恢复未完全成功: %v", err, recovery)
 	}
@@ -668,13 +690,14 @@ func generateLandingSecretsWithPassword(id, customPass string) error {
 		}
 		pass = hex.EncodeToString(b[:])
 	}
-	if err := setSecret("LANDING_"+id+"_PASS", pass); err != nil {
-		return err
-	}
 	if _, err := rand.Read(b[:16]); err != nil {
 		return err
 	}
-	return setSecret("LANDING_"+id+"_UUID", fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16]))
+	uuidStr := fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	return writeSecretsBatch(nil, nil, []secretKV{
+		{k: "LANDING_" + id + "_PASS", v: pass},
+		{k: "LANDING_" + id + "_UUID", v: uuidStr},
+	})
 }
 
 // pickAvailableLandingPort 在 10000-65535 之间随机分配一个不与现有配置冲突（且当前未被监听）的端口。
@@ -746,12 +769,50 @@ func landingReferencesTarget(l LandingService, targetID string) bool {
 	return false
 }
 
+func stringSliceEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func landingRuntimeChanged(oldL, newL LandingService, oldPass, newPass string) bool {
+	normalizeLanding(&oldL)
+	normalizeLanding(&newL)
+	if oldL.Enabled != newL.Enabled || oldL.Port != newL.Port || oldL.RemoteEnabled != newL.RemoteEnabled {
+		return true
+	}
+	if newL.Enabled && oldPass != newPass {
+		return true
+	}
+	if newL.RemoteEnabled {
+		if oldL.RemoteType != newL.RemoteType ||
+			oldL.RemoteHost != newL.RemoteHost ||
+			oldL.RemotePort != newL.RemotePort ||
+			oldL.RemoteMethod != newL.RemoteMethod ||
+			oldL.RemoteUser != newL.RemoteUser ||
+			oldL.RemotePassword != newL.RemotePassword {
+			return true
+		}
+		if !stringSliceEqual(effectiveFailoverIDs(oldL), effectiveFailoverIDs(newL)) {
+			return true
+		}
+	}
+	return false
+}
+
 func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 	if action == "create" && r.Method == "GET" {
-		c := configGet()
-		out := []map[string]any{}
+		c, secMap := configAndSecretsSnapshot()
+		sbActive := svcActive("sing-box") == "active"
+		out := make([]map[string]any, 0, len(c.Landings))
 		for _, l := range c.Landings {
-			out = append(out, landingToMapForConfig(c, l))
+			out = append(out, landingToMapForConfigWithSecrets(c, l, secMap, sbActive))
 		}
 		jwrite(w, 200, map[string]any{"landings": out})
 		return
@@ -760,14 +821,17 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		jerr(w, 405, "方法不允许")
 		return
 	}
-	configChangeMu.Lock()
-	defer configChangeMu.Unlock()
-	c := configGet()
+	// 先在写锁外完成有界请求体解码，避免慢客户端阻塞全局配置写锁。
 	var p landingPatch
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		jerr(w, 400, "请求格式错误")
 		return
 	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
+	c := configGet()
+	oldCfg := cloneConfig(c)
+	secMapBefore := readAllSecretsMap()
 	_, splitIDs := migrateLandingsWithSplit(&c)
 	idx := -1
 	for i := range c.Landings {
@@ -781,7 +845,7 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		idsCopy := append([]string{}, splitIDs...)
 		secretChange = func() error {
 			for _, id := range idsCopy {
-				if _, _, found := readLandingSecrets(id); !found {
+				if secMapBefore["LANDING_"+id+"_PASS"] == "" || secMapBefore["LANDING_"+id+"_UUID"] == "" {
 					if err := generateLandingSecrets(id); err != nil {
 						return err
 					}
@@ -790,6 +854,8 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 			return nil
 		}
 	}
+	needRuntimeApply := true
+	needPersist := true
 	if action == "create" {
 		if len(c.Landings) >= maxLandings {
 			jerr(w, 400, fmt.Sprintf("落地服务最多 %d 个", maxLandings))
@@ -833,11 +899,17 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}
 		switch action {
 		case "update":
+			oldL := c.Landings[idx]
+			oldPass := secMapBefore["LANDING_"+p.ID+"_PASS"]
 			if msg := p.apply(&c.Landings[idx]); msg != "" {
 				jerr(w, 400, msg)
 				return
 			}
-			if p.Password != nil {
+			newPass := oldPass
+			passChanged := false
+			if p.Password != nil && strings.TrimSpace(*p.Password) != oldPass {
+				newPass = strings.TrimSpace(*p.Password)
+				passChanged = true
 				prev := secretChange
 				pw := *p.Password
 				secretChange = func() error {
@@ -847,6 +919,10 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 					return setLandingPassword(p.ID, pw)
 				}
 			}
+			needRuntimeApply = len(splitIDs) > 0 || landingRuntimeChanged(oldL, c.Landings[idx], oldPass, newPass)
+			oldJSON, _ := json.Marshal(oldL)
+			newJSON, _ := json.Marshal(c.Landings[idx])
+			needPersist = len(splitIDs) > 0 || passChanged || string(oldJSON) != string(newJSON)
 		case "delete":
 			for _, other := range c.Landings {
 				if other.ID != p.ID && landingReferencesTarget(other, p.ID) {
@@ -854,15 +930,18 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 					return
 				}
 			}
+			removedL := c.Landings[idx]
 			c.Landings = append(c.Landings[:idx], c.Landings[idx+1:]...)
+			needRuntimeApply = len(splitIDs) > 0 || removedL.Enabled || removedL.RemoteEnabled
 			prev := secretChange
 			secretChange = func() error {
 				if err := prev(); err != nil {
 					return err
 				}
-				return removeSecretsByPrefix("LANDING_" + p.ID + "_")
+				return writeSecretsBatch([]string{"LANDING_" + p.ID + "_PASS", "LANDING_" + p.ID + "_UUID"}, nil, nil)
 			}
 		case "regen":
+			needRuntimeApply = len(splitIDs) > 0 || c.Landings[idx].Enabled
 			prev := secretChange
 			secretChange = func() error {
 				if err := prev(); err != nil {
@@ -878,6 +957,10 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 	}
 	if hasActiveFailover(c) {
 		ensureSingBoxAPIPort(&c)
+		if c.SingBoxAPIPort != oldCfg.SingBoxAPIPort {
+			needRuntimeApply = true
+			needPersist = true
+		}
 		prevSecretChange := secretChange
 		secretChange = func() error {
 			if err := prevSecretChange(); err != nil {
@@ -890,14 +973,26 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		jerr(w, 400, "端口冲突: "+msg)
 		return
 	}
-	if err := applyLandingTransaction(c, secretChange); err != nil {
-		jerr(w, 500, err.Error())
-		return
+	if needPersist {
+		var txErr error
+		if needRuntimeApply {
+			txErr = applyLandingTransaction(c, secretChange)
+		} else {
+			txErr = applyConfigTransaction(c, secretChange, func() error { return nil }, nil)
+		}
+		if txErr != nil {
+			jerr(w, 500, txErr.Error())
+			return
+		}
+		if needRuntimeApply {
+			failoverMgr.NotifyConfigChanged()
+		}
 	}
-	failoverMgr.NotifyConfigChanged()
-	resp := map[string]any{"ok": true}
+	resp := map[string]any{"ok": true, "restarted": needRuntimeApply && needPersist}
 	if action != "delete" {
-		resp["landing"] = landingToMapForConfig(c, c.Landings[idx])
+		cur, freshSec := configAndSecretsSnapshot()
+		sbActive := svcActive("sing-box") == "active"
+		resp["landing"] = landingToMapForConfigWithSecrets(cur, cur.Landings[idx], freshSec, sbActive)
 	}
 	jwrite(w, 200, resp)
 }

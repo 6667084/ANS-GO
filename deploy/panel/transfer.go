@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -146,8 +145,7 @@ func configOverviewHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 405, "方法不允许")
 		return
 	}
-	c := configGet()
-	secMap := readAllSecretsMap()
+	c, secMap := configAndSecretsSnapshot()
 	connHost := nodeConnectHost(c)
 	bracketHost := bracketIPv6Host(connHost)
 	ip, _ := resolveServerIP(c)
@@ -297,8 +295,7 @@ func configExportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	c := configGet()
-	secMap := readAllSecretsMap()
+	c, secMap := configAndSecretsSnapshot()
 	connHost := nodeConnectHost(c)
 	bracketHost := bracketIPv6Host(connHost)
 	resolvedIP, _ := resolveServerIP(c)
@@ -487,21 +484,15 @@ func configExportHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func validBcryptHash(h string) bool {
-	if len(h) < 50 || len(h) > 128 || hasControlOrSpace(h) {
-		return false
-	}
-	return strings.HasPrefix(h, "$2a$") || strings.HasPrefix(h, "$2b$") || strings.HasPrefix(h, "$2y$")
-}
-
 type secretMutationPlan struct {
+	removeKeys     []string
 	removePrefixes []string
-	setPairs       []struct{ k, v string }
+	setPairs       []secretKV
 	ensureAPI      bool
 }
 
 func (p *secretMutationPlan) addPair(k, v string) {
-	p.setPairs = append(p.setPairs, struct{ k, v string }{k: k, v: v})
+	p.setPairs = append(p.setPairs, secretKV{k: k, v: v})
 }
 
 func (p *secretMutationPlan) addServiceCreds(s ProxyService, creds serviceCreds) error {
@@ -550,14 +541,10 @@ func (p *secretMutationPlan) addServiceCreds(s ProxyService, creds serviceCreds)
 	return nil
 }
 
+// apply 一次性在内存中合并所有删除与写入，只执行单次原子写盘与 fsync。
 func (p *secretMutationPlan) apply() error {
-	for _, pref := range p.removePrefixes {
-		if err := removeSecretsByPrefix(pref); err != nil {
-			return err
-		}
-	}
-	for _, kv := range p.setPairs {
-		if err := setSecret(kv.k, kv.v); err != nil {
+	if len(p.removeKeys) > 0 || len(p.removePrefixes) > 0 || len(p.setPairs) > 0 {
+		if err := writeSecretsBatch(p.removeKeys, p.removePrefixes, p.setPairs); err != nil {
 			return err
 		}
 	}
@@ -603,6 +590,11 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b := req.Bundle
+	if len(b.Services) > maxServices*2 || len(b.Landings) > maxLandings*2 ||
+		len(req.Sections) > 32 || len(req.ServiceIDs) > maxServices*2 || len(req.LandingIDs) > maxLandings*2 {
+		jerr(w, 400, "配置包条目数量超出安全上限")
+		return
+	}
 	if b.Format != configBundleFormat {
 		jerr(w, 400, "不支持的配置包格式（需为 ANS-GO 导出的 JSON 配置包）")
 		return
@@ -645,11 +637,12 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		defer configChangeMu.Unlock()
 	}
 
-	old := cloneConfig(configGet())
+	old, existingSecrets := configAndSecretsSnapshot()
 	next := cloneConfig(old)
 	migrateServices(&next)
 	migrateLandings(&next)
-	existingSecrets := readAllSecretsMap()
+	oldServicesSnapshot := append([]ProxyService(nil), next.Services...)
+	oldLandingsSnapshot := append([]LandingService(nil), next.Landings...)
 
 	var (
 		warnings         []string
@@ -661,10 +654,17 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		reloadCaddy      bool
 		needPanelRestart bool
 		needSessionClear bool
+		credChanged      bool
 		writeAcmeConf    bool
 		secPlan          secretMutationPlan
 		importedSvcIDs   = map[string]bool{}
 		importedLdIDs    = map[string]bool{}
+		impactAddedSvc   = []string{}
+		impactUpdatedSvc = []string{}
+		impactDisableSvc = []string{}
+		impactRemovedSvc = []string{}
+		impactAddedLd    = []string{}
+		impactRemovedLd  = []string{}
 	)
 
 	// ---- 1. 面板基础与伪装设置 ----
@@ -730,20 +730,25 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if sa.PanelPort != next.PanelPort {
+				if err := portProbeFn(sa.PanelPort); err != nil {
+					jerr(w, 400, "导入的面板端口不可用: "+err.Error())
+					return
+				}
 				next.PanelPort = sa.PanelPort
 				needPanelRestart = true
 				needSessionClear = true
 			}
 		}
 		if strings.TrimSpace(sa.URLPath) != "" {
-			if hasControlOrSpace(strings.TrimSpace(sa.URLPath)) || strings.ContainsAny(sa.URLPath, "\"'<>\\") {
-				jerr(w, 400, "导入的面板 URL 路径包含非法字符")
+			np, pathErr := validateURLPath(sa.URLPath)
+			if pathErr != "" {
+				jerr(w, 400, "导入的面板 "+pathErr)
 				return
 			}
-			np := normalizePath(sa.URLPath)
 			if np != next.URLPath {
 				next.URLPath = np
 				needPanelRestart = true
+				needSessionClear = true
 			}
 		}
 		if sa.ServerIP != nil {
@@ -771,6 +776,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				next.AdminUser = u
 				needPanelRestart = true
 				needSessionClear = true
+				credChanged = true
 			}
 		}
 		if strings.TrimSpace(sa.AdminPassHash) != "" {
@@ -783,6 +789,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				next.AdminPassHash = h
 				needPanelRestart = true
 				needSessionClear = true
+				credChanged = true
 			}
 		} else if !b.IncludesSecrets {
 			warnings = append(warnings, "配置包不含管理员密码哈希，已保留当前服务器管理员密码")
@@ -872,7 +879,9 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 
 			origID := strings.TrimSpace(imp.ID)
 			targetID := origID
-			isDefaultSlot := isDefaultServiceID(origID) && origID == svcType
+			// 仅在 replace 模式下原地恢复默认槽位；merge 模式严格保留本机已有默认服务，
+			// 将来源默认槽位作为新扩展实例追加，不覆盖本机现有端口与凭证。
+			isDefaultSlot := mode == "replace" && isDefaultServiceID(origID) && origID == svcType
 			if !isDefaultSlot {
 				if mode == "merge" || !validServiceID(targetID) || isDefaultServiceID(targetID) || usedSvcIDs[targetID] {
 					targetID = strconv.Itoa(next.ServiceNextID)
@@ -970,12 +979,14 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				if !replaced {
 					next.Services = append(next.Services, svc)
 				}
+				impactUpdatedSvc = append(impactUpdatedSvc, fmt.Sprintf("%s (:%d)", svc.Name, svc.Port))
 			} else {
 				if len(next.Services) >= maxServices {
 					jerr(w, 400, fmt.Sprintf("导入后代理服务总数超过上限（最多 %d 个）", maxServices))
 					return
 				}
 				next.Services = append(next.Services, svc)
+				impactAddedSvc = append(impactAddedSvc, fmt.Sprintf("%s (:%d)", svc.Name, svc.Port))
 			}
 			usedSvcIDs[targetID] = true
 			importedSvcIDs[targetID] = true
@@ -992,6 +1003,15 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if mode == "replace" {
+			for _, osSvc := range oldServicesSnapshot {
+				if isDefaultServiceID(osSvc.ID) {
+					if osSvc.Enabled && !importedSvcIDs[osSvc.ID] {
+						impactDisableSvc = append(impactDisableSvc, fmt.Sprintf("%s (:%d)", osSvc.Name, osSvc.Port))
+					}
+				} else {
+					impactRemovedSvc = append(impactRemovedSvc, fmt.Sprintf("%s (:%d)", osSvc.Name, osSvc.Port))
+				}
+			}
 			// 先清除全部历史扩展服务密钥（含孤立残留），再由 setPairs 写入本次导入的服务密钥。
 			secPlan.removePrefixes = append(secPlan.removePrefixes, "SVC_")
 			reloadSB = true
@@ -1018,6 +1038,9 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if mode == "replace" {
+			for _, ol := range oldLandingsSnapshot {
+				impactRemovedLd = append(impactRemovedLd, fmt.Sprintf("%s (#%s :%d)", ol.Name, ol.ID, ol.Port))
+			}
 			next.Landings = []LandingService{}
 			next.LandingNextID = 1
 		}
@@ -1129,6 +1152,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			rawFailoverByIdx[idx] = rawFids
 			importedLdIDs[targetID] = true
 			importedLdCount++
+			impactAddedLd = append(impactAddedLd, fmt.Sprintf("%s (#%s :%d)", l.Name, l.ID, l.Port))
 		}
 
 		// 二次扫描：按 idMap 重映射故障转移引用，自动过滤未一同导入或无效的目标并给出清晰提醒
@@ -1193,15 +1217,37 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 	if wantNotify {
 		n := effectiveNotifyConfig(*b.Notify)
 		n.Configured = true
+		oldNotify := effectiveNotifyConfig(old.Notify)
+		normBase := func(u string) string {
+			u = strings.TrimRight(strings.TrimSpace(u), "/")
+			if u == "" {
+				return "https://api.telegram.org"
+			}
+			return strings.ToLower(u)
+		}
 		if strings.TrimSpace(n.TGBotToken) == "" {
-			n.TGBotToken = old.Notify.TGBotToken
+			// 安全：仅在目标 API 端点未变化时才允许沿用本机旧 Bot Token，防止脱敏包把旧凭据发往新端点。
+			if normBase(n.TGAPIBase) == normBase(oldNotify.TGAPIBase) {
+				n.TGBotToken = oldNotify.TGBotToken
+			} else if oldNotify.TGBotToken != "" {
+				warnings = append(warnings, "配置包更改了 Telegram API 地址且不含 Bot Token，为防止凭据泄露未沿用本机旧 Token，已暂关闭 Telegram 通道")
+				n.TGEnabled = false
+			}
 			if n.TGEnabled && n.TGBotToken == "" {
 				n.TGEnabled = false
 				warnings = append(warnings, "配置包不含 Telegram Bot Token，已暂关闭 Telegram 提醒通道")
 			}
 		}
 		if strings.TrimSpace(n.SMTPPass) == "" {
-			n.SMTPPass = old.Notify.SMTPPass
+			sameSMTP := strings.EqualFold(strings.TrimSpace(n.SMTPHost), strings.TrimSpace(oldNotify.SMTPHost)) &&
+				n.SMTPPort == oldNotify.SMTPPort &&
+				strings.TrimSpace(n.SMTPUser) == strings.TrimSpace(oldNotify.SMTPUser)
+			if sameSMTP {
+				n.SMTPPass = oldNotify.SMTPPass
+			} else if oldNotify.SMTPPass != "" {
+				warnings = append(warnings, "配置包更改了 SMTP 服务器或发信账号且不含密码，为防止凭据泄露未沿用本机旧密码，已暂关闭邮件通道")
+				n.EmailEnabled = false
+			}
 		}
 		if err := validateNotifyConfig(n); err != nil {
 			jerr(w, 400, "消息提醒配置校验失败: "+err.Error())
@@ -1255,7 +1301,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				fc := strings.TrimSpace(ce.CertFullchain)
 				pk := strings.TrimSpace(ce.CertPrivkey)
 				if fc != "" && pk != "" {
-					if _, err := tls.LoadX509KeyPair(fc, pk); err == nil {
+					if err := validateCertPairFiles(fc, pk); err == nil {
 						if next.CertMode != "manual" || next.CertFullchain != fc || next.CertPrivkey != pk {
 							next.CertMode = "manual"
 							next.CertFullchain = fc
@@ -1265,7 +1311,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 							needPanelRestart = true
 						}
 					} else {
-						warnings = append(warnings, "目标服务器未找到配置包中的手动证书文件，已保留当前可用证书模式")
+						warnings = append(warnings, "目标服务器未找到有效且未过期的手动证书文件，已保留当前可用证书模式")
 					}
 				}
 			}
@@ -1273,13 +1319,13 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			trial := next
 			trial.CertMode = "acme"
 			certFile, keyFile := certPaths(trial)
-			if _, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
+			if err := validateCertPairFiles(certFile, keyFile); err == nil {
 				next.CertMode = "acme"
 				reloadSB = true
 				reloadCaddy = true
 				needPanelRestart = true
 			} else {
-				warnings = append(warnings, "已保存导入的 ACME 邮箱与 Dynu API Key，但目标机尚未签发 ACME 证书；请在「证书管理」点击「签发并切换到 ACME」")
+				warnings = append(warnings, "已保存导入的 ACME 邮箱与 Dynu API Key，但目标机尚未签发有效 ACME 证书；请在「面板与证书」点击「签发并切换到 ACME」")
 			}
 		}
 		appliedSections = append(appliedSections, "cert")
@@ -1342,9 +1388,24 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		syncLegacyServiceFields(&next)
 	}
 
+	oldAPIPort := old.SingBoxAPIPort
 	if hasActiveFailover(next) {
 		ensureSingBoxAPIPort(&next)
+		if next.SingBoxAPIPort != oldAPIPort {
+			// 若面板端口与原 Clash API 端口冲突导致 API 端口重新分配，必须同步重载 sing-box
+			// 释放旧端口，否则面板重启后无法绑定新端口且故障转移失联。
+			reloadSB = true
+		}
 		secPlan.ensureAPI = true
+	}
+
+	impact := map[string]any{
+		"added_services":    impactAddedSvc,
+		"updated_services":  impactUpdatedSvc,
+		"disabled_services": impactDisableSvc,
+		"removed_services":  impactRemovedSvc,
+		"added_landings":    impactAddedLd,
+		"removed_landings":  impactRemovedLd,
 	}
 
 	conflictMsg := portConflicts(next)
@@ -1367,6 +1428,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			"conflicts":    conflicts,
 			"port_changes": portChanges,
 			"warnings":     warnings,
+			"impact":       impact,
 			"summary": map[string]any{
 				"sections":            appliedSections,
 				"services_count":      importedSvcCount,
@@ -1436,8 +1498,12 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 	if next.PanelPort != old.PanelPort {
 		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(next.PanelPort)+" accept 2>/dev/null || true").Run()
 	}
+	if credChanged {
+		credEpoch.Add(1)
+	}
 	if needSessionClear {
 		sessionDeleteAll()
+		clearSessionCookie(w, old.URLPath)
 	}
 	if warnings == nil {
 		warnings = []string{}
@@ -1451,6 +1517,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		"mode":         mode,
 		"port_changes": portChanges,
 		"warnings":     warnings,
+		"impact":       impact,
 		"summary": map[string]any{
 			"sections":       appliedSections,
 			"services_count": importedSvcCount,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ANS-GO v1.9.0：同版本资产先校验，再切换；失败恢复整套备份。
+# ANS-GO v1.10.0：同版本资产先校验，再切换；失败恢复整套备份。
 _ansi_self="${BASH_SOURCE[0]:-}"
 case "$_ansi_self" in
   ''|/dev/fd/*|/proc/self/fd/*)
@@ -13,8 +13,8 @@ esac
 set -Eeuo pipefail
 umask 077
 REPO=6667084/ANS-GO
-VER="v1.9.0"
-MODE='' YES=0 AUTO=0 LATEST=0 STAGE='' BACKUP='' MUTATED=0 DONE=0 DOCKER_PAUSED=0 METAL_PAUSED=0
+VER="v1.10.0"
+MODE='' YES=0 AUTO=0 LATEST=0 STAGE='' BACKUP='' MUTATED=0 DONE=0 DOCKER_PAUSED=0 DOCKER_STOPPED_BY_US=0 METAL_PAUSED=0
 DOCKER_DIR=/etc/ansgo-docker
 COMPOSE_FILE="$DOCKER_DIR/docker-compose.yml"
 RESULT=/var/lib/ansgo/upgrade.result
@@ -148,6 +148,9 @@ finish(){
   if [ "$rc" -ne 0 ] && [ "$DOCKER_PAUSED" = 1 ] && [ "$MUTATED" = 0 ]; then
     docker exec "$CID" systemctl reset-failed ansgo-panel 2>/dev/null || true
     docker exec "$CID" systemctl start ansgo-panel cron || true
+  fi
+  if [ "$rc" -ne 0 ] && [ "$DOCKER_STOPPED_BY_US" = 1 ] && [ "$MUTATED" = 0 ]; then
+    docker start "$CID" >/dev/null 2>&1 || true
   fi
   if [ "$rc" -ne 0 ] && [ "$METAL_PAUSED" = 1 ] && [ "$MUTATED" = 0 ]; then
     if printf '%s\n' "${OLD_ACTIVE[@]:-}" | grep -x ansgo-panel >/dev/null; then
@@ -442,32 +445,55 @@ PY
   tar tzf "$BACKUP" | grep -E '^\.?/?files/etc/ansgo/panel.json$' >/dev/null
 }
 docker_rollback(){
-  local dest type name source
+  local dest type name source mounts_file="$STAGE/rollback.mounts"
   "${COMPOSE[@]}" -f "$COMPOSE_FILE" stop ansgo || return 1
-  while IFS=$'\t' read -r dest type name source; do
-    local mount
-    if [ "$type" = volume ]; then mount="type=volume,src=$name,dst=/target"
-    else mount="type=bind,src=$source,dst=/target"; fi
-    tar cf - -C "$STAGE/docker/files$dest" . |
-      docker run --rm -i --network none --entrypoint /bin/bash --mount "$mount" "$OLD_IMAGE" \
-        -c 'set -e
-          python3 -c '\''import os,shutil
-for name in os.listdir("/target"):
-    p=os.path.join("/target",name)
-    if os.path.isdir(p) and not os.path.islink(p): shutil.rmtree(p)
-    else: os.unlink(p)'\''
-          tar xf - -C /target' || return 1
-  done < <(python3 - "$STAGE/docker/inspect.json" <<'PY'
+  python3 - "$STAGE/docker/inspect.json" > "$mounts_file" <<'PY' || return 1
 import json,sys
 for m in json.load(open(sys.argv[1]))[0]['Mounts']:
     if m['Destination'] in ('/etc/ansgo','/etc/ssl/ansgo','/etc/caddy','/etc/sing-box','/root/.acme.sh'):
         print('\t'.join([m['Destination'],m['Type'],m.get('Name','-'),m['Source']]))
 PY
-)
-  cp -p "$STAGE/docker/compose.yml" "$COMPOSE_FILE"
+  test -s "$mounts_file" || return 1
+  while IFS=$'\t' read -r dest type name source; do
+    local mount
+    if [ "$type" = volume ]; then mount="type=volume,src=$name,dst=/target"
+    else mount="type=bind,src=$source,dst=/target"; fi
+    test -d "$STAGE/docker/files$dest" || return 1
+    tar cf - -C "$STAGE/docker/files$dest" . |
+      docker run --rm -i --network none --entrypoint /bin/bash --mount "$mount" "$OLD_IMAGE" \
+        -c 'set -e
+          new_dir=$(mktemp -d /target/.ansgo-rb-new.XXXXXX)
+          old_dir=$(mktemp -d /target/.ansgo-rb-old.XXXXXX)
+          trap '\''rm -rf "$new_dir"'\'' EXIT
+          tar xf - -C "$new_dir"
+          python3 - "$new_dir" "$old_dir" <<'\''PYRB'\''
+import os, shutil, sys
+new_dir, old_dir = sys.argv[1], sys.argv[2]
+skip = {os.path.basename(new_dir), os.path.basename(old_dir)}
+moved_new = []
+try:
+    for name in os.listdir("/target"):
+        if name in skip:
+            continue
+        os.replace(os.path.join("/target", name), os.path.join(old_dir, name))
+    for name in os.listdir(new_dir):
+        os.replace(os.path.join(new_dir, name), os.path.join("/target", name))
+        moved_new.append(name)
+except Exception:
+    for name in moved_new:
+        p = os.path.join("/target", name)
+        if os.path.isdir(p) and not os.path.islink(p): shutil.rmtree(p, ignore_errors=True)
+        elif os.path.lexists(p): os.unlink(p)
+    for name in os.listdir(old_dir):
+        os.replace(os.path.join(old_dir, name), os.path.join("/target", name))
+    raise
+shutil.rmtree(old_dir, ignore_errors=True)
+PYRB' || return 1
+  done < "$mounts_file"
+  cp -p "$STAGE/docker/compose.yml" "$COMPOSE_FILE" || return 1
   # override 固定旧 image ID，避免原 latest 指向新镜像。
-  printf 'services:\n  ansgo:\n    image: %s\n' "$OLD_IMAGE" > "$STAGE/rollback.yml"
-  "${COMPOSE[@]}" -f "$COMPOSE_FILE" -f "$STAGE/rollback.yml" up -d --force-recreate --pull never ansgo
+  printf 'services:\n  ansgo:\n    image: %s\n' "$OLD_IMAGE" > "$STAGE/rollback.yml" || return 1
+  "${COMPOSE[@]}" -f "$COMPOSE_FILE" -f "$STAGE/rollback.yml" up -d --force-recreate --pull never ansgo || return 1
 }
 # 解析结果只驻留内存；正式文件始终从原文编辑，不能持久化 config 的展开输出。
 docker_prepare_compose(){
@@ -754,6 +780,7 @@ upgrade_docker(){
     else
       say "容器内 systemd 未就绪，改用 docker stop 停止后再备份"
       docker stop "$CID" >/dev/null
+      DOCKER_STOPPED_BY_US=1
       old_state=exited
     fi
   elif [ "$old_state" = restarting ]; then
@@ -794,6 +821,7 @@ PY
   "${COMPOSE[@]}" -f "$COMPOSE_FILE" config --quiet
   "${COMPOSE[@]}" -f "$COMPOSE_FILE" up -d --force-recreate ansgo
   DOCKER_PAUSED=0
+  DOCKER_STOPPED_BY_US=0
   local i healthy=0 cur_ver cur_status cur_restarts cert_status
   CID=$("${COMPOSE[@]}" -f "$COMPOSE_FILE" ps -q ansgo)
   if [ -z "$CID" ]; then
@@ -831,10 +859,41 @@ PY
     port=$(python3 -c '\''import json;c=json.load(open("/etc/ansgo/panel.json"));print(c["panel_port"])'\'')
     path=$(python3 -c '\''import json;c=json.load(open("/etc/ansgo/panel.json"));print(c["url_path"])'\'')
     for i in $(seq 1 10); do
-      curl --noproxy "*" -kfsS --max-time 5 "https://127.0.0.1:$port${path}api/auth" >/dev/null && exit 0
+      curl --noproxy "*" -kfsS --max-time 5 "https://127.0.0.1:$port${path}api/auth" >/dev/null && break
+      [ "$i" -eq 10 ] && exit 1
       sleep 1
     done
-    exit 1'; then
+    # 按 panel.json 校验必需代理进程（sing-box / caddy）同样处于 active，防止仅面板存活但代理失败时误判升级成功
+    req_units=$(python3 - <<'\''PYREQ'\''
+import json
+c = json.load(open("/etc/ansgo/panel.json"))
+def b(v, d=False):
+    if v is None or str(v).strip() == "": return d
+    return str(v).strip().lower() in ("true", "1")
+svcs = c.get("services")
+use_svcs = int(c.get("services_schema") or 0) >= 1 or (isinstance(svcs, list) and len(svcs) > 0)
+if use_svcs:
+    need_naive = any(isinstance(s, dict) and str(s.get("type","")).lower()=="naive" and b(s.get("enabled")) for s in (svcs or []))
+    need_sb = any(isinstance(s, dict) and str(s.get("type","")).lower() in ("ss","anytls","socks") and b(s.get("enabled")) for s in (svcs or []))
+else:
+    need_naive = b(c.get("svc_naive_enabled"), True)
+    need_sb = b(c.get("svc_ss_enabled"), True) or b(c.get("svc_anytls_enabled"), True) or b(c.get("svc_socks_enabled"), False)
+need_sb = need_sb or any(b(L.get("enabled")) for L in (c.get("landings") or []))
+need_caddy = b(c.get("caddy_enable"), True) or need_naive
+out = []
+if need_sb: out.append("sing-box")
+if need_caddy: out.append("caddy")
+print(" ".join(out))
+PYREQ
+)
+    for unit in $req_units; do
+      ok=0
+      for i in $(seq 1 10); do
+        if systemctl is-active --quiet "$unit" 2>/dev/null; then ok=1; break; fi
+        sleep 1
+      done
+      [ "$ok" = 1 ] || { echo "必需代理单元 $unit 未进入 active" >&2; exit 1; }
+    done'; then
     docker_dump_diag "$CID"
     return 1
   fi

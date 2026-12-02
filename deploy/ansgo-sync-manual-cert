@@ -59,47 +59,35 @@ ansgo_logs_init || exit 1
 SYNC_LOG="${ANSGO_ROOT:-}/var/log/ansgo/cert-sync.log"
 ansgo_log_trim "$SYNC_LOG" || exit 1
 
+# 持跨进程证书锁并校验当前证书模式，防止从 manual 切到 ACME 后旧宿主机 cron 覆盖运行证书。
+CERT_LOCK="${ANSGO_ROOT:-}/run/ansgo-cert.lock"
+mkdir -p "$(dirname "$CERT_LOCK")" 2>/dev/null || true
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$CERT_LOCK" 2>/dev/null && flock -w 30 9 || die "获取证书同步锁超时" 1
+fi
+
+PANEL_CONF="${ANSGO_ROOT:-}/etc/ansgo/panel.json"
+if [ -f "$PANEL_CONF" ] && command -v python3 >/dev/null 2>&1; then
+  CUR_MODE=$(python3 - "$PANEL_CONF" <<'PYMODE' 2>/dev/null || echo ""
+import json, sys
+try:
+    print(str(json.load(open(sys.argv[1])).get("cert_mode", "acme")).strip().lower())
+except Exception:
+    print("")
+PYMODE
+)
+  if [ -n "$CUR_MODE" ] && [ "$CUR_MODE" != "manual" ]; then
+    log "当前证书模式为 ${CUR_MODE}（非 manual），跳过手动证书同步以避免覆盖 ACME 证书"
+    exit 0
+  fi
+fi
+
 [ -s "$SRC_FULL" ] || die "同步源证书不存在或为空: $SRC_FULL（请先在宿主执行同步脚本）" 2
 [ -s "$SRC_KEY" ]  || die "同步源私钥不存在或为空: $SRC_KEY（请先在宿主执行同步脚本）" 2
 
 mkdir -p "$DST_DIR" || die "无法创建目标目录 $DST_DIR" 1
 
-# 仅当容器内可用 openssl 时做格式 + 匹配校验，避免坏证书覆盖旧可用证书
-if command -v openssl >/dev/null 2>&1; then
-  openssl x509 -in "$SRC_FULL" -noout >/dev/null 2>&1 || die "证书解析失败（非合法 PEM 证书）: $SRC_FULL" 3
-  openssl x509 -in "$SRC_FULL" -noout -checkend 0 >/dev/null 2>&1 || die "证书已过期: $SRC_FULL" 3
-  if openssl pkey -in "$SRC_KEY" -noout >/dev/null 2>&1; then
-    : # ok
-  elif openssl rsa -in "$SRC_KEY" -noout >/dev/null 2>&1; then
-    : # 兼容旧 RSA 私钥
-  else
-    die "私钥解析失败: $SRC_KEY" 3
-  fi
-  # 比较证书公钥与私钥公钥的 modulus 是否一致（RSA/EC 通用），采用 fail-closed：
-  # 任一侧提取为空或二者不一致即拒绝（宁可保留旧证书，也不放过不匹配的新证书）
-  cmod=$(openssl x509 -in "$SRC_FULL" -pubkey -noout 2>/dev/null | openssl sha256 2>/dev/null | awk '{print $NF}') || true
-  kmod=$(openssl pkey -in "$SRC_KEY" -pubout 2>/dev/null | openssl sha256 2>/dev/null | awk '{print $NF}') || true
-  if [ -z "$cmod" ] || [ -z "$kmod" ] || [ "$cmod" != "$kmod" ]; then
-    die "证书与私钥不匹配或无法提取公钥指纹（cmod=${cmod:-空}, kmod=${kmod:-空}），拒绝覆盖现有证书" 4
-  fi
-else
-  die "缺少 openssl，拒绝未经校验证书" 3
-fi
-
-# 无变化判定：若两文件都存在且与源完全一致，直接退出 0
-unchanged=0
-if [ -s "$DST_FULL" ] && [ -s "$DST_KEY" ]; then
-  if cmp -s "$SRC_FULL" "$DST_FULL" && cmp -s "$SRC_KEY" "$DST_KEY"; then
-    unchanged=1
-  fi
-fi
-
-if [ "$unchanged" = 1 ]; then
-  log "证书未变化，跳过同步（如需重启服务请手动执行 ansgo-cert-reload）"
-  exit 0
-fi
-
-# 原子替换：先写临时文件，再 mv 到目标。若私钥替换失败，回滚证书以避免半替换的不匹配对。
+# 先复制到独立暂存目录，再对暂存副本执行校验与比对，彻底消除源证书换代导致的 TOCTOU 不匹配。
 stage="$(mktemp -d "$DST_DIR/.ansgo-sync.XXXXXX")" || die "无法创建临时目录" 1
 tmp_full="$stage/fullchain.pem"
 tmp_key="$stage/privkey.pem"
@@ -120,13 +108,47 @@ restore_pair(){
   exit "$rc"
 }
 trap restore_pair EXIT
+
+install -m 0644 "$SRC_FULL" "$tmp_full" || die "复制暂存证书失败" 1
+install -m 0600 "$SRC_KEY"  "$tmp_key"  || die "复制暂存私钥失败" 1
+
+# 仅当容器内可用 openssl 时对暂存副本做格式、有效期与公钥匹配校验，避免坏证书覆盖旧可用证书
+if command -v openssl >/dev/null 2>&1; then
+  openssl x509 -in "$tmp_full" -noout >/dev/null 2>&1 || die "证书解析失败（非合法 PEM 证书）: $SRC_FULL" 3
+  openssl x509 -in "$tmp_full" -noout -checkend 0 >/dev/null 2>&1 || die "证书已过期: $SRC_FULL" 3
+  if openssl pkey -in "$tmp_key" -noout >/dev/null 2>&1; then
+    : # ok
+  elif openssl rsa -in "$tmp_key" -noout >/dev/null 2>&1; then
+    : # 兼容旧 RSA 私钥
+  else
+    die "私钥解析失败: $SRC_KEY" 3
+  fi
+  # 比较证书公钥与私钥公钥指纹（RSA/EC 通用），fail-closed
+  cmod=$(openssl x509 -in "$tmp_full" -pubkey -noout 2>/dev/null | openssl sha256 2>/dev/null | awk '{print $NF}') || true
+  kmod=$(openssl pkey -in "$tmp_key" -pubout 2>/dev/null | openssl sha256 2>/dev/null | awk '{print $NF}') || true
+  if [ -z "$cmod" ] || [ -z "$kmod" ] || [ "$cmod" != "$kmod" ]; then
+    die "证书与私钥不匹配或无法提取公钥指纹（cmod=${cmod:-空}, kmod=${kmod:-空}），拒绝覆盖现有证书" 4
+  fi
+else
+  die "缺少 openssl，拒绝未经校验证书" 3
+fi
+
+# 无变化判定：若两文件都存在且与暂存副本完全一致，直接退出 0
+unchanged=0
+if [ -s "$DST_FULL" ] && [ -s "$DST_KEY" ]; then
+  if cmp -s "$tmp_full" "$DST_FULL" && cmp -s "$tmp_key" "$DST_KEY"; then
+    unchanged=1
+  fi
+fi
+
+if [ "$unchanged" = 1 ]; then
+  log "证书未变化，跳过同步（如需重启服务请手动执行 ansgo-cert-reload）"
+  exit 0
+fi
 trap 'exit 130' INT
 trap 'exit 143' TERM
 [ ! -e "$DST_FULL" ] || cp -p "$DST_FULL" "$stage/old-full" || die "备份旧证书失败" 1
 [ ! -e "$DST_KEY" ] || cp -p "$DST_KEY" "$stage/old-key" || die "备份旧私钥失败" 1
-
-install -m 0644 "$SRC_FULL" "$tmp_full" || die "写入临时证书失败" 1
-install -m 0600 "$SRC_KEY"  "$tmp_key"  || die "写入临时私钥失败" 1
 
 # 先替换私钥；私钥成功后再替换证书（证书替换失败时回滚私钥，保持成对一致）。
 # changed 在第一份文件落下后即置位：即使第二份 mv 失败，也必须由 trap 成对回滚。

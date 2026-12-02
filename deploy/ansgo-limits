@@ -434,6 +434,8 @@ if schema_ver >= 2 or has_legacy_failover:
                 if ex_ready:
                     add_merged(ex_id)
                 continue
+            if len(d['landings']) >= 64:
+                continue
             new_id = str(next_id)
             next_id += 1
             base_name = str(L.get('name') or '').strip() or ('落地 #' + lid)
@@ -664,6 +666,13 @@ with tempfile.TemporaryDirectory(prefix='ansgo-restore-') as tmp:
                 raise ValueError('备份 manifest 含重叠路径，拒绝非原子恢复')
 
     # 先把所有新内容复制到各自目标同文件系统的隐藏暂存区；复制失败时不动正式文件。
+    # Docker 默认部署中 /etc/ansgo、/etc/ssl/ansgo、/root/.acme.sh 等目录是命名卷挂载点，
+    # Linux 拒绝 os.replace 挂载根（EBUSY），故对挂载点改为卷内隐藏目录暂存与原地内容替换。
+    def is_mount_dir(path):
+        if not os.path.isdir(path) or os.path.islink(path):
+            return False
+        return os.path.ismount(path) or os.environ.get('ANSGO_FORCE_MOUNT_RESTORE') == '1'
+
     plans = []
     try:
         for entry in manifest:
@@ -671,20 +680,24 @@ with tempfile.TemporaryDirectory(prefix='ansgo-restore-') as tmp:
             dest, src = root+'/'+path, tmp+'/files/'+path
             parent = os.path.dirname(dest)
             os.makedirs(parent, exist_ok=True)
+            in_place = is_mount_dir(dest)
             if entry['exists']:
                 if not os.path.lexists(src):
                     raise ValueError('备份缺少 manifest 声明的路径: '+path)
-                new_root = tempfile.mkdtemp(prefix='.ansgo-restore-new-', dir=parent)
+                stage_parent = dest if in_place else parent
+                new_root = tempfile.mkdtemp(prefix='.ansgo-restore-new-', dir=stage_parent)
                 staged = os.path.join(new_root, 'new')
                 plans.append(dict(dest=dest, staged=staged, stage_root=new_root,
-                                  old=None, installed=False, sidecars=[]))
+                                  old=None, installed=False, sidecars=[], in_place=in_place,
+                                  moved_new=[]))
                 if entry.get('kind') == 'dir':
                     shutil.copytree(src, staged)
                 else:
                     shutil.copy2(src, staged)
             else:
                 plans.append(dict(dest=dest, staged=None, stage_root=None,
-                                  old=None, installed=False, sidecars=[]))
+                                  old=None, installed=False, sidecars=[], in_place=in_place,
+                                  moved_new=[]))
     except Exception:
         for plan in plans:
             if plan['stage_root']: shutil.rmtree(plan['stage_root'], ignore_errors=True)
@@ -694,29 +707,54 @@ with tempfile.TemporaryDirectory(prefix='ansgo-restore-') as tmp:
     try:
         for plan in plans:
             dest = plan['dest']
-            if os.path.lexists(dest):
-                plan['old'] = old_sibling(dest)
-            applied.append(plan)
-            if plan['staged']:
-                os.replace(plan['staged'], dest)
-                plan['installed'] = True
-                if dest.endswith(('.db', '.sqlite', '.sqlite3')):
-                    for suffix in ('-wal', '-shm', '-journal'):
-                        side = dest+suffix
-                        if os.path.lexists(side):
-                            plan['sidecars'].append((side, old_sibling(side)))
+            if plan['in_place']:
+                old_dir = tempfile.mkdtemp(prefix='.ansgo-restore-old-', dir=dest)
+                plan['old'] = old_dir
+                applied.append(plan)
+                skip = {os.path.basename(old_dir)}
+                if plan['stage_root']:
+                    skip.add(os.path.basename(plan['stage_root']))
+                for name in os.listdir(dest):
+                    if name in skip:
+                        continue
+                    os.replace(os.path.join(dest, name), os.path.join(old_dir, name))
+                if plan['staged'] and os.path.isdir(plan['staged']):
+                    for name in os.listdir(plan['staged']):
+                        os.replace(os.path.join(plan['staged'], name), os.path.join(dest, name))
+                        plan['moved_new'].append(name)
+                    plan['installed'] = True
+            else:
+                if os.path.lexists(dest):
+                    plan['old'] = old_sibling(dest)
+                applied.append(plan)
+                if plan['staged']:
+                    os.replace(plan['staged'], dest)
+                    plan['installed'] = True
+                    if dest.endswith(('.db', '.sqlite', '.sqlite3')):
+                        for suffix in ('-wal', '-shm', '-journal'):
+                            side = dest+suffix
+                            if os.path.lexists(side):
+                                plan['sidecars'].append((side, old_sibling(side)))
     except Exception:
         rollback_errors = []
         for plan in reversed(applied):
             dest = plan['dest']
             try:
-                if plan['installed']:
-                    remove_path(dest)
-                if plan['old']:
-                    os.replace(plan['old'], dest)
-                for side, old in reversed(plan['sidecars']):
-                    remove_path(side)
-                    os.replace(old, side)
+                if plan['in_place']:
+                    for name in plan['moved_new']:
+                        remove_path(os.path.join(dest, name))
+                    if plan['old'] and os.path.isdir(plan['old']):
+                        for name in os.listdir(plan['old']):
+                            os.replace(os.path.join(plan['old'], name), os.path.join(dest, name))
+                        shutil.rmtree(plan['old'], ignore_errors=True)
+                else:
+                    if plan['installed']:
+                        remove_path(dest)
+                    if plan['old']:
+                        os.replace(plan['old'], dest)
+                    for side, old in reversed(plan['sidecars']):
+                        remove_path(side)
+                        os.replace(old, side)
             except Exception as exc:
                 rollback_errors.append(str(exc))
         for plan in plans:

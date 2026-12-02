@@ -37,6 +37,32 @@ func cmpBcrypt(hash, plain string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(plain)) == nil
 }
 
+// validBcryptHash 对 bcrypt 哈希做严格长度、字符集、版本与代价校验，
+// 防止非法或过高 cost 哈希导入后锁死登录或耗尽低配 VPS CPU。
+func validBcryptHash(h string) bool {
+	if len(h) != 60 || hasControlOrSpace(h) {
+		return false
+	}
+	if !strings.HasPrefix(h, "$2a$") && !strings.HasPrefix(h, "$2b$") && !strings.HasPrefix(h, "$2y$") {
+		return false
+	}
+	if h[6] != '$' {
+		return false
+	}
+	for i := 7; i < len(h); i++ {
+		c := h[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '/'
+		if !ok {
+			return false
+		}
+	}
+	cost, err := bcrypt.Cost([]byte(h))
+	if err != nil {
+		return false
+	}
+	return cost >= bcrypt.MinCost && cost <= 14
+}
+
 // decodeSS2022Key 尝试用标准/urlsafe、有 padding/无 padding 四种形式解析 SS-2022 密钥。
 func decodeSS2022Key(b64 string) ([]byte, bool) {
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {

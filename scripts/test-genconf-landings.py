@@ -345,6 +345,7 @@ finally:
         assert sb_mp["outbounds"][0]["connect_timeout"] == "5s"
         cf_mp = caddy.read_text()
         assert "auto_https off" in cf_mp
+        assert "header_up -Cookie" in cf_mp and "header_down -Set-Cookie" in cf_mp, cf_mp
         assert ":24005 {" in cf_mp and "basic_auth nv1 nvp1" in cf_mp
         assert ":24006 {" in cf_mp and "basic_auth nv2 nvp2" in cf_mp
         # 多实例端口冲突必须拒绝

@@ -42,7 +42,7 @@ esac
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(logPath)
-	want := "reset-failed sing-box\nstart sing-box\nreset-failed sing-box\nrestart sing-box\nstop sing-box\nreset-failed caddy\nrestart caddy\nis-active caddy\n"
+	want := "reset-failed sing-box\nstart sing-box\nreset-failed sing-box\nrestart sing-box\nstop sing-box\nreset-failed caddy\nrestart caddy\nis-active caddy\nis-active caddy\n"
 	if err != nil || string(got) != want {
 		t.Fatalf("调用顺序错误: %q, %v", got, err)
 	}

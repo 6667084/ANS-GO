@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.9.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.10.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.9.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.9.0` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.10.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.10.0` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.9.0
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.10.0
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.9.0
+  | bash -s -- --docker --yes --ver v1.10.0
 
 # 查询并升级至最新稳定版（含同版本修复重装）
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
@@ -262,18 +262,13 @@ systemctl disable --now ansgo-autoupgrade.timer
 </details>
 
 <details>
-<summary>面板功能导览</summary>
+<summary>面板功能导览（v1.10.0 精简为 3 页一体化工作台）</summary>
 
 | 页面 | 用途 |
 |---|---|
-| 仪表盘 | 汇总内存、负载、运行时长、TCP、证书与服务运行状态，支持快捷健康检测。 |
-| 节点信息 | 显示已启用协议与落地节点的地址、端口、凭证、URI 和二维码，支持逐卡一键健康检测。 |
-| 服务管理 | 安装、卸载、启停、重启、修复、检测并编辑代理服务，支持同协议或不同协议新增多个独立端口实例。 |
-| 落地服务 | 一步创建多个 AnyTLS 入站（支持端口/密码留空自动生成与 `ss://`/`socks5://` URI 导入），维护 SS / SOCKS5 双草稿并直接从其他落地节点有序选择故障转移兜底，支持主备全链路健康检测与保存前草稿试测。 |
-| 证书管理 | 切换 `acme`/`manual`、配置 Dynu、签发、续期、重载及 Docker manual 同步指引。 |
-| 消息提醒 | 配置 Telegram Bot 与邮箱 SMTP 渠道，按需开关 5 类运维告警事件，支持即时测试发送与最近 50 条发送记录。 |
-| 系统维护 | 查看资源、磁盘、备份和日志；裸金属可在线升级、管理自动升级和清理空间，Docker 提供更新检查与宿主机升级命令。 |
-| 面板设置 / 运行日志 | 管理节点信息基础名、入口 IP、端口/路径、登录锁定与伪装站，或按服务查看最近日志。 |
+| 节点与服务 | 顶部运行概况（内存/负载/TCP/节点与证书健康）+ 代理服务与多落地同卡完成查看连接参数、复制 URI/二维码、主备全链路健康检测、日志直达与原地参数/凭证编辑，支持单事务保存与同协议多端口实例。 |
+| 面板与证书 | 集中管理面板端口（全站唯一入口）、URL 路径、管理员账号安全、面板启停与 SSH 恢复命令、公网入口 IP（自动检测防覆盖）、伪装站及 TLS 证书全流程（ACME Dynu / 手动证书 / Docker 同步脚本）。 |
+| 系统维护 | 汇总物理资源与 cgroup 上限、版本检查与一键升级、自动升级与备份保留策略、一键空间清理、消息提醒（Telegram / SMTP 与历史记录）、配置与节点导入导出（含具体变更影响明细），以及按进程查看最近 200 行运行日志。 |
 
 </details>
 
@@ -414,6 +409,19 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.10.0
+
+- **面板界面 10 页精简为 3 页一体化工作台**：
+  - 将原 10 个分散标签页整合为「**节点与服务**」「**面板与证书**」「**系统维护**」3 页（保留全部旧路由别名兼容），实现代理服务与落地服务同卡查看连接参数、复制 URI/二维码、全链路检测、日志直达与原地编辑；面板端口收口至「面板与证书」唯一修改点。
+- **全栈安全、事务一致性与运维脚本深度加固（全量审计修复）**：
+  - **安全与认证**：管理员会话 Cookie 按面板 `url_path` 隔离路径并清除历史 `/` Cookie、Caddy `:443` 伪装反代移除 `Cookie`/`Set-Cookie`、状态变更接口补齐同源 `Origin`/`Sec-Fetch-Site` CSRF 校验；修改管理员账号或密码立即撤销全部旧会话；严格校验导入 bcrypt 哈希长度/字符集/cost；脱敏通知导入在端点变化时拒绝复用旧凭据；SOCKS5 探测带凭据时禁止降级无认证 `0x00`；SMTP `auto` 拒绝静默回退明文。
+  - **事务与并发**：默认代理槽位与扩展实例统一走单事务 `/api/services/update`（仅提交变更字段，无变化或仅改名称不重启共享代理进程）；修复 `reloadProxyServices` 漏掉仅开启扩展多端口服务的问题、`services.go` 事务回滚误用新配置闭包、`transfer.go` `merge` 覆盖默认槽位及 Clash API 端口联动重载；同一落地巡检/手动切换串行化防竞态，区分控制面错误与真实节点故障；`POST /api/settings` 严格校验 URL 路径并实测面板端口占用。
+  - **Docker 与脚本可靠性**：修复 `ansgo_restore` 在 Docker 命名卷挂载点 `EBUSY` 失败问题（支持原地分阶段原子恢复）、容器重建自动幂等重装 ACME crontab、`ansgo-sync-manual-cert` 持锁检查 `cert_mode == manual` 且先暂存再校验消除 TOCTOU、引入 `/etc/ansgo/.initialized` 防首装失败被误判存量降级、加固 `upgrade.sh` 停机恢复/回滚/代理就绪校验与 `install.sh` 卸载归属判定，面板与 `ansgo-admin` 共享跨进程配置锁。
+- **前后端效率与交互细节优化**：
+  - `GET /api/landings` 降为单次读盘一致快照、配置导入合并为单次原子写 `secrets.env`、HTTP 请求解码移出全局写锁、轻量化 `deploy_mode` 下发免去节点/面板页调用 `/api/system/info`；前端实现兜底选择器收起态懒加载、导入旧包即时作废与变更影响明细展示、导入忙碌防切页、重置凭证保草稿、公网 IP 迟到不覆盖手工输入、`authEpoch` 防迟到 401 误踢及升级轮询超时退避。
+
+详见 [v1.10.0 release notes](docs/release-v1.10.0.md)。
 
 ### v1.9.0
 

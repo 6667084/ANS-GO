@@ -207,11 +207,19 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 
 // ===================== 认证 =====================
 
+func deployModeString() string {
+	if isDockerMode() {
+		return "docker"
+	}
+	return "metal"
+}
+
 func authCheckHandler(w http.ResponseWriter, r *http.Request) {
 	c := configGet()
 	if cookie, err := r.Cookie("bv_sess"); err == nil && sessionValid(cookie.Value) {
-		// version 暴露给前端侧栏底部显示（v1.5.22），方便用户核实升级是否生效
-		jwrite(w, 200, map[string]any{"authed": true, "user": c.AdminUser, "version": version})
+		// 仅在已鉴权响应附带 deploy_mode，遵循未鉴权页不暴露部署形态的安全约定；
+		// 同时避免节点/服务页为读取 deploy_mode 触发完整的 /api/system/info 磁盘与 systemd 查询。
+		jwrite(w, 200, map[string]any{"authed": true, "user": c.AdminUser, "version": version, "deploy_mode": deployModeString()})
 		return
 	}
 	jwrite(w, 200, map[string]any{"authed": false, "version": version})
@@ -222,21 +230,7 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 405, "方法不允许")
 		return
 	}
-	select {
-	case loginSlots <- struct{}{}:
-		defer func() { <-loginSlots }()
-	default:
-		jerr(w, 429, "登录请求过多，请稍后重试")
-		return
-	}
-	c := configGet()
-	ip := clientIP(r)
-
-	fails, until := lockStatus(ip)
-	if time.Now().Unix() < until {
-		jerr(w, 429, fmt.Sprintf("该 IP 已被锁定，约 %d 分钟后解除", (until-time.Now().Unix())/60+1))
-		return
-	}
+	// 先在占用全局 bcrypt 并发槽位前解码请求体，防止慢连接耗尽 4 个登录槽位造成 429 拒绝服务。
 	var b struct {
 		User string `json:"user"`
 		Pass string `json:"pass"`
@@ -245,6 +239,21 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "请求格式错误")
 		return
 	}
+	ip := clientIP(r)
+	fails, until := lockStatus(ip)
+	if time.Now().Unix() < until {
+		jerr(w, 429, fmt.Sprintf("该 IP 已被锁定，约 %d 分钟后解除", (until-time.Now().Unix())/60+1))
+		return
+	}
+	select {
+	case loginSlots <- struct{}{}:
+		defer func() { <-loginSlots }()
+	default:
+		jerr(w, 429, "登录请求过多，请稍后重试")
+		return
+	}
+	epochBefore := credEpoch.Load()
+	c := configGet()
 	userOK := subtle.ConstantTimeCompare([]byte(b.User), []byte(c.AdminUser)) == 1
 	hasValidHash := c.AdminPassHash != "" && !strings.HasPrefix(c.AdminPassHash, "PLACEHOLDER")
 	hashToCheck := c.AdminPassHash
@@ -254,13 +263,18 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 	passOK := bcryptOK(hashToCheck, b.Pass)
 	match := userOK && hasValidHash && passOK
 	if match {
+		// 若校验期间管理员账号或密码发生变更，拒绝用旧凭据签发新会话。
+		if credEpoch.Load() != epochBefore {
+			jerr(w, 409, "管理员凭据刚刚已更新，请使用新凭据重新登录")
+			return
+		}
 		lockReset(ip)
 		tok, err := sessionCreate(ip, c.SessionHours)
 		if err != nil {
 			jerr(w, 500, "会话创建失败")
 			return
 		}
-		setSessionCookie(w, tok, c.SessionHours)
+		setSessionCookie(w, tok, c.SessionHours, c.URLPath)
 		jwrite(w, 200, map[string]any{"ok": true})
 		return
 	}
@@ -290,7 +304,7 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie("bv_sess"); err == nil {
 		sessionDelete(cookie.Value)
 	}
-	clearSessionCookie(w)
+	clearSessionCookie(w, configGet().URLPath)
 	jwrite(w, 200, map[string]bool{"ok": true})
 }
 
@@ -343,6 +357,7 @@ func dashboardHandler(w http.ResponseWriter, r *http.Request) {
 			"is_default": isDefaultServiceID(s.ID),
 		})
 	}
+	_, ipHint := resolveServerIP(c)
 	resp := map[string]any{
 		"services": map[string]string{
 			"naive":    svcStatus(naiveEnabled, caddyActive),
@@ -358,6 +373,8 @@ func dashboardHandler(w http.ResponseWriter, r *http.Request) {
 		"ports":            map[string]int{"naive": c.NaivePort, "anytls": c.AnyTLSPort, "socks": c.SocksPort, "ss": c.SSPort, "panel": c.PanelPort},
 		"domain":           c.Domain,
 		"url":              fmt.Sprintf("https://%s:%d%s", c.Domain, c.PanelPort, c.URLPath),
+		"deploy_mode":      deployModeString(),
+		"server_ip_hint":   ipHint,
 		"mem":              memInfo(),
 		"load":             loadAvg(),
 		"uptime":           uptimeHours(),
@@ -464,8 +481,7 @@ func bracketIPv6Host(host string) string {
 }
 
 func nodeHandler(w http.ResponseWriter, r *http.Request) {
-	c := configGet()
-	secMap := readAllSecretsMap()
+	c, secMap := configAndSecretsSnapshot()
 	sec := secretsFromMap(secMap)
 	uris := buildURIsFromMap(c, sec, secMap)
 	ip, hint := resolveServerIP(c)
@@ -756,8 +772,6 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 // ===================== 端口管理 =====================
 
 func portHandler(w http.ResponseWriter, r *http.Request) {
-	configChangeMu.Lock()
-	defer configChangeMu.Unlock()
 	if r.Method != "POST" {
 		jerr(w, 405, "方法不允许")
 		return
@@ -774,9 +788,17 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "端口非法（1-65535）")
 		return
 	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
 	c := configGet()
 	switch b.Target {
 	case "panel":
+		if b.Port != c.PanelPort {
+			if err := portProbeFn(b.Port); err != nil {
+				jerr(w, 400, err.Error())
+				return
+			}
+		}
 		c.PanelPort = b.Port
 		if msg := portConflicts(c); msg != "" {
 			jerr(w, 400, "端口冲突: "+msg)
@@ -787,6 +809,7 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sessionDeleteAll()
+		clearSessionCookie(w, c.URLPath)
 		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(b.Port)+" accept 2>/dev/null || true").Run()
 		newURL := fmt.Sprintf("https://%s:%d%s", c.Domain, b.Port, c.URLPath)
 		scheduleSelfRestart(3)
@@ -859,21 +882,28 @@ func genconfRestartVerify(confTarget string) (active string, err error) {
 	return restartVerify(confTarget)
 }
 
+var restartSettleWait = 200 * time.Millisecond
+
 func restartVerify(svc string) (string, error) {
 	if rerr := systemctl("restart", svc); rerr != nil {
 		return "", fmt.Errorf("重启 %s 失败: %w", svc, rerr)
 	}
-	// 验证：等待最多 4 秒确认服务真的 active（非 deactivating/failed）。
-	// caddy/sing-box 启动很快，1-2 秒内应 active；给 4 秒余量。
+	// 验证：等待最多 4 秒确认服务进入 active，并做短暂二次复核以拦截
+	// Type=simple 进程启动瞬间 active 随即因外部端口冲突退出的假阳性。
 	for i := 0; i < 8; i++ {
 		st := svcActive(svc)
 		if st == "active" {
-			return "active", nil
+			if restartSettleWait > 0 {
+				time.Sleep(restartSettleWait)
+			}
+			if svcActive(svc) == "active" {
+				return "active", nil
+			}
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	final := svcActive(svc)
-	return final, fmt.Errorf("%s 重启后未进入 active（当前 %s），可能配置错误或端口冲突；查看 %s", svc, final, adminCmdHint("logs "+svc))
+	return final, fmt.Errorf("%s 重启后未稳定保持 active（当前 %s），可能配置错误或端口冲突；查看 %s", svc, final, adminCmdHint("logs "+svc))
 }
 
 // ===================== 密钥管理（委托 ansgo-admin）=====================
@@ -1674,8 +1704,25 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 	tlsChanged := c.CertMode != original.CertMode || c.CertFullchain != original.CertFullchain || c.CertPrivkey != original.CertPrivkey
 	if tlsChanged {
 		cert, key := certPaths(c)
-		if _, err := tls.LoadX509KeyPair(cert, key); err != nil {
-			jerr(w, 400, "目标证书尚未就绪或私钥不匹配: "+err.Error())
+		if err := validateCertPairFiles(cert, key); err != nil {
+			jerr(w, 400, err.Error())
+			return
+		}
+	}
+	// v1.5.27：acme 模式且凭证或注册邮箱有变更 → 纳入事务写进 account.conf 并传播写入失败。
+	var acmeSnap fileSnapshot
+	hasAcmeSnap := false
+	if c.CertMode == "acme" && acmeAccountChanged {
+		if s, sErr := snapshot(acmeAccountConf); sErr == nil {
+			acmeSnap = s
+			hasAcmeSnap = true
+		}
+		if err := os.MkdirAll(filepath.Dir(acmeAccountConf), 0700); err != nil {
+			jerr(w, 500, "准备 ACME 账户目录失败: "+err.Error())
+			return
+		}
+		if err := writeAcmeAccountConf(c); err != nil {
+			jerr(w, 500, "写入 ACME 账户配置失败: "+err.Error())
 			return
 		}
 	}
@@ -1686,16 +1733,11 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 		saveErr = configSet(c)
 	}
 	if saveErr != nil {
+		if hasAcmeSnap {
+			_ = acmeSnap.restore()
+		}
 		jerr(w, 500, "证书设置应用失败: "+saveErr.Error())
 		return
-	}
-
-	// v1.5.27：acme 模式且凭证或注册邮箱有变更 → 同步写进 account.conf，确保续期 cron 可用。
-	if c.CertMode == "acme" && acmeAccountChanged {
-		if err := writeAcmeAccountConf(c); err != nil {
-			// 写 account.conf 失败不阻断主流程（issue 时还会再写一次），仅记录。
-			log.Printf("certConfig: 写 account.conf 警告: %v", err)
-		}
 	}
 	if !tlsChanged {
 		jwrite(w, 200, map[string]any{"ok": true, "cert": certInfoFull(c)})
@@ -1860,12 +1902,14 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	needRestart := false
 	needCaddyReload := false
-	// v1.5.21 修复：仅在 url_path 真正变化时才触发重启。
-	// 前端 saveSet() 每次都把当前 url_path 原样回传（不是"改动"），旧逻辑只要
-	// 字段存在就 needRestart=true，导致每次保存设置都重启面板（改个标题/IP 也重启），
-	// 用户表现为「点保存无反应 / 刷新后状态异常」。改为与 PanelPort 一致的 != 守卫。
+	credChanged := false
+	// v1.5.21 修复：仅在 url_path 真正变化时才触发重启；v1.10.0 增加严格路径校验，拒绝 ?/# 等分隔符。
 	if b.URLPath != nil {
-		newPath := normalizePath(*b.URLPath)
+		newPath, pathErr := validateURLPath(*b.URLPath)
+		if pathErr != "" {
+			jerr(w, 400, pathErr)
+			return
+		}
 		if newPath != c.URLPath {
 			c.URLPath = newPath
 			needRestart = true
@@ -1881,7 +1925,11 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 		c.SessionHours = clamp(*b.SessionHours, 1, 720)
 	}
 	if b.AdminUser != nil && strings.TrimSpace(*b.AdminUser) != "" {
-		c.AdminUser = strings.TrimSpace(*b.AdminUser)
+		newUser := strings.TrimSpace(*b.AdminUser)
+		if newUser != c.AdminUser {
+			c.AdminUser = newUser
+			credChanged = true
+		}
 	}
 	if b.AdminPass != nil && *b.AdminPass != "" {
 		hash, err := bcryptHash(*b.AdminPass)
@@ -1890,10 +1938,15 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.AdminPassHash = hash
+		credChanged = true
 	}
 	if b.PanelPort != nil && *b.PanelPort != c.PanelPort {
 		if !validPort(*b.PanelPort) {
 			jerr(w, 400, "面板端口非法")
+			return
+		}
+		if err := portProbeFn(*b.PanelPort); err != nil {
+			jerr(w, 400, err.Error())
 			return
 		}
 		c.PanelPort = *b.PanelPort
@@ -1957,7 +2010,7 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 500, "保存失败: "+err.Error())
 		return
 	}
-	if needCaddyReload {
+	if needCaddyReload && needCaddy(c) {
 		if _, err := genconfRestartVerify("caddy"); err != nil {
 			restoreErr := configSet(prev)
 			if restoreErr == nil {
@@ -1971,13 +2024,24 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if credChanged {
+		credEpoch.Add(1)
+		sessionDeleteAll()
+		clearSessionCookie(w, c.URLPath)
+	}
 	if b.PanelPort != nil && c.PanelPort != originalPanelPort {
 		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(c.PanelPort)+" accept 2>/dev/null || true").Run()
 	}
 	if needRestart {
+		sessionDeleteAll()
+		clearSessionCookie(w, prev.URLPath)
 		newURL := fmt.Sprintf("https://%s:%d%s", c.Domain, c.PanelPort, c.URLPath)
 		scheduleSelfRestart(3)
 		jwrite(w, 200, map[string]any{"ok": true, "restart_in": 3, "new_url": newURL, "msg": "设置已保存，面板将在 3 秒后重启（如改了端口/路径需用新地址重新登录）。"})
+		return
+	}
+	if credChanged {
+		jwrite(w, 200, map[string]any{"ok": true, "relogin": true, "msg": "管理员账号或密码已修改，全部旧会话已失效，请重新登录。"})
 		return
 	}
 	jwrite(w, 200, map[string]bool{"ok": true})
@@ -2287,6 +2351,13 @@ type socks5FatalError struct {
 func (e *socks5FatalError) Error() string { return e.msg }
 
 func probeRemoteEndpointDetail(spec remoteEndpointSpec, timeout time.Duration) landingRemoteProbeDetail {
+	return probeRemoteEndpointDetailCtx(context.Background(), spec, timeout)
+}
+
+func probeRemoteEndpointDetailCtx(parent context.Context, spec remoteEndpointSpec, timeout time.Duration) landingRemoteProbeDetail {
+	if parent == nil {
+		parent = context.Background()
+	}
 	proto := strings.ToLower(strings.TrimSpace(spec.Protocol))
 	if proto == "" {
 		proto = "ss"
@@ -2341,7 +2412,10 @@ func probeRemoteEndpointDetail(spec remoteEndpointSpec, timeout time.Duration) l
 	if tcpTimeout > 1500*time.Millisecond {
 		tcpTimeout = 1500 * time.Millisecond
 	}
-	conn, err := net.DialTimeout("tcp", p.Addr, tcpTimeout)
+	dialCtx, dialCancel := context.WithTimeout(parent, tcpTimeout)
+	var d net.Dialer
+	conn, err := d.DialContext(dialCtx, "tcp", p.Addr)
+	dialCancel()
 	p.MS = time.Since(start).Milliseconds()
 	if err != nil {
 		p.Status = "no"
@@ -2354,7 +2428,7 @@ func probeRemoteEndpointDetail(spec remoteEndpointSpec, timeout time.Duration) l
 		probeTimeout = time.Second
 	}
 	if proto == "socks" {
-		ok, ms, reason := probeRemoteSocks5ViaDialer(host, spec.Port, spec.User, spec.Password, probeTimeout)
+		ok, ms, reason := probeRemoteSocks5ViaDialerCtx(parent, host, spec.Port, spec.User, spec.Password, probeTimeout)
 		p.MS += ms
 		if ok {
 			p.Status = "yes"
@@ -2373,7 +2447,7 @@ func probeRemoteEndpointDetail(spec remoteEndpointSpec, timeout time.Duration) l
 		p.Reason = "远端 TCP 可达"
 		return p
 	}
-	ok, ms, reason := probeRemoteShadowsocksEndpoint(host, spec.Port, spec.Method, spec.Password, probeTimeout)
+	ok, ms, reason := probeRemoteShadowsocksEndpointCtx(parent, host, spec.Port, spec.Method, spec.Password, probeTimeout)
 	p.MS += ms
 	if ok {
 		p.Status = "yes"
@@ -2413,6 +2487,13 @@ func probeRemoteShadowsocksViaSingBox(L LandingService, timeout time.Duration) (
 }
 
 func probeRemoteShadowsocksEndpoint(host string, remotePort int, method, password string, timeout time.Duration) (bool, int64, string) {
+	return probeRemoteShadowsocksEndpointCtx(context.Background(), host, remotePort, method, password, timeout)
+}
+
+func probeRemoteShadowsocksEndpointCtx(parent context.Context, host string, remotePort int, method, password string, timeout time.Duration) (bool, int64, string) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	if strings.TrimSpace(method) == "" {
 		method = "2022-blake3-aes-128-gcm"
 	}
@@ -2424,8 +2505,8 @@ func probeRemoteShadowsocksEndpoint(host string, remotePort int, method, passwor
 			return false, 0, "无法执行 sing-box 协议探测：未找到 sing-box 二进制"
 		}
 	}
-	// 限制同时启动的临时 sing-box 探测进程数，避免低内存 VPS 突发 OOM。
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	// 限制同时启动的临时 sing-box 探测进程数，并透传请求取消上下文，避免断开连接后继续占槽位。
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	select {
 	case ssProbeSlots <- struct{}{}:
@@ -2508,8 +2589,8 @@ func dialSocks5Target(ctx context.Context, proxyAddr, user, pass, targetAddr str
 		_ = conn.Close()
 		return nil, err
 	}
-	// RFC 1928: 优先协商用户名/密码认证（0x02），兼容无认证（0x00）
-	greet := []byte{0x05, 0x02, 0x02, 0x00}
+	// RFC 1928: 配置了凭据时强制仅协商用户名/密码认证（0x02），避免错误凭据被无认证服务端误放行。
+	greet := []byte{0x05, 0x01, 0x02}
 	if user == "" && pass == "" {
 		greet = []byte{0x05, 0x01, 0x00}
 	}
@@ -2636,8 +2717,15 @@ func socks5ReplyReason(code byte) string {
 }
 
 func probeRemoteSocks5ViaDialer(host string, port int, user, pass string, timeout time.Duration) (bool, int64, string) {
+	return probeRemoteSocks5ViaDialerCtx(context.Background(), host, port, user, pass, timeout)
+}
+
+func probeRemoteSocks5ViaDialerCtx(parent context.Context, host string, port int, user, pass string, timeout time.Duration) (bool, int64, string) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	proxyAddr := net.JoinHostPort(host, strconv.Itoa(port))
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	tr := &http.Transport{
 		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
@@ -2879,8 +2967,16 @@ func probeLandingAllEndpoints(ctx context.Context, c Config, L LandingService, t
 		wg.Add(1)
 		go func(idx int, spec remoteEndpointSpec) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx] = landingNodeProbeResult{
+					Role: spec.Role, ID: spec.ID, Name: spec.Name, Protocol: spec.Protocol,
+					Status: "skip", Reason: "请求已取消",
+				}
+				return
+			}
 
 			addr := ""
 			if spec.Protocol != "direct" && strings.TrimSpace(spec.Host) != "" && validPort(spec.Port) {
@@ -2915,7 +3011,7 @@ func probeLandingAllEndpoints(ctx context.Context, c Config, L LandingService, t
 					return
 				}
 			}
-			d := probeRemoteEndpointDetail(spec, timeout)
+			d := probeRemoteEndpointDetailCtx(ctx, spec, timeout)
 			results[idx] = landingNodeProbeResult{
 				Role:     spec.Role,
 				ID:       spec.ID,
@@ -3900,7 +3996,28 @@ func certInfo(certFile string) map[string]any {
 	return info
 }
 
-// certInfoFull 按 Config 当前证书模式取完整证书路径并解析信息
+// validateCertPairFiles 校验目标证书与私钥不仅匹配，且叶证书当前处于有效期内（未过期、未提前生效）。
+func validateCertPairFiles(certFile, keyFile string) error {
+	pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return fmt.Errorf("目标证书尚未就绪或私钥不匹配: %w", err)
+	}
+	if len(pair.Certificate) == 0 {
+		return errors.New("目标证书文件不包含有效 X.509 证书")
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return fmt.Errorf("解析证书失败: %w", err)
+	}
+	now := time.Now()
+	if now.After(leaf.NotAfter) {
+		return fmt.Errorf("目标证书已于 %s 过期，请先续期后再切换", leaf.NotAfter.Format("2006-01-02"))
+	}
+	if now.Before(leaf.NotBefore) {
+		return fmt.Errorf("目标证书尚未生效（生效时间 %s）", leaf.NotBefore.Format("2006-01-02"))
+	}
+	return nil
+}
 func certInfoFull(c Config) map[string]any {
 	fullchain, _ := certPaths(c)
 	return certInfo(fullchain)
@@ -3918,8 +4035,14 @@ func landingToMap(L LandingService) map[string]any {
 }
 
 func landingToMapForConfig(c Config, L LandingService) map[string]any {
+	return landingToMapForConfigWithSecrets(c, L, readAllSecretsMap(), svcActive("sing-box") == "active")
+}
+
+func landingToMapForConfigWithSecrets(c Config, L LandingService, secMap map[string]string, sbActive bool) map[string]any {
 	normalizeLanding(&L)
-	pass, uuid, found := readLandingSecrets(L.ID)
+	pass := secMap["LANDING_"+L.ID+"_PASS"]
+	uuid := secMap["LANDING_"+L.ID+"_UUID"]
+	found := pass != "" && uuid != ""
 	// v1.5.35: remote_via 给前端一个明确的「出口方式」描述，避免「填了字段但开关没开」时
 	// 卡片看起来配置齐全实则走 direct 的迷惑。
 	remoteVia := "direct"
@@ -3938,11 +4061,25 @@ func landingToMapForConfig(c Config, L LandingService) map[string]any {
 	if len(failoverIDs) > 0 {
 		firstFailover = failoverIDs[0]
 	}
+	connHost := nodeConnectHost(c)
+	uri := ""
+	if pass != "" && validPort(L.Port) {
+		frag := nodeFragment(c, "Landing-"+L.Name)
+		uri = fmt.Sprintf("anytls://%s@%s:%d/?sni=%s#%s", url.User(pass).String(), bracketIPv6Host(connHost), L.Port, c.Domain, frag)
+	}
+	active := "inactive"
+	if L.Enabled && sbActive {
+		active = "active"
+	}
 	out := map[string]any{
 		"id":              L.ID,
 		"name":            L.Name,
 		"enabled":         L.Enabled,
+		"active":          active,
 		"port":            L.Port,
+		"host":            connHost,
+		"sni":             c.Domain,
+		"uri":             uri,
 		"has_keys":        found,
 		"password":        pass,
 		"uuid":            uuid,

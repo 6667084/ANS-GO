@@ -12,7 +12,7 @@
 | 项目名称 | **ANS-GO**（低配 VPS 多协议代理与 Go Web 管理面板） |
 | 仓库与分支 | `https://github.com/6667084/ANS-GO`（公开仓库，默认分支 `main`） |
 | 容器镜像 | `ghcr.io/6667084/ansgo`（多架构 `linux/amd64` + `linux/arm64`，tag `:latest` 与 `:vX.Y.Z`） |
-| 当前已发布版本 | **v1.9.0**（Release 含 6 项二进制资产 + `SHA256SUMS`，共 7 个文件；双架构镜像齐全） |
+| 当前已发布版本 | **v1.10.0**（Release 含 6 项二进制资产 + `SHA256SUMS`，共 7 个文件；双架构镜像齐全） |
 | 运行与构建基线 | `Go 1.27.4`（Docker / CI 使用 `golang:1.27-alpine`，`CGO_ENABLED=0`，`modernc.org/sqlite v1.63.0`，`golang.org/x/crypto v0.59.0`）、`sing-box 1.14.6`、`caddy-naive`（复用 `v1.5.16` 预编译二进制）、Debian `bookworm-slim`、`acme.sh` |
 | 技术栈 | Go（纯静态 `CGO_ENABLED=0`，`//go:embed` 单文件原生 HTML/JS 前端）、Python 3（配置生成与迁移）、Bash（安装/升级/离线运维）、systemd、Docker Compose v2 |
 | 沟通语言 | 默认简体中文；代码标识、路径与命令保持英文 |
@@ -109,7 +109,7 @@ node scripts/panel-ui-fixture.mjs
 
 # 4. 静态交叉编译验证（与 CI 一致）
 cd deploy/panel && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags "-s -w -X main.version=1.9.0" -o /tmp/ansgo-panel-linux-amd64 .
+  go build -trimpath -ldflags "-s -w -X main.version=1.10.0" -o /tmp/ansgo-panel-linux-amd64 .
 ```
 
 **标准发版流程**：更新版本号与 `docs/release-vX.Y.Z.md` → 全量测试通过 → 提交并推送 `main` → `git tag vX.Y.Z && git push origin vX.Y.Z` → 等待 `.github/workflows/docker-publish.yml` 全绿（CI 创建 Release 时自动读取 `docs/release-vX.Y.Z.md`）→ 核验产物齐全：

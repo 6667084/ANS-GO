@@ -28,7 +28,7 @@ COPY deploy/panel/go.mod deploy/panel/go.sum ./
 RUN go mod download
 COPY deploy/panel/ .
 # 默认值与 main.go 的 version 一致；CI/buildx 应通过 --build-arg PANEL_VERSION 覆盖
-ARG PANEL_VERSION=1.9.0
+ARG PANEL_VERSION=1.10.0
 RUN mkdir -p /out && CGO_ENABLED=0 GOOS=linux \
     go build -trimpath -ldflags "-s -w -X main.version=${PANEL_VERSION}" -o /out/ansgo-panel .
 
@@ -115,7 +115,7 @@ RUN mkdir -p /etc/ansgo-deploy && \
 COPY deploy/systemd/sing-box.service deploy/systemd/caddy.service /etc/systemd/system/
 COPY deploy/ansgo-panel.service /etc/systemd/system/
 # timer 仅裸金属支持，镜像不启用自动升级。
-ARG PANEL_VERSION=1.9.0
+ARG PANEL_VERSION=1.10.0
 RUN mkdir -p /usr/local/share && printf 'v%s\n' "$PANEL_VERSION" > /usr/local/share/ansgo-version
 # 容器内 drop-in：解除 network-online.target 依赖（容器无 networkd，否则该 target 永不 active）
 RUN for s in caddy sing-box ansgo-panel; do \

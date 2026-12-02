@@ -234,6 +234,14 @@ func syncLegacyChangeToServices(c *Config, proto string) {
 	}
 	if idx < 0 {
 		for i, s := range c.Services {
+			if s.Type == proto && s.Enabled {
+				idx = i
+				break
+			}
+		}
+	}
+	if idx < 0 {
+		for i, s := range c.Services {
 			if s.Type == proto {
 				idx = i
 				break
@@ -292,10 +300,11 @@ func findServiceByID(c Config, id string) (ProxyService, bool) {
 	return ProxyService{}, false
 }
 
-// readAllSecretsMap 一次性读取 secrets.env 到 map，避免热路径中重复多次读盘。
-func readAllSecretsMap() map[string]string {
-	cfgMu.RLock()
-	defer cfgMu.RUnlock()
+type secretKV struct {
+	k, v string
+}
+
+func readSecretsFileUnlocked() map[string]string {
 	m := map[string]string{}
 	data, err := os.ReadFile(secretsPath)
 	if err != nil {
@@ -317,6 +326,124 @@ func readAllSecretsMap() map[string]string {
 		}
 	}
 	return m
+}
+
+// readAllSecretsMap 一次性读取 secrets.env 到 map，避免热路径中重复多次读盘；
+// 写事务执行期间返回已提交快照，避免读到未提交或将回滚的中间密钥。
+func readAllSecretsMap() map[string]string {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	if txInFlight && txCommittedSecrets != nil {
+		return cloneStringMap(txCommittedSecrets)
+	}
+	return readSecretsFileUnlocked()
+}
+
+// writeSecretsBatch 在内存中一次性应用全部精确删除、前缀删除与键值更新，只执行一次原子写盘与 fsync。
+func writeSecretsBatch(removeKeys []string, removePrefixes []string, setPairs []secretKV) error {
+	for _, kv := range setPairs {
+		if strings.ContainsAny(kv.k, "=\r\n\x00") || strings.TrimSpace(kv.k) == "" {
+			return fmt.Errorf("非法的密钥键名")
+		}
+		if strings.ContainsAny(kv.v, "\r\n\x00") {
+			return fmt.Errorf("凭证不能包含换行或 NUL")
+		}
+	}
+	cfgMu.Lock()
+	defer cfgMu.Unlock()
+	data, err := os.ReadFile(secretsPath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	delExact := make(map[string]bool, len(removeKeys))
+	for _, k := range removeKeys {
+		if k != "" {
+			delExact[k] = true
+		}
+	}
+	// 后写入同键覆盖前者，同时保留首次出现顺序
+	setMap := make(map[string]string, len(setPairs))
+	setOrder := make([]string, 0, len(setPairs))
+	for _, kv := range setPairs {
+		if _, exists := setMap[kv.k]; !exists {
+			setOrder = append(setOrder, kv.k)
+		}
+		setMap[kv.k] = formatSecretValue(kv.v)
+	}
+	matchesRemove := func(k string) bool {
+		if delExact[k] {
+			return true
+		}
+		for _, pref := range removePrefixes {
+			if pref != "" && strings.HasPrefix(k, pref) {
+				return true
+			}
+		}
+		return false
+	}
+
+	var lines []string
+	written := make(map[string]bool, len(setMap))
+	if len(data) > 0 {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				lines = append(lines, line)
+				continue
+			}
+			kv := strings.SplitN(trimmed, "=", 2)
+			if len(kv) != 2 {
+				lines = append(lines, line)
+				continue
+			}
+			k := strings.TrimSpace(kv[0])
+			if newVal, ok := setMap[k]; ok {
+				if !written[k] {
+					lines = append(lines, k+"="+newVal)
+					written[k] = true
+				}
+				continue
+			}
+			if matchesRemove(k) {
+				continue
+			}
+			lines = append(lines, line)
+		}
+	}
+	for _, k := range setOrder {
+		if !written[k] {
+			lines = append(lines, k+"="+setMap[k])
+			written[k] = true
+		}
+	}
+	out := strings.TrimRight(strings.Join(lines, "\n"), "\n")
+	if out != "" {
+		out += "\n"
+	}
+	return atomicWrite(secretsPath, []byte(out))
+}
+
+func serviceSecretKeys(s ProxyService) []string {
+	if isDefaultServiceID(s.ID) {
+		switch s.Type {
+		case "ss":
+			return []string{"SS_METHOD", "SS_KEY"}
+		case "anytls":
+			return []string{"ANYTLS_PASS", "ANYTLS_UUID"}
+		case "socks":
+			return []string{"SOCKS_USER", "SOCKS_PASS"}
+		case "naive":
+			return []string{"NAIVE_USER", "NAIVE_PASS"}
+		}
+	}
+	return []string{
+		"SVC_" + s.ID + "_METHOD",
+		"SVC_" + s.ID + "_KEY",
+		"SVC_" + s.ID + "_PASS",
+		"SVC_" + s.ID + "_UUID",
+		"SVC_" + s.ID + "_USER",
+	}
 }
 
 type serviceCreds struct {
@@ -451,18 +578,18 @@ func validateServiceCreds(svcType, method, key, user, pass string) (normMethod, 
 }
 
 func writeServiceCreds(s ProxyService, creds serviceCreds) error {
-	var ops []struct{ k, v string }
+	var ops []secretKV
 	switch s.Type {
 	case "ss":
 		if s.ID == "ss" {
 			ops = append(ops,
-				struct{ k, v string }{"SS_METHOD", ssMethodOrDefault(creds.Method)},
-				struct{ k, v string }{"SS_KEY", creds.Key},
+				secretKV{"SS_METHOD", ssMethodOrDefault(creds.Method)},
+				secretKV{"SS_KEY", creds.Key},
 			)
 		} else {
 			ops = append(ops,
-				struct{ k, v string }{"SVC_"+s.ID+"_METHOD", ssMethodOrDefault(creds.Method)},
-				struct{ k, v string }{"SVC_"+s.ID+"_KEY", creds.Key},
+				secretKV{"SVC_" + s.ID + "_METHOD", ssMethodOrDefault(creds.Method)},
+				secretKV{"SVC_" + s.ID + "_KEY", creds.Key},
 			)
 		}
 	case "anytls":
@@ -476,46 +603,44 @@ func writeServiceCreds(s ProxyService, creds serviceCreds) error {
 		}
 		if s.ID == "anytls" {
 			ops = append(ops,
-				struct{ k, v string }{"ANYTLS_PASS", creds.Pass},
-				struct{ k, v string }{"ANYTLS_UUID", uuidStr},
+				secretKV{"ANYTLS_PASS", creds.Pass},
+				secretKV{"ANYTLS_UUID", uuidStr},
 			)
 		} else {
 			ops = append(ops,
-				struct{ k, v string }{"SVC_"+s.ID+"_PASS", creds.Pass},
-				struct{ k, v string }{"SVC_"+s.ID+"_UUID", uuidStr},
+				secretKV{"SVC_" + s.ID + "_PASS", creds.Pass},
+				secretKV{"SVC_" + s.ID + "_UUID", uuidStr},
 			)
 		}
 	case "socks":
 		if s.ID == "socks" {
 			ops = append(ops,
-				struct{ k, v string }{"SOCKS_USER", creds.User},
-				struct{ k, v string }{"SOCKS_PASS", creds.Pass},
+				secretKV{"SOCKS_USER", creds.User},
+				secretKV{"SOCKS_PASS", creds.Pass},
 			)
 		} else {
 			ops = append(ops,
-				struct{ k, v string }{"SVC_"+s.ID+"_USER", creds.User},
-				struct{ k, v string }{"SVC_"+s.ID+"_PASS", creds.Pass},
+				secretKV{"SVC_" + s.ID + "_USER", creds.User},
+				secretKV{"SVC_" + s.ID + "_PASS", creds.Pass},
 			)
 		}
 	case "naive":
 		if s.ID == "naive" {
 			ops = append(ops,
-				struct{ k, v string }{"NAIVE_USER", creds.User},
-				struct{ k, v string }{"NAIVE_PASS", creds.Pass},
+				secretKV{"NAIVE_USER", creds.User},
+				secretKV{"NAIVE_PASS", creds.Pass},
 			)
 		} else {
 			ops = append(ops,
-				struct{ k, v string }{"SVC_"+s.ID+"_USER", creds.User},
-				struct{ k, v string }{"SVC_"+s.ID+"_PASS", creds.Pass},
+				secretKV{"SVC_" + s.ID + "_USER", creds.User},
+				secretKV{"SVC_" + s.ID + "_PASS", creds.Pass},
 			)
 		}
 	}
-	for _, op := range ops {
-		if err := setSecret(op.k, op.v); err != nil {
-			return err
-		}
+	if len(ops) == 0 {
+		return nil
 	}
-	return nil
+	return writeSecretsBatch(nil, nil, ops)
 }
 
 func generateServiceCreds(svcType, method string) (serviceCreds, error) {
@@ -722,6 +847,37 @@ func applyServiceProcess(svcType string, next Config) error {
 	return err
 }
 
+// applyServiceProcessForCurrentConfig 始终重新读取磁盘上当前生效的 panel.json，
+// 确保 applyConfigTransaction 失败回滚后恢复旧进程状态，而不是错误沿用新配置的闭包快照。
+func applyServiceProcessForCurrentConfig(svcType string) error {
+	c, err := loadConfig()
+	if err != nil {
+		return err
+	}
+	return applyServiceProcess(svcType, c)
+}
+
+func serviceRuntimeChanged(oldSvc, newSvc ProxyService, oldCreds, newCreds serviceCreds) bool {
+	if oldSvc.Enabled != newSvc.Enabled || oldSvc.Port != newSvc.Port || oldSvc.Type != newSvc.Type {
+		return true
+	}
+	if !newSvc.Enabled {
+		// 停用态修改未生效参数不会影响运行中的代理配置
+		return false
+	}
+	switch newSvc.Type {
+	case "ss":
+		return ssMethodOrDefault(oldCreds.Method) != ssMethodOrDefault(newCreds.Method) || oldCreds.Key != newCreds.Key
+	case "anytls":
+		return oldCreds.Pass != newCreds.Pass || (newCreds.UUID != "" && oldCreds.UUID != newCreds.UUID)
+	case "socks":
+		return oldCreds.User != newCreds.User || oldCreds.Pass != newCreds.Pass
+	case "naive":
+		return oldCreds.User != newCreds.User || oldCreds.Pass != newCreds.Pass || oldSvc.Disguise != newSvc.Disguise
+	}
+	return true
+}
+
 var (
 	serviceSingBoxPath = "/etc/sing-box/config.json"
 	serviceCaddyPath   = "/etc/caddy/Caddyfile"
@@ -757,9 +913,8 @@ func (p servicePatch) passOrPassword() *string {
 
 func servicesHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
-		c := configGet()
+		c, secMap := configAndSecretsSnapshot()
 		svcs := effectiveServices(c)
-		secMap := readAllSecretsMap()
 		sbActive, caddyActive, _ := coreUnitsActive()
 		connHost := nodeConnectHost(c)
 		bracketHost := bracketIPv6Host(connHost)
@@ -786,14 +941,15 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		jerr(w, 405, "方法不允许")
 		return
 	}
-	configChangeMu.Lock()
-	defer configChangeMu.Unlock()
-
+	// 先在写锁外完成有界请求体解码，避免慢客户端长时间占用全局配置锁。
 	var p servicePatch
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		jerr(w, 400, "请求格式错误或请求体过大")
 		return
 	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
+
 	next := cloneConfig(configGet())
 	migrateServices(&next)
 
@@ -905,7 +1061,7 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		if err := applyConfigTransaction(next, func() error {
 			return writeServiceCreds(svc, creds)
 		}, func() error {
-			return applyServiceProcess(svc.Type, next)
+			return applyServiceProcessForCurrentConfig(svc.Type)
 		}, serviceGeneratedPaths(svc.Type)); err != nil {
 			jerr(w, 500, err.Error())
 			return
@@ -934,8 +1090,10 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}
 		svc := next.Services[idx]
 		normalizeProxyService(&svc)
+		oldSvc := svc
 		secMap := readAllSecretsMap()
-		creds := readServiceCredsFromMap(svc, secMap)
+		oldCreds := readServiceCredsFromMap(svc, secMap)
+		creds := oldCreds
 		credsChanged := false
 
 		if p.Name != nil {
@@ -1024,24 +1182,37 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			jerr(w, 400, "端口冲突: "+msg)
 			return
 		}
-		if err := applyConfigTransaction(next, func() error {
-			if credsChanged {
-				return writeServiceCreds(svc, creds)
+		credsActuallyChanged := credsChanged && creds != oldCreds
+		runtimeChanged := serviceRuntimeChanged(oldSvc, svc, oldCreds, creds)
+		metaChanged := oldSvc != svc || credsActuallyChanged
+		if metaChanged {
+			applyFn := func() error {
+				if !runtimeChanged {
+					return nil
+				}
+				return applyServiceProcessForCurrentConfig(svc.Type)
 			}
-			return nil
-		}, func() error {
-			return applyServiceProcess(svc.Type, next)
-		}, serviceGeneratedPaths(svc.Type)); err != nil {
-			jerr(w, 500, err.Error())
-			return
+			genPaths := serviceGeneratedPaths(svc.Type)
+			if !runtimeChanged {
+				genPaths = nil
+			}
+			if err := applyConfigTransaction(next, func() error {
+				if credsActuallyChanged {
+					return writeServiceCreds(svc, creds)
+				}
+				return nil
+			}, applyFn, genPaths); err != nil {
+				jerr(w, 500, err.Error())
+				return
+			}
 		}
-		cur := configGet()
-		secMap = readAllSecretsMap()
+		cur, freshSec := configAndSecretsSnapshot()
 		sbActive, caddyActive, _ := coreUnitsActive()
 		connHost := nodeConnectHost(cur)
 		jwrite(w, 200, map[string]any{
-			"ok":      true,
-			"service": serviceToMap(cur, svc, secMap, sbActive, caddyActive, connHost, bracketIPv6Host(connHost)),
+			"ok":        true,
+			"restarted": runtimeChanged,
+			"service":   serviceToMap(cur, svc, freshSec, sbActive, caddyActive, connHost, bracketIPv6Host(connHost)),
 		})
 		return
 
@@ -1064,21 +1235,28 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			jerr(w, 500, "生成服务密钥失败: "+err.Error())
 			return
 		}
+		applyFn := func() error {
+			if !svc.Enabled {
+				return nil
+			}
+			return applyServiceProcessForCurrentConfig(svc.Type)
+		}
+		genPaths := serviceGeneratedPaths(svc.Type)
+		if !svc.Enabled {
+			genPaths = nil
+		}
 		if err := applyConfigTransaction(next, func() error {
 			return writeServiceCreds(svc, creds)
-		}, func() error {
-			return applyServiceProcess(svc.Type, next)
-		}, serviceGeneratedPaths(svc.Type)); err != nil {
+		}, applyFn, genPaths); err != nil {
 			jerr(w, 500, err.Error())
 			return
 		}
-		cur := configGet()
-		secMap := readAllSecretsMap()
+		cur, freshSec := configAndSecretsSnapshot()
 		sbActive, caddyActive, _ := coreUnitsActive()
 		connHost := nodeConnectHost(cur)
 		jwrite(w, 200, map[string]any{
 			"ok":      true,
-			"service": serviceToMap(cur, svc, secMap, sbActive, caddyActive, connHost, bracketIPv6Host(connHost)),
+			"service": serviceToMap(cur, svc, freshSec, sbActive, caddyActive, connHost, bracketIPv6Host(connHost)),
 		})
 		return
 
@@ -1097,14 +1275,22 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		removed := next.Services[idx]
 		next.Services = append(next.Services[:idx], next.Services[idx+1:]...)
 		syncLegacyServiceFields(&next)
+		applyFn := func() error {
+			if !removed.Enabled {
+				return nil
+			}
+			return applyServiceProcessForCurrentConfig(removed.Type)
+		}
+		genPaths := serviceGeneratedPaths(removed.Type)
+		if !removed.Enabled {
+			genPaths = nil
+		}
 		if err := applyConfigTransaction(next, func() error {
 			if !isDefaultServiceID(removed.ID) {
-				return removeSecretsByPrefix("SVC_" + removed.ID + "_")
+				return writeSecretsBatch(serviceSecretKeys(removed), nil, nil)
 			}
 			return nil
-		}, func() error {
-			return applyServiceProcess(removed.Type, next)
-		}, serviceGeneratedPaths(removed.Type)); err != nil {
+		}, applyFn, genPaths); err != nil {
 			jerr(w, 500, err.Error())
 			return
 		}

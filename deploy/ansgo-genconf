@@ -486,6 +486,8 @@ def stage_config(path, content, validator):
                     size = log.tell()
                     log.seek(max(0, size - 8192))
                     raise RuntimeError("配置校验失败: " + log.read(8192).decode(errors="replace"))
+        elif not ROOT and os.environ.get("ANSGO_ALLOW_MISSING_VALIDATOR") != "1":
+            raise RuntimeError(f"缺少配置校验器 {binary}，拒绝未经校验提交配置")
         staged.append((temporary, path))
     except BaseException:
         os.unlink(temporary)
@@ -660,7 +662,13 @@ def disguise_block(val):
         host = parsed.hostname
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
-        return f"  reverse_proxy {up} {{\n    header_up Host {host}\n  }}\n"
+        return (
+            f"  reverse_proxy {up} {{\n"
+            f"    header_up Host {host}\n"
+            f"    header_up -Cookie\n"
+            f"    header_down -Set-Cookie\n"
+            f"  }}\n"
+        )
     else:  # page / file / file_server / 其它
         return "  file_server {\n    root /var/www/html\n  }\n"
 
@@ -728,10 +736,37 @@ try:
         gen_caddy()
     if mode == "validate":
         sys.exit(do_validate())
-    # all 模式两份配置都通过校验后再替换，校验失败不影响任何正式文件。
-    for temporary, path in staged:
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, path)
+    # all 模式两份配置都通过校验后再替换；任一替换失败时自动回滚已替换的旧文件。
+    backups = []
+    try:
+        for temporary, path in staged:
+            bak = None
+            if os.path.exists(path):
+                fd, bak = tempfile.mkstemp(prefix=".ansgo-bak-", dir=os.path.dirname(path))
+                os.close(fd)
+                os.chmod(bak, 0o600)
+                with open(path, "rb") as rf, open(bak, "wb") as wf:
+                    wf.write(rf.read())
+            backups.append((path, bak))
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+    except BaseException:
+        for path, bak in reversed(backups):
+            try:
+                if bak and os.path.exists(bak):
+                    os.replace(bak, path)
+                elif os.path.exists(path):
+                    os.unlink(path)
+            except OSError:
+                pass
+        raise
+    finally:
+        for _, bak in backups:
+            if bak and os.path.exists(bak):
+                try:
+                    os.unlink(bak)
+                except OSError:
+                    pass
 finally:
     for temporary, _ in staged:
         if os.path.exists(temporary):

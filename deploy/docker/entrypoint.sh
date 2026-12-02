@@ -174,9 +174,23 @@ EOF
 }
 
 # ---- 1/3 首次：panel.json + secrets.env ----
+# 使用持久化完成标记 /etc/ansgo/.initialized 判定是否完成过首次初始化，避免首装在证书校验
+# 失败退出后重启时因 panel.json 已存在而被误判为存量部署、进而降级放行过期证书。
+INIT_DONE_MARKER="/etc/ansgo/.initialized"
 FIRST_INIT=0
 if [ ! -f "$CONF" ]; then
   FIRST_INIT=1
+elif [ ! -f "$INIT_DONE_MARKER" ]; then
+  # 兼容 v1.9.0 及之前存量部署：若管理员密码已设置且已有可解析证书，补记完成标记视为存量
+  if ! grep -q '"admin_pass_hash": "PLACEHOLDER"' "$CONF" 2>/dev/null \
+     && [ -s "$CERTDIR/fullchain.pem" ] && [ -s "$CERTDIR/privkey.pem" ]; then
+    printf 'initialized\n' > "$INIT_DONE_MARKER" 2>/dev/null || true
+    FIRST_INIT=0
+  else
+    FIRST_INIT=1
+  fi
+fi
+if [ ! -f "$CONF" ]; then
   log "首次初始化：生成 panel.json + secrets.env（端口随机：panel=${RPANEL_PORT} ss=${RSS_PORT} anytls=${RANYTLS_PORT} socks=${RSOCKS_PORT} naive=${RNAIVE_PORT}）"
   # Sentinel 修复：生成失败必须中止容器初始化，不允许带病拉起 systemd
   if ! entrypoint_ensure_panel_json "$CONF"; then
@@ -483,9 +497,19 @@ if [ "$CERT_MODE" != "manual" ]; then
     printf 'EXPIRED acme-no-creds\n' > /etc/ansgo-cert.status
   fi
 fi
-# cron 在镜像中显式 enable，保证 acme.sh 续期计划会被调度。
+# cron 在镜像中显式 enable；容器重建会清空临时 rootfs 下的 crontab，
+# 因此 ACME 模式下每次启动均幂等重装 acme.sh 续期定时任务，确保升级重建后续期不中断。
 mkdir -p /etc/systemd/system/multi-user.target.wants
 ln -sf /lib/systemd/system/cron.service /etc/systemd/system/multi-user.target.wants/cron.service
+if [ "$CERT_MODE" != "manual" ] && [ -x /root/.acme.sh/acme.sh ]; then
+  /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 \
+    && log "已确保 acme.sh 自动续期定时任务就绪" \
+    || log "WARN: 重装 acme.sh 自动续期定时任务失败，请检查 cron 状态"
+fi
+
+# 全部初始化（panel.json / secrets.env / 密码 / 证书 / 配置生成）均成功后才写入完成标记
+printf 'initialized\n' > "$INIT_DONE_MARKER.tmp" 2>/dev/null \
+  && mv -f "$INIT_DONE_MARKER.tmp" "$INIT_DONE_MARKER" 2>/dev/null || true
 
 # 容器内 PATH（含 acme.sh，供面板 exec ansgo-admin/genconf 使用）
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.acme.sh

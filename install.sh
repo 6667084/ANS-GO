@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ANS-GO 一键部署脚本 (install.sh)   v1.9.0
+# ANS-GO 一键部署脚本 (install.sh)   v1.10.0
 #   交互式：bash install.sh          （主菜单：安装/卸载/彻底卸载/落地）
 #   带参数：bash install.sh --domain ... --dynu-key ... --non-interactive
 #   Docker：bash install.sh --domain ... --docker --non-interactive
@@ -8,7 +8,7 @@
 #           bash install.sh --uninstall --purge   # 彻底删除配置/卷/镜像
 #
 # 所有资源取自本仓库 GitHub / 官方上游：
-#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.9.0/deploy/
+#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.10.0/deploy/
 #   面板二进制    -> github.com/6667084/ANS-GO/releases/download/$VER/ansgo-panel-linux-<arch>
 #   sing-box      -> SagerNet 官方 release（多架构）
 #   caddy(naive) -> klzgrad/forwardproxy 源码 + xcaddy 编译（Docker 内）或本项目预编译产物
@@ -86,13 +86,13 @@ readtty(){ # 从 /dev/tty 读一行（curl|bash 下 stdin 被管道占用时的�
 }
 
 REPO="6667084/ANS-GO"
-RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.9.0/deploy}"
+RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.10.0/deploy}"
 RAW="${RAW%/}"
 REL="${ANSGO_REL_BASE:-https://github.com/${REPO}/releases/download}"
 REL="${REL%/}"
 RELEASE_API="${ANSGO_RELEASE_API:-https://api.github.com/repos/${REPO}/releases/tags}"
 RELEASE_API="${RELEASE_API%/}"
-VER="v1.9.0"         # 面板二进制 release tag（install.sh 脚本本体 v1.9.0）
+VER="v1.10.0"         # 面板二进制 release tag（install.sh 脚本本体 v1.10.0）
 # 架构映射（uname -m -> 下载用后缀）；用 case 避免关联数组在 set -u 下的 unbound variable 陷阱
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -920,11 +920,23 @@ do_uninstall(){
 
   hr "ANS-GO 卸载（purge=${PURGE}）"
 
+  # 校验 caddy/sing-box unit 是否确实归属 ANS-GO（防止同机其他独立部署的 caddy/sing-box 被误删）
+  ansgo_unit_owned(){
+    local s="$1" f="/etc/systemd/system/${1}.service"
+    [ "$s" = "ansgo-panel" ] && return 0
+    [ -f "/etc/systemd/system/${s}.service.d/10-ansgo-limits.conf" ] && return 0
+    [ -f "$f" ] && grep -qiE 'managed-by:[[:space:]]*ansgo|ans-?go|naive forwardproxy|shadowsocks \+ anytls \+ socks5' "$f" 2>/dev/null && return 0
+    return 1
+  }
+
   # ---- 检测部署模式 ----
   local HAS_DOCKER=0 HAS_METAL=0
   [ -f /etc/ansgo-docker/docker-compose.yml ] && HAS_DOCKER=1
-  { [ -f /etc/ansgo/panel.json ] || systemctl list-unit-files 2>/dev/null | grep -E 'ansgo-panel|sing-box|caddy' >/dev/null \
-    || [ -x /usr/local/bin/ansgo-panel ]; } && HAS_METAL=1
+  if [ -f /etc/ansgo/panel.json ] || [ -x /usr/local/bin/ansgo-panel ] \
+     || [ -f /etc/systemd/system/ansgo-panel.service ] \
+     || ansgo_unit_owned caddy || ansgo_unit_owned sing-box; then
+    HAS_METAL=1
+  fi
 
   if [ "$HAS_DOCKER" = 0 ] && [ "$HAS_METAL" = 0 ]; then
     if [ "$PURGE" = 1 ] && { [ -d /etc/ansgo-backup ] || [ -d /var/lib/ansgo ] \
@@ -954,6 +966,11 @@ do_uninstall(){
 
   # ---- Docker 模式卸载 ----
   if [ "$HAS_DOCKER" = 1 ]; then
+    # 删除前先记录 ansgo 容器实际挂载的命名卷（仅删确属本容器与本 Compose 项目的卷，不跨项目误删）
+    local _ansgo_vols=""
+    if command -v docker >/dev/null 2>&1; then
+      _ansgo_vols="$(docker inspect ansgo --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' 2>/dev/null || true)"
+    fi
     # 兼手清理：不论 compose 文件在不在，都强制删同名容器（避免 compose down 遗漏残留）
     docker rm -f ansgo 2>/dev/null || true
     if command -v docker >/dev/null 2>&1 && [ -f /etc/ansgo-docker/docker-compose.yml ]; then
@@ -966,17 +983,30 @@ do_uninstall(){
         log "[Docker] 删除数据卷（配置/密钥/证书/acme/日常备份）..."
         ( cd /etc/ansgo-docker && docker compose down -v --remove-orphans 2>/dev/null \
           || docker-compose down -v 2>/dev/null || true )
-        # 兑底删除可能残留的卷（compose project 名不同时）；按名称模式匹配，
-        # 覆盖 ansgo_* / ansgo-docker_ansgo_* / 自定义 project 名的卷
-        docker volume ls --format '{{.Name}}' 2>/dev/null \
-          | grep -iE 'ansgo_(etc|ssl|caddy|sb|acme|backup)$|_ansgo_(etc|ssl|caddy|sb|acme|backup)$' \
-          | xargs -r docker volume rm 2>/dev/null || true
+        # 仅清理原 ansgo 容器实际挂载的卷及默认项目卷（ansgo_* / ansgo-docker_ansgo_*），
+        # 并逐个确认无其他容器挂载该卷，避免跨 Compose 项目误删其他部署数据。
+        local _v _cand_vols
+        _cand_vols="$(
+          {
+            printf '%s\n' "$_ansgo_vols"
+            docker volume ls --format '{{.Name}}' 2>/dev/null \
+              | grep -iE '^(ansgo-docker_)?ansgo_(etc|ssl|caddy|sb|acme|backup)$' || true
+          } | awk 'NF && !seen[$0]++'
+        )"
+        for _v in $_cand_vols; do
+          if [ -z "$(docker ps -aq --filter "volume=${_v}" 2>/dev/null || true)" ]; then
+            docker volume rm "$_v" 2>/dev/null || true
+          fi
+        done
       fi
     else
       warn "[Docker] docker 命令缺失或 compose 文件不在，已尝试手动清理容器"
-      [ "$PURGE" = 1 ] && docker volume ls --format '{{.Name}}' 2>/dev/null \
-        | grep -iE 'ansgo_(etc|ssl|caddy|sb|acme|backup)$|_ansgo_(etc|ssl|caddy|sb|acme|backup)$' \
-        | xargs -r docker volume rm 2>/dev/null || true
+      if [ "$PURGE" = 1 ] && [ -n "$_ansgo_vols" ]; then
+        local _v
+        for _v in $_ansgo_vols; do
+          [ -n "$_v" ] && docker volume rm "$_v" 2>/dev/null || true
+        done
+      fi
     fi
     if [ "$PURGE" = 1 ]; then
       log "[Docker] 按仓库精确清理全部版本镜像..."
@@ -993,6 +1023,10 @@ do_uninstall(){
     log "[裸金属] 停止并禁用服务..."
     systemctl disable --now ansgo-autoupgrade.timer 2>/dev/null || true
     for s in ansgo-panel caddy sing-box; do
+      if ! ansgo_unit_owned "$s"; then
+        warn "跳过非 ANS-GO 托管的服务单元: ${s}.service（归属不明，予以保留）"
+        continue
+      fi
       systemctl stop "$s" 2>/dev/null || true
       systemctl disable "$s" 2>/dev/null || true
       rm -f "/etc/systemd/system/$s.service"
@@ -1135,15 +1169,28 @@ do_docker_deploy(){
   PANEL_PW="${PANEL_PASSWORD_IN:-$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | cut -c 1-20)}"
   URL_PATH="${URL_PATH_IN:-/$(openssl rand -hex 4)/}"
 
+  # 若已有 Docker 部署，先备份原 ansgo.env 与 docker-compose.yml；拉镜像或启动失败时自动恢复，避免丢失自定义配置。
+  local _had_old_compose=0 _had_old_env=0
+  if [ -f "$DIR/docker-compose.yml" ]; then
+    cp -p "$DIR/docker-compose.yml" "$WORK/orig-docker-compose.yml" && _had_old_compose=1
+  fi
+  if [ -f "$DIR/ansgo.env" ]; then
+    cp -p "$DIR/ansgo.env" "$WORK/orig-ansgo.env" && _had_old_env=1
+  fi
+  _docker_install_restore_existing(){
+    [ "$_had_old_compose" = 1 ] && [ -f "$WORK/orig-docker-compose.yml" ] && cp -p "$WORK/orig-docker-compose.yml" "$DIR/docker-compose.yml" 2>/dev/null || true
+    [ "$_had_old_env" = 1 ] && [ -f "$WORK/orig-ansgo.env" ] && cp -p "$WORK/orig-ansgo.env" "$DIR/ansgo.env" 2>/dev/null || true
+  }
+
   # ansgo.env：凭证 + 端口 + 用户预指定密钥（600 权限，敏感不入 git）
   # 注：代理服务密钥（SS_KEY_IN 等）用 _IN 后缀避免与容器内同名变量冲突；
   #     entrypoint.sh 用 ${VAR:-随机} 接收，留空则在容器内随机生成。
   #     v1.6.0: 抽出为 docker_gen_ansgo_env 函数 + 新增 PANEL_TITLE_IN/SERVER_IP_IN 透传。
-  docker_gen_ansgo_env "$DIR/ansgo.env" || { err "生成 $DIR/ansgo.env 失败（磁盘满或目录不可写），已中止部署"; exit 1; }
-  chmod 600 "$DIR/ansgo.env" || { err "无法设置 $DIR/ansgo.env 权限"; exit 1; }
+  docker_gen_ansgo_env "$DIR/ansgo.env" || { _docker_install_restore_existing; err "生成 $DIR/ansgo.env 失败（磁盘满或目录不可写），已中止部署"; exit 1; }
+  chmod 600 "$DIR/ansgo.env" || { _docker_install_restore_existing; err "无法设置 $DIR/ansgo.env 权限"; exit 1; }
   log "已生成 $DIR/ansgo.env（含凭证，权限 600）"
 
-  cp "$WORK/docker-compose.yml" "$DIR/docker-compose.yml" || exit 1
+  cp "$WORK/docker-compose.yml" "$DIR/docker-compose.yml" || { _docker_install_restore_existing; exit 1; }
 
   # Docker 容器使用 host 网络，直接共享宿主机 TCP/BBR 协议栈；同步在宿主机应用低延迟网络调优（保留用户手改项）
   if [ -w /etc/sysctl.d ]; then
@@ -1199,11 +1246,12 @@ do_docker_deploy(){
   #   使用与脚本一致的固定版本镜像，--ver 不回退到浮动 latest
   IMG="ghcr.io/${REPO%/*}/ansgo:${VER}"
   sed -i "s#image: ghcr.io/6667084/ansgo:.*#image: ${IMG}#" "$DIR/docker-compose.yml"
-  ansgo_compose_check "$DIR/docker-compose.yml" || exit 8
+  ansgo_compose_check "$DIR/docker-compose.yml" || { _docker_install_restore_existing; exit 8; }
   if ! $COMPOSE pull 2>&1 | tail -5; then
     warn "$COMPOSE pull 失败，尝试直接 docker pull $IMG 兜底"
     if ! docker pull "$IMG" 2>&1 | tail -10; then
-      err "docker pull $IMG 失败（网络问题？）。可手动："
+      _docker_install_restore_existing
+      err "docker pull $IMG 失败（网络问题？）。如为已有部署已自动恢复原 Compose/环境配置。可手动："
       err "  1. docker pull ${IMG}（检查错误）"
       err "  2. 或回退本地构建：git clone https://github.com/${REPO} && docker build -f deploy/Dockerfile.allinone ."
       exit 6
@@ -1211,7 +1259,7 @@ do_docker_deploy(){
     log "docker pull 成功（绕过 compose 问题）"
   fi
 
-  $COMPOSE up -d && log "容器已启动，正在等待证书与服务就绪..." || { err "$COMPOSE up 失败"; exit 7; }
+  $COMPOSE up -d && log "容器已启动，正在等待证书与服务就绪..." || { _docker_install_restore_existing; err "$COMPOSE up 失败"; exit 7; }
   local ready=0 i cert_st="" failed_ticks=0 panel_up=0 _st _rst
   for i in $(seq 1 180); do
     cert_st="$(docker exec ansgo head -n 1 /etc/ansgo-cert.status 2>/dev/null || true)"

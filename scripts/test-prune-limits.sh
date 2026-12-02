@@ -214,11 +214,25 @@ res=subprocess.run(['bash','-c','source "$1"; ansgo_restore "$2"','_',lib,archiv
 assert res.returncode!=0
 assert open(root+'/etc/ansgo/secrets.env','rb').read()==before
 assert not any(n.startswith('.ansgo-restore-') for n in os.listdir(root+'/etc/ansgo'))
-print('PASS backup: 整目录 WAL 一致快照、百分号路径、缺文件恢复失败保持原内容')
+# Docker 命名卷挂载点目录原地恢复（ANSGO_FORCE_MOUNT_RESTORE=1）：不重命名目录根，内容完整还原且清理临时快照
+mnt_dir = root + '/etc/ansgo/mnt-vol'
+os.makedirs(mnt_dir, exist_ok=True)
+open(mnt_dir + '/a.txt', 'w').write('v1')
+mnt_inode_before = os.stat(mnt_dir).st_ino
+mnt_archive = subprocess.check_output(['bash', '-c', 'source "$1"; ansgo_backup mnt /etc/ansgo/mnt-vol', '_', lib], text=True).strip()
+open(mnt_dir + '/a.txt', 'w').write('v2')
+open(mnt_dir + '/extra.txt', 'w').write('stale')
+subprocess.run(['bash', '-c', 'ANSGO_FORCE_MOUNT_RESTORE=1 source "$1"; ANSGO_FORCE_MOUNT_RESTORE=1 ansgo_restore "$2"', '_', lib, mnt_archive], check=True)
+assert os.stat(mnt_dir).st_ino == mnt_inode_before, '挂载点目录根 inode 不得改变'
+assert open(mnt_dir + '/a.txt').read() == 'v1'
+assert not os.path.exists(mnt_dir + '/extra.txt')
+assert not any(n.startswith('.ansgo-restore-') for n in os.listdir(mnt_dir))
+print('PASS backup: 整目录 WAL 一致快照、百分号路径、缺文件恢复失败保持原内容、Docker 挂载点原地恢复')
 PY
 # 证书同步：首次返回 10，第二次 0；模拟证书 mv 失败时旧对必须完整恢复。
 SYNC="$PROJECT/deploy/ansgo-sync-manual-cert"
 mkdir -p "$ANSGO_ROOT/host/manual-certs" "$ANSGO_ROOT/etc/ssl/ansgo"
+printf '{"cert_mode":"manual"}\n' > "$ANSGO_ROOT/etc/ansgo/panel.json"
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$ANSGO_ROOT/host/manual-certs/privkey.pem"   -out "$ANSGO_ROOT/host/manual-certs/fullchain.pem" -days 1 -subj '/CN=your-domain.com' >/dev/null 2>&1
 rc=0; ansgo_sync_once(){ ANSGO_ROOT="$ANSGO_ROOT" ANSGO_LIB="$ANSGO_LIB" bash "$SYNC" >/dev/null 2>&1; }
 ansgo_sync_once || rc=$?; [ "$rc" = 10 ]
@@ -240,6 +254,12 @@ rc=0; PATH="$TMP/bin:$PATH" ansgo_sync_once || rc=$?
 cmp "$TMP/old-full" "$ANSGO_ROOT/etc/ssl/ansgo/fullchain.pem"
 cmp "$TMP/old-key" "$ANSGO_ROOT/etc/ssl/ansgo/privkey.pem"
 echo 'PASS cert-sync: 第二个 mv 注入失败后完整恢复旧证书与私钥'
+# cert_mode=acme 时手动同步脚本必须直接退出 0 且不覆盖 ACME 证书
+printf '{"cert_mode":"acme"}\n' > "$ANSGO_ROOT/etc/ansgo/panel.json"
+rc=0; ansgo_sync_once || rc=$?; [ "$rc" = 0 ]
+cmp "$TMP/old-full" "$ANSGO_ROOT/etc/ssl/ansgo/fullchain.pem"
+cmp "$TMP/old-key" "$ANSGO_ROOT/etc/ssl/ansgo/privkey.pem"
+echo 'PASS cert-sync: cert_mode=acme 时跳过手动同步不覆盖 ACME 证书'
 printf '{"group2_enabled":"true","anytls2_port":23456,"ss_landing_host":"your-domain.com","ss_landing_port":8388,"svc_ss_enabled":"false"}\n' > "$ANSGO_ROOT/etc/ansgo/panel.json"
 printf 'ANYTLS2_PASS=oldpass\nANYTLS2_UUID=oldid\n' > "$ANSGO_ROOT/etc/ansgo/secrets.env"
 ansgo_migrate "$ANSGO_ROOT/etc/ansgo/panel.json" "$ANSGO_ROOT/etc/ansgo/secrets.env"
@@ -407,6 +427,7 @@ subprocess.run(['openssl','ca','-batch','-config',str(ca_dir/'ca.cnf'),
                 '-cert',str(ca_dir/'ca.crt'),'-keyfile',str(ca_dir/'ca.key'),
                 '-startdate','20200101000000Z','-enddate','20200102000000Z',
                 '-in',str(ca_dir/'srv.csr'),'-out',str(ca_dir/'srv.crt')], check=True, capture_output=True)
+(root / 'etc/ansgo/panel.json').write_text(json.dumps({'cert_mode': 'manual'}))
 (root / 'host/manual-certs/fullchain.pem').write_bytes((ca_dir / 'srv.crt').read_bytes())
 (root / 'host/manual-certs/privkey.pem').write_bytes((ca_dir / 'srv.key').read_bytes())
 r = subprocess.run(['bash', sync], env={**os.environ, 'ANSGO_ROOT': str(root), 'ANSGO_LIB': lib},

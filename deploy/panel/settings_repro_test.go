@@ -17,6 +17,9 @@ func setupPanel(t *testing.T) (srv *httptest.Server, cookie string) {
 	tmp := t.TempDir()
 	confPath = filepath.Join(tmp, "panel.json")
 	secretsPath = filepath.Join(tmp, "secrets.env")
+	oldAcme := acmeAccountConf
+	acmeAccountConf = filepath.Join(tmp, "account.conf")
+	t.Cleanup(func() { acmeAccountConf = oldAcme })
 	dbFile := filepath.Join(tmp, "sessions.db")
 
 	panelJSON := `{
