@@ -14,7 +14,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     { id: '2', name: '备用线路', enabled: false, port: 23462, has_keys: true, password, uuid: 'fake-uuid-2', remote_enabled: false, remote_type: 'socks', failover_ids: [], failover_id: '', remote_ss: {}, remote_socks: {}, remote_via: 'direct' },
   ];
   const data = {
-    auth: { authed: true, user: 'admin', version: '1.8.0-dev' },
+    auth: { authed: true, user: 'admin', version: '1.9.0-dev' },
     dashboard: {
       services: { anytls: 'active', naive: 'active', ss: 'active', socks: 'inactive', panel: 'active', caddy: 'active', 'sing-box': 'active' },
       svc_enabled: { anytls: true, naive: true, ss: true, socks: false },
@@ -33,7 +33,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     'cert/config': { mode: certMode, docker_mode: docker, domain, fullchain: '/etc/ssl/ansgo/fullchain.pem', privkey: '/etc/ssl/ansgo/privkey.pem', host_fullchain: '/etc/letsencrypt/live/your-domain.com/fullchain.pem', host_privkey: '/etc/letsencrypt/live/your-domain.com/privkey.pem', runtime_fullchain: '/etc/ssl/ansgo/fullchain.pem', runtime_privkey: '/etc/ssl/ansgo/privkey.pem', cert_info: cert, dynu: { has_api_key: dynu === 'apikey' }, acme_email: 'admin@your-domain.com' },
     'detect-public-ip': { ok: true, ip, source: 'fixture' },
     logs: { logs: 'Oct 24 12:00:01 ansgo-panel: 面板已启动（本地假数据）\nOct 24 12:00:02 sing-box: AnyTLS inbound ready\nOct 24 12:00:03 caddy: TLS certificate loaded' },
-    'system/info': { version: 'v1.8.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
+    'system/info': { version: 'v1.9.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
     'system/upgrade-status': { running: false, result: '', log: '' },
     notify: {
       configured: true, enabled: true, on_failover: true, on_service: true, on_cert_expiry: true, on_login_lock: true, on_upgrade: true, cert_days_warn: 14,
@@ -91,6 +91,57 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       if (key === 'system/upgrade-status' && upgradeStep >= 0) {
         upgradeStep++;
         data[key] = { running: upgradeStep < 3, result: upgradeStep < 3 ? '' : 'success', log: '[fixture] 下载与校验完成\n[fixture] 备份完成\n' + (upgradeStep < 3 ? '正在重新启动面板…' : '升级成功，面板已恢复') };
+      }
+      if (key === 'config/overview') {
+        const svcs = (data.node.services || []).map(s => ({
+          id: s.id, type: s.type, name: s.name, enabled: !!s.enabled, port: s.port,
+          is_default: !!s.is_default, has_uri: Boolean(s.enabled && s.uri),
+        }));
+        const lds = landings.map(l => ({
+          id: l.id, name: l.name, enabled: !!l.enabled, port: l.port,
+          remote_enabled: !!l.remote_enabled, remote_type: l.remote_type || 'ss',
+          remote_addr: l.remote_enabled ? (l.remote_type === 'socks' ? `${l.remote_socks?.host || ''}:${l.remote_socks?.port || 0}` : `${l.remote_ss?.host || ''}:${l.remote_ss?.port || 0}`) : '',
+          failover_ids: l.failover_ids || [],
+          has_uri: Boolean(l.enabled && l.port),
+        }));
+        return response({
+          version: '1.9.0-dev',
+          deploy_mode: docker ? 'docker' : 'metal',
+          domain,
+          server_ip: ip,
+          panel_title: data.settings.panel_title,
+          services: svcs,
+          landings: lds,
+          settings_basic: {
+            panel_title: data.settings.panel_title,
+            disguise_panel: data.settings.disguise_panel,
+            disguise_naive: data.settings.disguise_naive,
+            session_hours: data.settings.session_hours,
+            login_lock_threshold: data.settings.login_lock_threshold,
+            login_lock_minutes: data.settings.login_lock_minutes,
+            backup_keep: data.settings.backup_keep,
+          },
+          settings_access: {
+            panel_port: data.settings.panel_port,
+            url_path: data.settings.url_path,
+            server_ip: data.settings.server_ip,
+            admin_user: data.settings.admin_user,
+            has_admin_pass: true,
+          },
+          notify: {
+            configured: data.notify.configured,
+            enabled: data.notify.enabled,
+            tg_enabled: data.notify.tg_enabled,
+            has_tg_token: data.notify.has_tg_token,
+            email_enabled: data.notify.email_enabled,
+            has_smtp_pass: data.notify.has_smtp_pass,
+          },
+          cert: {
+            cert_mode: data['cert/config'].mode,
+            acme_email: data['cert/config'].acme_email,
+            has_dynu_api_key: data['cert/config'].dynu.has_api_key,
+          },
+        });
       }
       return data[key] ? response(data[key]) : response({ error: '未知夹具接口' }, 404);
     }
@@ -298,7 +349,145 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       case 'regen': data.node[body.target].password = 'fake-regenerated-password'; break;
       case 'repair': return response({ ok: true, results: { 'sing-box': { ok: true, active: 'active' }, caddy: { ok: true, active: 'active' } } });
       case 'health': return response({ ok: true, target: body.target, unit: body.target === 'naive' ? 'caddy' : 'sing-box', enabled: true, active: 'active', port: '23458', port_listening: 'yes', tcp_connect: 'yes', tcp_ms: 3, landing_remote: body.target.startsWith('landing-') ? 'skip' : '', time_diag: { now_local: '2026-10-24 12:00:00', now_utc: '2026-10-24 04:00:00', timezone: 'Asia/Singapore', offset: '+08:00', ntp_synchronized: docker ? 'host' : 'yes' }, summary: '假数据：入口与 TCP 握手正常' });
-      case 'system/check-update': return response({ ok: true, current: 'v1.8.0-dev', latest: 'v1.8.0', has_update: true, url: '' });
+      case 'config/export': {
+        const includeSecrets = body.include_secrets !== false;
+        const secSet = new Set(body.sections || []);
+        const svcIDs = new Set((body.service_ids || []).map(String));
+        const ldIDs = new Set((body.landing_ids || []).map(String));
+        const selectAll = Boolean(body.select_all);
+        const wantServices = selectAll || secSet.has('services') || svcIDs.size > 0;
+        const wantLandings = selectAll || secSet.has('landings') || ldIDs.size > 0;
+        const bundle = {
+          format: 'ansgo-config-bundle',
+          schema_version: 1,
+          exported_at: '2026-12-02T07:00:00Z',
+          source_version: '1.9.0-dev',
+          includes_secrets: includeSecrets,
+          source_meta: { domain, server_ip: ip, panel_title: data.settings.panel_title, deploy_mode: docker ? 'docker' : 'metal' },
+          sections: [],
+        };
+        const uris = [];
+        if (wantServices) {
+          const picked = (data.node.services || []).filter(s => selectAll || !svcIDs.size || svcIDs.has(String(s.id))).map(s => {
+            const out = { id: s.id, type: s.type, name: s.name, enabled: !!s.enabled, port: s.port, method: s.method, disguise: s.disguise };
+            if (includeSecrets) {
+              if (s.type === 'ss') out.key = s.key || s.password;
+              else if (s.type === 'anytls') out.pass = s.pass || s.password;
+              else { out.user = s.user; out.pass = s.pass || s.password; }
+              if (s.uri) out.uri = s.uri;
+              if (s.enabled && s.uri) uris.push({ kind: 'service', id: s.id, name: s.name, type: s.type, port: s.port, enabled: true, uri: s.uri });
+            }
+            return out;
+          });
+          bundle.services = picked;
+          bundle.sections.push('services');
+        }
+        if (wantLandings) {
+          const picked = landings.filter(l => selectAll || !ldIDs.size || ldIDs.has(String(l.id))).map(l => {
+            const out = {
+              id: l.id, name: l.name, enabled: !!l.enabled, port: l.port,
+              remote_enabled: !!l.remote_enabled, remote_type: l.remote_type || 'ss',
+              remote_ss: includeSecrets ? { ...(l.remote_ss || {}) } : { ...(l.remote_ss || {}), password: '' },
+              remote_socks: includeSecrets ? { ...(l.remote_socks || {}) } : { ...(l.remote_socks || {}), password: '' },
+              failover_ids: [...(l.failover_ids || [])],
+            };
+            if (includeSecrets) {
+              out.password = l.password;
+              out.uuid = l.uuid;
+              const uri = `anytls://${l.password}@${ip}:${l.port}/?sni=${domain}#Demo-LD-${encodeURIComponent(l.name)}`;
+              if (l.enabled) {
+                out.uri = uri;
+                uris.push({ kind: 'landing', id: l.id, name: l.name, type: 'anytls', port: l.port, enabled: true, uri });
+              }
+            }
+            return out;
+          });
+          bundle.landings = picked;
+          bundle.sections.push('landings');
+        }
+        if (selectAll || secSet.has('settings_basic')) {
+          bundle.settings_basic = {
+            panel_title: data.settings.panel_title,
+            disguise_panel: data.settings.disguise_panel,
+            disguise_naive: data.settings.disguise_naive,
+            session_hours: data.settings.session_hours,
+            login_lock_threshold: data.settings.login_lock_threshold,
+            login_lock_minutes: data.settings.login_lock_minutes,
+            backup_keep: data.settings.backup_keep,
+          };
+          bundle.sections.push('settings_basic');
+        }
+        if (selectAll || secSet.has('settings_access')) {
+          bundle.settings_access = {
+            panel_port: data.settings.panel_port,
+            url_path: data.settings.url_path,
+            server_ip: data.settings.server_ip,
+            admin_user: data.settings.admin_user,
+            admin_pass_hash: includeSecrets ? '$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' : '',
+          };
+          bundle.sections.push('settings_access');
+        }
+        if (selectAll || secSet.has('notify')) {
+          bundle.notify = { ...data.notify, tg_bot_token: includeSecrets ? '123456:fake-tg-token' : '', smtp_pass: '' };
+          bundle.sections.push('notify');
+        }
+        if (selectAll || secSet.has('cert')) {
+          bundle.cert = {
+            cert_mode: data['cert/config'].mode,
+            acme_email: data['cert/config'].acme_email,
+            dynu_api_key: includeSecrets ? 'fake-dynu-key' : '',
+          };
+          bundle.sections.push('cert');
+        }
+        if (!bundle.sections.length) return response({ error: '请至少选择一项要导出的配置或节点' }, 400);
+        return response({ ok: true, filename: 'ansgo-config-Demo-20261202-070000.json', bundle, uris });
+      }
+      case 'config/import': {
+        const b = body.bundle;
+        if (!b || b.format !== 'ansgo-config-bundle') return response({ error: '不支持的配置包格式' }, 400);
+        const mode = body.mode || 'replace';
+        const secSet = new Set(body.sections || []);
+        const svcIDs = new Set((body.service_ids || []).map(String));
+        const ldIDs = new Set((body.landing_ids || []).map(String));
+        const selectAll = Boolean(body.select_all);
+        const pickedSvcs = (b.services || []).filter(s => selectAll || !svcIDs.size || svcIDs.has(String(s.id)));
+        const pickedLds = (b.landings || []).filter(l => selectAll || !ldIDs.size || ldIDs.has(String(l.id)));
+        const sections = [];
+        if ((b.services?.length || 0) > 0 && (selectAll || secSet.has('services') || svcIDs.size > 0)) sections.push('services');
+        if ((b.landings?.length || 0) > 0 && (selectAll || secSet.has('landings') || ldIDs.size > 0)) sections.push('landings');
+        for (const k of ['settings_basic', 'settings_access', 'notify', 'cert']) {
+          if (b[k] && (selectAll || secSet.has(k))) sections.push(k);
+        }
+        const portChanges = [];
+        const warnings = [];
+        if (mode === 'merge' && body.auto_resolve_ports && sections.includes('landings') && pickedLds.length) {
+          portChanges.push({ kind: 'landing', id: String(nextId), name: pickedLds[0].name || '落地', old_port: pickedLds[0].port, new_port: 24901 });
+          warnings.push(`落地服务「${pickedLds[0].name || '落地'}」端口 ${pickedLds[0].port} 冲突，已自动重分配为 24901`);
+        }
+        const summary = {
+          sections,
+          services_count: sections.includes('services') ? pickedSvcs.length : 0,
+          landings_count: sections.includes('landings') ? pickedLds.length : 0,
+          will_reload_singbox: sections.includes('services') || sections.includes('landings'),
+          will_reload_caddy: sections.includes('services') || sections.includes('settings_basic'),
+          will_restart_panel: false,
+        };
+        if (body.dry_run) {
+          return response({ ok: true, dry_run: true, can_apply: true, mode, conflicts: [], port_changes: portChanges, warnings, summary });
+        }
+        if (sections.includes('settings_basic') && b.settings_basic?.panel_title) {
+          data.settings.panel_title = b.settings_basic.panel_title;
+        }
+        if (sections.includes('landings') && mode === 'merge') {
+          for (const l of pickedLds) {
+            const nid = String(nextId++);
+            landings.push({ ...l, id: nid, port: portChanges[0]?.new_port || l.port, has_keys: true });
+          }
+          syncNodes();
+        }
+        return response({ ok: true, mode, port_changes: portChanges, warnings, summary, msg: '配置与节点已导入并生效。' });
+      }
+      case 'system/check-update': return response({ ok: true, current: 'v1.9.0-dev', latest: 'v1.9.0', has_update: true, url: '' });
       case 'system/upgrade': if (docker) return response({ ok: false, error: 'Docker 请在宿主升级', hint: '使用宿主升级命令' }); upgradeStep = 0; return response({ ok: true, started: true });
       case 'system/auto-upgrade': if (docker) return response({ ok: false, error: 'Docker 不支持自动升级' }); data['system/info'].auto_upgrade = body.enabled; return response({ ok: true, enabled: body.enabled });
       case 'system/cleanup': data['system/info'].usage.backups_bytes = 20 * 1024 ** 2; return response({ ok: true, freed_bytes: 22 * 1024 ** 2, log: 'fixture：清理旧备份和过期日志完成' });
@@ -320,10 +509,10 @@ export function startFixture(port = Number(process.env.PORT || 8788)) {
     if (path === '/static/qrcode.min.js') return send(200, readFileSync(join(ROOT, 'deploy/panel/web/qrcode.min.js'), 'utf8'), 'application/javascript');
     if (!path.startsWith('/api/')) return send(404, 'not found', 'text/plain');
     let body = '';
-    req.on('data', c => { body += c; if (body.length > 65536) req.destroy(); });
+    req.on('data', c => { body += c; if (body.length > 2 * 1024 * 1024) req.destroy(); });
     req.on('end', () => { try { const r = fixture.request(path.slice(5), req.method, body ? JSON.parse(body) : {}); send(r.status, r.body); } catch { send(400, { error: '无效 JSON' }); } });
   });
-  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.8.0 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
+  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.9.0 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
   return server;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) startFixture();

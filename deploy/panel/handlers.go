@@ -81,7 +81,6 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	c := configGet()
 	p := r.URL.Path
 
@@ -95,6 +94,11 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimPrefix(p, c.URLPath)
+	maxBody := int64(64 * 1024)
+	if rel == "api/config/import" {
+		maxBody = maxImportBodyBytes
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 
 	if strings.HasPrefix(rel, "api/system/") {
 		handlers := map[string]http.HandlerFunc{
@@ -182,6 +186,12 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(notifyHandler)(w, r)
 	case rel == "api/notify/test":
 		requireAuth(notifyTestHandler)(w, r)
+	case rel == "api/config/overview":
+		requireAuth(configOverviewHandler)(w, r)
+	case rel == "api/config/export":
+		requireAuth(configExportHandler)(w, r)
+	case rel == "api/config/import":
+		requireAuth(configImportHandler)(w, r)
 	case rel == "api/svc-install":
 		requireAuth(svcInstallHandler)(w, r)
 	case rel == "api/health":

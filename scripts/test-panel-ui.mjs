@@ -662,4 +662,97 @@ await test('代理服务支持同协议新增多端口、编辑、重置凭证�
   assert.equal(b.posts.at(-1).key, 'services/delete');
   assert.equal(b.get('state.services.has("1")'), false);
 });
+await test('导入导出页支持可选/全选导出配置包、复制节点 URI 及脱敏模板切换', async () => {
+  const b = await boot();
+  await b.tab('transfer');
+  const exportPanel = b.document.querySelector('[data-fold="transfer.export"]');
+  assert.ok(exportPanel && exportPanel.open);
+  const tr = b.get('state.transfer');
+  assert.equal(tr.exportSelector.getSelection().select_all, true);
+
+  // 1. 全选复制 JSON 与复制所选节点 URI
+  await click(findButton(exportPanel, '复制 JSON'));
+  const expReq = b.posts.at(-1);
+  assert.equal(expReq.key, 'config/export');
+  assert.equal(expReq.body.select_all, true);
+  assert.equal(expReq.body.include_secrets, true);
+  const copiedBundle = JSON.parse(b.copies.at(-1));
+  assert.equal(copiedBundle.format, 'ansgo-config-bundle');
+  assert.equal(copiedBundle.services.length, 4);
+  assert.equal(copiedBundle.landings.length, 2);
+
+  await click(findButton(exportPanel, '复制所选节点 URI'));
+  assert.match(b.copies.at(-1), /anytls:\/\/.*naive\+https:\/\/.*ss:\/\//s);
+
+  // 2. 取消全选 → 点击导出应拦截不发请求
+  await click(findButton(exportPanel, '取消全选'));
+  assert.equal(tr.exportSelector.getSelection().hasSelection, false);
+  const prevPosts = b.posts.length;
+  await click(findButton(exportPanel, '下载 JSON 配置包'));
+  assert.equal(b.posts.length, prevPosts);
+  assert.match(b.document.querySelector('#toast').textContent, /请至少勾选一项/);
+
+  // 3. 仅选节点 + 取消包含敏感凭证 → 导出脱敏节点模板
+  await click(findButton(exportPanel, '仅选节点'));
+  tr.includeSecrets.checked = false;
+  tr.includeSecrets.dispatchEvent(new DOMEvent('change', { bubbles: true }));
+  await click(findButton(exportPanel, '复制 JSON'));
+  const selReq = b.posts.at(-1);
+  assert.equal(selReq.body.select_all, false);
+  assert.equal(selReq.body.include_secrets, false);
+  assert.deepEqual(selReq.body.sections, ['services', 'landings']);
+  assert.equal(selReq.body.service_ids.length, 4);
+  assert.equal(selReq.body.landing_ids.length, 2);
+});
+await test('导入页支持解析配置包、依赖提示、可选/全选、干跑预检、合并导入与 XSS 防护', async () => {
+  const b = await boot();
+  b.fixture.data.landings.landings[0].failover_ids = ['2'];
+  b.fixture.data.landings.landings[1].remote_enabled = true;
+  await b.tab('transfer');
+  const exportPanel = b.document.querySelector('[data-fold="transfer.export"]');
+  const importPanel = b.document.querySelector('[data-fold="transfer.import"]');
+
+  // 先全选导出得到配置包，注入特殊字符验证 XSS 安全渲染
+  await click(findButton(exportPanel, '复制 JSON'));
+  const bundle = JSON.parse(b.copies.at(-1));
+  const hostile = '<img onerror="alert(1)" src=x>&"quoted"';
+  bundle.source_meta.panel_title = hostile;
+  bundle.services[0].name = hostile;
+
+  const tr = b.get('state.transfer');
+  input(tr.jsonArea, JSON.stringify(bundle));
+  await click(findButton(importPanel, '解析配置包'));
+  assert.equal(b.document.querySelector('#importParsedWrap').hidden, false);
+  assert.equal(importPanel.querySelectorAll('img').length, 0);
+  assert.ok(importPanel.textContent.includes(hostile));
+
+  // 取消勾选落地 #2（被落地 #1 设为兜底）→ 显示依赖提示
+  const ld2Box = tr.importSelector.landingBoxes.get('2');
+  assert.ok(ld2Box);
+  ld2Box.checked = false;
+  ld2Box.dispatchEvent(new DOMEvent('change', { bubbles: true }));
+  assert.match(importPanel.textContent, /依赖提示.*远端出口.*依赖兜底.*备用线路/);
+
+  // 切换为增量合并 + 开启端口自动避让 + 预检变更（dry_run: true）
+  change(tr.modeInput, 'merge');
+  tr.autoPorts.checked = true;
+  tr.autoPorts.dispatchEvent(new DOMEvent('change', { bubbles: true }));
+  await click(findButton(importPanel, '预检变更'));
+  const dryReq = b.posts.at(-1);
+  assert.equal(dryReq.key, 'config/import');
+  assert.equal(dryReq.body.dry_run, true);
+  assert.equal(dryReq.body.mode, 'merge');
+  assert.equal(dryReq.body.auto_resolve_ports, true);
+  assert.deepEqual(dryReq.body.landing_ids, ['1']);
+  assert.match(importPanel.textContent, /预检通过.*24901/);
+
+  // 点击全选并确认正式导入
+  await click(findButton(b.document.querySelector('#importParsedWrap'), '全选'));
+  await click(findButton(importPanel, '确认导入并应用'));
+  const impReq = b.posts.at(-1);
+  assert.equal(impReq.key, 'config/import');
+  assert.equal(impReq.body.dry_run, false);
+  assert.equal(impReq.body.select_all, true);
+  assert.match(importPanel.textContent, /导入成功/);
+});
 console.log(`\nPASS=${passed} FAIL=0`);

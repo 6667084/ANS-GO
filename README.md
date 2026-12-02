@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.8.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.9.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.8.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.8.0` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.9.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.9.0` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.8.0
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.9.0
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.8.0
+  | bash -s -- --docker --yes --ver v1.9.0
 
 # 查询并升级至最新稳定版（含同版本修复重装）
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
@@ -205,6 +205,7 @@ systemctl disable --now ansgo-autoupgrade.timer
 - 多落地服务支持**一步创建**与 `ss://` / `socks5://` URI 一键导入，为 SS 与 SOCKS5 分别保存远端草稿；故障转移简化为按优先级直接选择其他落地节点（或 `direct` 本机直连），支持多跳、互备与纯备用落地（入站关闭）的**零重启故障自动转移**，存量部署一键升级时会自动将历史内联备节点拆分为独立备用落地服务。
 - **主备全链路运行检测**：节点信息页与落地服务页一键并发检测本机入站、主节点与全部备用节点（含 RFC 1928/1929 SOCKS5 协议级鉴权与代理连通性探测），并支持保存前草稿预试测。
 - 后台内置**消息提醒**（支持 Telegram Bot 与邮箱 SMTP），实时推送落地故障转移/恢复、核心服务异常、证书临期、登录锁定与系统升级结果。
+- 面板内置**配置与节点导入导出**（支持全选或按模块/单个代理服务/单个落地服务精选导出 JSON 配置包、脱敏模板与节点 URI；支持覆盖恢复与增量合并、干跑预检、端口冲突自动避让、故障转移依赖重映射及事务失败完整回滚），方便跨机迁移与重装后一键恢复。
 - 极简暗/亮双主题控制台（默认跟随系统外观并实时联动，可三态切换），支持移动端抽屉、未保存提示、统一错误反馈与系统维护。
 - 裸金属服务与 Docker 容器均有内存、进程数、日志和备份保留边界，适配低配主机；ACME Dynu DNS-01 与已有证书 `manual` 模式二选一（存量 Docker 遇证书过期自动降级启动避免重启死循环）；升级采用“暂存校验 → 备份 → 切换验证 → 失败回滚”并支持恢复异常容器。
 
@@ -413,6 +414,14 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.9.0
+
+- **配置与节点信息可选 / 全选导入导出**：
+  - 新增 `GET /api/config/overview`、`POST /api/config/export`、`POST /api/config/import`（独立 2MB 体积上限）及面板侧边栏「导入导出」页面。
+  - 支持全选或按模块及单个代理/落地节点精选导出标准 JSON 配置包（含敏感凭证开关与所选节点 URI 批量复制），导入支持覆盖恢复 / 增量合并、干跑预检、端口冲突自动避让、故障转移依赖重映射、证书安全保护与事务失败自动完整回滚。
+
+详见 [v1.9.0 release notes](docs/release-v1.9.0.md)。
 
 ### v1.8.0
 

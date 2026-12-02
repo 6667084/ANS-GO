@@ -501,6 +501,81 @@ body.narrow .workspace { --side: 60px; }
 .uri-import-bar input { flex: 1; min-width: 200px; font-family: var(--mono); font-size: 12px; }
 .sub-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sub-tools button.quiet, .sub-tools button.secondary { min-height: 28px; padding: 4px 10px; font-size: 12px; }
+input[type="checkbox"] {
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+textarea.json-input {
+  width: 100%;
+  min-height: 132px;
+  max-height: 320px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  color: var(--text);
+  font: 12px/1.6 var(--mono);
+  transition: border-color .12s;
+}
+textarea.json-input:hover:not(:disabled) { border-color: var(--muted); }
+textarea.json-input:focus { border-color: var(--text); outline: none; }
+.check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.check-groups { display: flex; flex-direction: column; gap: 10px; }
+.check-group {
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  overflow: hidden;
+}
+.check-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--surface);
+}
+.check-group-meta { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+.check-items {
+  border-top: 1px solid var(--line);
+  padding: 8px 12px 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+.check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  min-width: 0;
+}
+.check-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.check-item-title { font-weight: 500; overflow-wrap: anywhere; }
+.check-item-sub { font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.check-group-desc { border-top: 1px solid var(--line); padding: 8px 12px; font-size: 12px; color: var(--muted); }
+.transfer-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.warn-list, .err-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.warn-list { color: var(--warn); }
+.err-list { color: var(--bad); }
 
 .empty { padding: 32px 16px; text-align: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--line); border-radius: var(--r); }
 .loading { padding: 32px 0; color: var(--muted); font-size: 13px; }
@@ -571,7 +646,7 @@ body.narrow .workspace { --side: 60px; }
   .mobile-close { position: absolute; right: 10px; top: 14px; }
   .topbar { padding: 0 14px; }
   .content { padding: 20px 14px 48px; }
-  .grid, .service-grid, .metrics-strip { grid-template-columns: minmax(0, 1fr); }
+  .grid, .service-grid, .metrics-strip, .check-items { grid-template-columns: minmax(0, 1fr); }
   .panel > summary { padding: 12px 14px; gap: 8px; }
   .panel-body { padding: 14px; }
   .data-list { grid-template-columns: 96px minmax(0, 1fr); }
@@ -641,6 +716,7 @@ const state = {
   dashboard: null,
   dashboardAt: 0,
   landingCreate: null,
+  transfer: null,
 };
 
 const pages = {
@@ -650,6 +726,7 @@ const pages = {
   landing: ['落地服务', 'route'],
   cert: ['证书管理', 'shield'],
   notify: ['消息提醒', 'bell'],
+  transfer: ['导入导出', 'transfer'],
   system: ['系统维护', 'tool'],
   set: ['面板设置', 'settings'],
   log: ['运行日志', 'terminal'],
@@ -669,6 +746,7 @@ const paths = {
   route: 'M5 3v12a4 4 0 0 0 4 4h10 M15 15l4 4-4 4 M5 8h10a4 4 0 0 0 4-4',
   shield: 'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M8 12l3 3 5-6',
   bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.7 21a2 2 0 0 1-3.4 0',
+  transfer: 'M7 16V4 M3 8l4-4 4 4 M17 8v12 M21 16l-4 4-4-4',
   tool: 'M14 5a5 5 0 0 0 5 6l-9 9a3 3 0 0 1-4-4l9-9a5 5 0 0 0-1-2 M16 3l-1 4 3 2 4-1',
   settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M9 3h6l1 4 4 1 1 7-4 1-2 5H9l-1-4-4-1-1-7 4-1z',
   terminal: 'M4 5h16v14H4z M7 9l3 3-3 3 M13 15h4',
@@ -1268,6 +1346,7 @@ async function showTab(tab, options = {}) {
   state.landingCreate = null;
   state.services.clear();
   state.serviceCreate = null;
+  state.transfer = null;
   try {
     const result = await ({
       dash: async () => ({ d: await dashboard() }),
@@ -1276,6 +1355,7 @@ async function showTab(tab, options = {}) {
       landing: async () => api('api/landings'),
       cert: async () => { const [c, cfg] = await Promise.all([api('api/cert', { dataError: true }), api('api/cert/config')]); return { c, cfg }; },
       notify: async () => api('api/notify'),
+      transfer: async () => api('api/config/overview'),
       set: async () => api('api/settings'),
       log: async () => ({}),
       system: async () => { const [info, settings, status] = await Promise.all([api('api/system/info'), api('api/settings'), api('api/system/upgrade-status')]); return { info, settings, status }; },
@@ -1289,6 +1369,7 @@ async function showTab(tab, options = {}) {
       landing: renderLanding,
       cert: renderCert,
       notify: renderNotify,
+      transfer: renderTransfer,
       set: renderSet,
       log: renderLog,
       system: renderSystem,
@@ -3154,6 +3235,619 @@ function renderLog(root) {
   root.append(p.root);
 }
 
+function downloadTextFile(filename, text) {
+  if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') return false;
+  const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = el('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
+}
+
+function makeCheckbox(labelText, checked = true, id = '') {
+  const wrap = el('label', 'check-inline');
+  const input = el('input');
+  input.type = 'checkbox';
+  input.checked = Boolean(checked);
+  if (id) input.id = id;
+  wrap.append(input, el('span', '', labelText));
+  return { wrap, input };
+}
+
+function transferSectionLabel(key) {
+  return ({
+    services: '代理服务与节点',
+    landings: '落地服务与兜底',
+    settings_basic: '面板基础与伪装设置',
+    settings_access: '面板访问与账号凭证',
+    notify: '消息提醒配置',
+    cert: '证书与 ACME 凭证',
+  })[key] || key;
+}
+
+function buildTransferSelector(source, options = {}) {
+  const { isImport = false, defaultChecked = true, onChange = null } = options;
+  const container = el('div', 'stack');
+  const toolbar = el('div', 'row between');
+  const quickOps = el('div', 'sub-tools');
+  const counter = badge('', '');
+  toolbar.append(quickOps, counter);
+
+  const groupsWrap = el('div', 'check-groups');
+  const depHint = note('', 'warning');
+  depHint.hidden = true;
+
+  const sectionBoxes = new Map();
+  const serviceBoxes = new Map();
+  const landingBoxes = new Map();
+  const availableSections = [];
+
+  const services = Array.isArray(source.services) ? source.services : [];
+  const landings = Array.isArray(source.landings) ? source.landings : [];
+  const bundleSections = new Set(Array.isArray(source.sections) ? source.sections : []);
+  const hasServices = isImport ? (services.length > 0 || bundleSections.has('services')) : true;
+  const hasLandings = isImport ? (landings.length > 0 || bundleSections.has('landings')) : true;
+  const hasBasic = isImport ? Boolean(source.settings_basic) : Boolean(source.settings_basic);
+  const hasAccess = isImport ? Boolean(source.settings_access) : Boolean(source.settings_access);
+  const hasNotify = isImport ? Boolean(source.notify) : Boolean(source.notify);
+  const hasCert = isImport ? Boolean(source.cert) : Boolean(source.cert);
+
+  let svcMeta = null, ldMeta = null;
+
+  function syncParentState(parentBox, childMap, metaEl) {
+    if (!parentBox) return;
+    const all = [...childMap.values()];
+    if (!all.length) {
+      if (metaEl) metaEl.textContent = '0 项';
+      return;
+    }
+    const checked = all.filter(x => x.checked).length;
+    parentBox.checked = checked > 0;
+    parentBox.indeterminate = checked > 0 && checked < all.length;
+    if (metaEl) metaEl.textContent = '已选 ' + checked + ' / ' + all.length + ' 项';
+  }
+
+  function updateSummary() {
+    syncParentState(sectionBoxes.get('services'), serviceBoxes, svcMeta);
+    syncParentState(sectionBoxes.get('landings'), landingBoxes, ldMeta);
+    const sel = getSelection();
+    const parts = [];
+    if (hasServices) parts.push('代理 ' + sel.service_ids.length + '/' + services.length);
+    if (hasLandings) parts.push('落地 ' + sel.landing_ids.length + '/' + landings.length);
+    const cfgKeys = ['settings_basic', 'settings_access', 'notify', 'cert'].filter(k => sectionBoxes.has(k));
+    const cfgChecked = cfgKeys.filter(k => sectionBoxes.get(k).checked).length;
+    if (cfgKeys.length) parts.push('系统配置 ' + cfgChecked + '/' + cfgKeys.length);
+    counter.textContent = parts.join(' · ') || '无可选项';
+
+    // 检查落地兜底依赖：若某选中落地引用了未选中的同包落地，给出友好提示
+    if (landings.length) {
+      const selectedLd = new Set(sel.landing_ids);
+      const ldByID = new Map(landings.map(l => [String(l.id), l]));
+      const missingRefs = [];
+      for (const id of selectedLd) {
+        const l = ldByID.get(id);
+        const fids = Array.isArray(l?.failover_ids) ? l.failover_ids : [];
+        for (const fid of fids) {
+          const sfid = String(fid);
+          if (sfid !== 'direct' && ldByID.has(sfid) && !selectedLd.has(sfid)) {
+            missingRefs.push('「' + (l.name || '#' + l.id) + '」依赖兜底「' + (ldByID.get(sfid).name || '#' + sfid) + '」');
+          }
+        }
+      }
+      if (missingRefs.length) {
+        depHint.hidden = false;
+        depHint.textContent = (isImport ? '依赖提示：' : '兜底关联提示：') + missingRefs.join('；') + (isImport ? '（未勾选的兜底引用将在导入时自动跳过，或可一并勾选）' : '（建议一并勾选以保持完整主备关系）');
+      } else {
+        depHint.hidden = true;
+      }
+    }
+    if (onChange) onChange(sel);
+  }
+
+  function makeGroup(key, title, metaText, descText, items = null, itemMap = null) {
+    availableSections.push(key);
+    const box = el('div', 'check-group');
+    box.dataset.group = key;
+    const head = el('div', 'check-group-head');
+    const cb = makeCheckbox(title, defaultChecked);
+    cb.input.dataset.section = key;
+    sectionBoxes.set(key, cb.input);
+    const meta = el('span', 'check-group-meta', metaText || '');
+    head.append(cb.wrap, meta);
+    box.append(head);
+
+    if (items) {
+      if (items.length) {
+        const grid = el('div', 'check-items');
+        for (const it of items) {
+          const itemLabel = el('label', 'check-item');
+          const icb = el('input');
+          icb.type = 'checkbox';
+          icb.checked = defaultChecked;
+          icb.dataset.itemId = it.id;
+          itemMap.set(it.id, icb);
+          const textBox = el('span', 'check-item-text');
+          textBox.append(el('span', 'check-item-title', it.title), el('span', 'check-item-sub', it.sub));
+          itemLabel.append(icb, textBox);
+          icb.addEventListener('change', updateSummary);
+          grid.append(itemLabel);
+        }
+        box.append(grid);
+      } else {
+        box.append(el('div', 'check-group-desc', '当前暂无条目'));
+      }
+      cb.input.addEventListener('change', () => {
+        const v = cb.input.checked;
+        for (const icb of itemMap.values()) icb.checked = v;
+        updateSummary();
+      });
+    } else {
+      if (descText) box.append(el('div', 'check-group-desc', descText));
+      cb.input.addEventListener('change', updateSummary);
+    }
+    groupsWrap.append(box);
+    return meta;
+  }
+
+  if (hasServices) {
+    svcMeta = makeGroup(
+      'services',
+      '代理服务与节点',
+      '',
+      '',
+      services.map(s => {
+        const proto = serviceNames[s.type] || s.type;
+        const title = (s.name && s.name !== proto) ? (s.name + ' · ' + proto) : proto;
+        const sub = ':' + (s.port || '—') + ' · ' + (s.enabled ? '已启用' : '已停用') + (isDefaultServiceIDUI(s.id) ? '' : ' · 扩展端口');
+        return { id: String(s.id), title, sub };
+      }),
+      serviceBoxes
+    );
+  }
+
+  if (hasLandings) {
+    ldMeta = makeGroup(
+      'landings',
+      '落地服务与兜底',
+      '',
+      '',
+      landings.map(l => {
+        const remote = l.remote_enabled
+          ? ((l.remote_type === 'socks' ? 'SOCKS5' : 'SS') + (l.remote_addr ? ' ' + l.remote_addr : ''))
+          : 'direct';
+        const fcnt = Array.isArray(l.failover_ids) ? l.failover_ids.length : 0;
+        const sub = '#' + l.id + ' · :' + (l.port || '—') + ' · ' + (l.enabled ? '入站开启' : '纯备用') + ' · ' + remote + (fcnt ? ' · ' + fcnt + ' 兜底' : '');
+        return { id: String(l.id), title: l.name || ('落地 #' + l.id), sub };
+      }),
+      landingBoxes
+    );
+  }
+
+  if (hasBasic) {
+    const sb = source.settings_basic || {};
+    makeGroup(
+      'settings_basic',
+      '面板基础与伪装设置',
+      sb.panel_title || '',
+      '包含节点标题、伪装设置（:443 / Naive）、会话时长、登录锁定阈值与备份保留份数。'
+    );
+  }
+
+  if (hasAccess) {
+    const sa = source.settings_access || {};
+    const meta = [sa.panel_port ? ':' + sa.panel_port : '', sa.url_path || '', sa.admin_user || ''].filter(Boolean).join(' · ');
+    makeGroup(
+      'settings_access',
+      '面板访问与账号凭证',
+      meta,
+      '包含面板端口、URL 路径、服务器公网 IP、管理员账号及密码哈希。同机重装建议勾选，跨机迁移可按需取消以避免覆盖新机面板入口。'
+    );
+  }
+
+  if (hasNotify) {
+    const n = source.notify || {};
+    const channels = [n.tg_enabled ? 'Telegram' : '', n.email_enabled ? '邮件' : ''].filter(Boolean).join(' + ') || '未开启通道';
+    makeGroup(
+      'notify',
+      '消息提醒配置',
+      (n.enabled ? '已开启' : '未开启') + ' · ' + channels,
+      '包含告警事件开关、证书提前预警天数、Telegram Bot 与 SMTP 邮件配置。'
+    );
+  }
+
+  if (hasCert) {
+    const ce = source.cert || {};
+    const hasKey = isImport ? Boolean(ce.dynu_api_key) : Boolean(ce.has_dynu_api_key);
+    makeGroup(
+      'cert',
+      '证书与 ACME 凭证',
+      (ce.cert_mode || 'acme').toUpperCase() + ' · ' + (hasKey ? '含 Dynu API Key' : '无 API Key'),
+      '包含 ACME 注册邮箱、Dynu API Key 及证书模式参考；导入时绝不会强制切到目标机不存在的证书文件。'
+    );
+  }
+
+  function setAll(val) {
+    for (const cb of sectionBoxes.values()) { cb.checked = val; cb.indeterminate = false; }
+    for (const cb of serviceBoxes.values()) cb.checked = val;
+    for (const cb of landingBoxes.values()) cb.checked = val;
+    updateSummary();
+  }
+
+  function selectNodesOnly() {
+    for (const [k, cb] of sectionBoxes.entries()) {
+      const keep = k === 'services' || k === 'landings';
+      cb.checked = keep;
+      cb.indeterminate = false;
+    }
+    for (const cb of serviceBoxes.values()) cb.checked = true;
+    for (const cb of landingBoxes.values()) cb.checked = true;
+    updateSummary();
+  }
+
+  function getSelection() {
+    const sections = [];
+    const service_ids = [...serviceBoxes.entries()].filter(([, cb]) => cb.checked).map(([id]) => id);
+    const landing_ids = [...landingBoxes.entries()].filter(([, cb]) => cb.checked).map(([id]) => id);
+
+    if (hasServices && (service_ids.length > 0 || (services.length === 0 && sectionBoxes.get('services')?.checked))) {
+      sections.push('services');
+    }
+    if (hasLandings && (landing_ids.length > 0 || (landings.length === 0 && sectionBoxes.get('landings')?.checked))) {
+      sections.push('landings');
+    }
+    for (const k of ['settings_basic', 'settings_access', 'notify', 'cert']) {
+      if (sectionBoxes.get(k)?.checked) sections.push(k);
+    }
+
+    const allServicesChecked = !hasServices || (services.length ? service_ids.length === services.length : Boolean(sectionBoxes.get('services')?.checked));
+    const allLandingsChecked = !hasLandings || (landings.length ? landing_ids.length === landings.length : Boolean(sectionBoxes.get('landings')?.checked));
+    const allOthersChecked = ['settings_basic', 'settings_access', 'notify', 'cert'].every(k => !sectionBoxes.has(k) || sectionBoxes.get(k).checked);
+    const select_all = availableSections.length > 0 && allServicesChecked && allLandingsChecked && allOthersChecked;
+
+    return {
+      select_all,
+      sections,
+      service_ids,
+      landing_ids,
+      hasSelection: sections.length > 0 || service_ids.length > 0 || landing_ids.length > 0,
+    };
+  }
+
+  quickOps.append(
+    plainButton('全选', () => setAll(true), 'secondary'),
+    plainButton('取消全选', () => setAll(false), 'quiet'),
+    plainButton('仅选节点', selectNodesOnly, 'quiet')
+  );
+
+  container.append(toolbar, groupsWrap, depHint);
+  updateSummary();
+  return {
+    root: container,
+    sectionBoxes,
+    serviceBoxes,
+    landingBoxes,
+    selectAll: () => setAll(true),
+    clearAll: () => setAll(false),
+    selectNodesOnly,
+    getSelection,
+  };
+}
+
+function isDefaultServiceIDUI(id) {
+  return ['anytls', 'naive', 'ss', 'socks'].includes(String(id));
+}
+
+function renderTransferResult(box, data, isDryRun) {
+  const wrap = el('div', 'diagnostic');
+  const head = el('div', 'row');
+  const s = data.summary || {};
+  const canApply = isDryRun ? data.can_apply !== false : data.ok !== false;
+  head.append(
+    badge(isDryRun ? (canApply ? '预检通过' : '存在冲突') : '导入成功', canApply ? 'good' : 'bad'),
+    el('p', '', isDryRun
+      ? (canApply ? '校验通过，可安全应用下方变更' : '检测到端口冲突，请勾选「端口冲突时自动避让」或调整后再导入')
+      : (data.msg || '配置与节点已导入并生效'))
+  );
+  wrap.append(head);
+
+  const secNames = (s.sections || []).map(transferSectionLabel).join('、') || '无';
+  const rows = [
+    ['导入模式', data.mode === 'merge' ? '增量合并' : '覆盖恢复'],
+    ['涵盖模块', secNames],
+    ['代理服务', (s.services_count || 0) + ' 项'],
+    ['落地服务', (s.landings_count || 0) + ' 项'],
+  ];
+  if (isDryRun) {
+    const impacts = [
+      s.will_reload_singbox ? '重载 sing-box' : '',
+      s.will_reload_caddy ? '重载 Caddy' : '',
+      s.will_restart_panel ? '重启管理面板（需重新登录）' : '',
+    ].filter(Boolean).join('、') || '无需重启服务';
+    rows.push(['预计影响', impacts]);
+  }
+  wrap.append(dataList(rows));
+
+  if (Array.isArray(data.conflicts) && data.conflicts.length) {
+    const ul = el('ul', 'err-list');
+    for (const c of data.conflicts) ul.append(el('li', '', c));
+    wrap.append(ul);
+  }
+  if (Array.isArray(data.port_changes) && data.port_changes.length) {
+    const ul = el('ul', 'warn-list');
+    for (const pc of data.port_changes) {
+      ul.append(el('li', '', (pc.kind === 'landing' ? '落地' : '代理') + '「' + pc.name + '」端口 ' + pc.old_port + ' → ' + pc.new_port));
+    }
+    wrap.append(ul);
+  }
+  if (Array.isArray(data.warnings) && data.warnings.length) {
+    const ul = el('ul', 'warn-list');
+    for (const w of data.warnings) ul.append(el('li', '', w));
+    wrap.append(ul);
+  }
+  box.replaceChildren(wrap);
+}
+
+function renderTransfer(root, overview) {
+  state.deployMode = overview.deploy_mode;
+
+  // ---- 1. 导出配置与节点 ----
+  const exportPanel = fold('transfer.export', '导出配置与节点', (overview.services?.length || 0) + ' 代理 · ' + (overview.landings?.length || 0) + ' 落地', { open: true });
+  let exportSelector = buildTransferSelector(overview, { isImport: false, defaultChecked: true });
+  const includeSecrets = makeCheckbox('包含敏感凭证（推荐用于迁移或重装一键恢复；取消可导出脱敏模板）', true, 'exportIncludeSecrets');
+  const exportOut = el('div');
+  exportOut.setAttribute('aria-live', 'polite');
+
+  async function runExport(action) {
+    const sel = exportSelector.getSelection();
+    if (!sel.hasSelection) {
+      toast('请至少勾选一项要导出的配置或节点');
+      return;
+    }
+    const payload = {
+      select_all: sel.select_all,
+      include_secrets: includeSecrets.input.checked,
+      sections: sel.sections,
+      service_ids: sel.service_ids,
+      landing_ids: sel.landing_ids,
+    };
+    const j = await post('config/export', payload);
+    const pretty = JSON.stringify(j.bundle, null, 2) + '\n';
+    if (state.transfer) state.transfer.lastExport = j;
+
+    if (action === 'uris') {
+      const lines = (j.uris || []).map(x => x.uri).filter(Boolean);
+      if (!lines.length) {
+        toast(includeSecrets.input.checked ? '所选范围内暂无已启用的节点 URI' : '脱敏模式不包含节点 URI，请勾选「包含敏感凭证」');
+        return;
+      }
+      await copy(lines.join('\n'));
+      exportOut.replaceChildren(note('已复制 ' + lines.length + ' 条所选节点 URI 到剪贴板。'));
+      return;
+    }
+    if (action === 'copy') {
+      await copy(pretty);
+      exportOut.replaceChildren(note('已复制 JSON 配置包（含 ' + (j.bundle.sections?.length || 0) + ' 组配置），可直接粘贴到目标服务器导入。'));
+      return;
+    }
+    const downloaded = downloadTextFile(j.filename || 'ansgo-config.json', pretty);
+    if (downloaded) {
+      toast('配置包已下载：' + (j.filename || 'ansgo-config.json'));
+    } else {
+      await copy(pretty);
+      toast('配置包已生成并复制到剪贴板');
+    }
+    exportOut.replaceChildren(note('已导出 ' + (j.filename || 'ansgo-config.json') + '（含 ' + (j.bundle.sections?.length || 0) + ' 组配置、' + (j.uris?.length || 0) + ' 条启用节点 URI）。'));
+  }
+
+  const exportOps = el('div', 'actions end');
+  exportOps.append(
+    button('下载 JSON 配置包', () => runExport('download'), 'primary'),
+    button('复制 JSON', () => runExport('copy'), 'secondary', 'copy'),
+    button('复制所选节点 URI', () => runExport('uris'), 'secondary')
+  );
+  exportPanel.body.append(
+    exportSelector.root,
+    includeSecrets.wrap,
+    help('安全提示：包含敏感凭证的配置包内含节点密钥、提醒 Token、Dynu API Key 等信息，请妥善加密保存，切勿上传至公开仓库。'),
+    exportOps,
+    exportOut
+  );
+  root.append(exportPanel.root);
+
+  // ---- 2. 导入与一键恢复 ----
+  const importPanel = fold('transfer.import', '导入与一键恢复', '支持可选导入与全选恢复', { open: true });
+  const fileInput = el('input');
+  fileInput.type = 'file';
+  fileInput.id = 'importFileInput';
+  fileInput.accept = '.json,application/json';
+  fileInput.hidden = true;
+
+  const jsonArea = el('textarea', 'json-input');
+  jsonArea.id = 'importJsonText';
+  jsonArea.placeholder = '点击「选择 JSON 文件」上传，或直接在此粘贴导出的 JSON 配置包内容…';
+  jsonArea.setAttribute('aria-label', '粘贴导入 JSON 配置包');
+
+  const parsedWrap = el('div', 'stack');
+  parsedWrap.id = 'importParsedWrap';
+  parsedWrap.hidden = true;
+  const metaBar = el('div', 'transfer-meta');
+  const selectorHost = el('div');
+  const importOut = el('div');
+  importOut.setAttribute('aria-live', 'polite');
+
+  const modeField = field('导入模式', 'replace', {
+    id: 'importMode',
+    choices: [
+      ['replace', '覆盖恢复（推荐用于重装后一键恢复）'],
+      ['merge', '增量合并（保留本机已有服务与落地）'],
+    ],
+  });
+  const autoPorts = makeCheckbox('端口冲突时自动避让（为冲突的导入节点重新分配空闲端口）', false, 'importAutoPorts');
+
+  let parsedBundle = null;
+  let importSelector = null;
+
+  function clearImport() {
+    parsedBundle = null;
+    importSelector = null;
+    jsonArea.value = '';
+    parsedWrap.hidden = true;
+    selectorHost.replaceChildren();
+    metaBar.replaceChildren();
+    importOut.replaceChildren();
+    if (state.transfer) {
+      state.transfer.bundle = null;
+      state.transfer.importSelector = null;
+    }
+  }
+
+  function parseImportText(raw) {
+    const text = String(raw || '').trim();
+    if (!text) {
+      toast('请先上传 JSON 文件或粘贴配置内容');
+      return false;
+    }
+    let obj;
+    try {
+      obj = JSON.parse(text);
+    } catch (e) {
+      toast('JSON 解析失败：' + e.message);
+      return false;
+    }
+    // 兼容用户误粘贴外层 { ok, bundle } 响应的情况
+    if (obj && obj.bundle && obj.bundle.format === 'ansgo-config-bundle') {
+      obj = obj.bundle;
+    }
+    if (!obj || typeof obj !== 'object' || obj.format !== 'ansgo-config-bundle') {
+      toast('不是有效的 ANS-GO 配置包（缺少 format: ansgo-config-bundle）');
+      return false;
+    }
+    if (!obj.schema_version || obj.schema_version > 1) {
+      toast('不支持的配置包版本：schema_version=' + obj.schema_version);
+      return false;
+    }
+    parsedBundle = obj;
+    const meta = obj.source_meta || {};
+    metaBar.replaceChildren(
+      badge('v' + (obj.source_version || '未知')),
+      badge(obj.includes_secrets ? '含完整凭证' : '脱敏模板', obj.includes_secrets ? 'good' : 'warning'),
+      el('span', '', [meta.panel_title, meta.domain, obj.exported_at ? '导出于 ' + obj.exported_at.replace('T', ' ').replace('Z', ' UTC') : ''].filter(Boolean).join(' · '))
+    );
+    importSelector = buildTransferSelector(obj, { isImport: true, defaultChecked: true });
+    selectorHost.replaceChildren(importSelector.root);
+    parsedWrap.hidden = false;
+    importOut.replaceChildren();
+    if (state.transfer) {
+      state.transfer.bundle = obj;
+      state.transfer.importSelector = importSelector;
+    }
+    toast('配置包解析成功，可自由勾选或全选后导入');
+    return true;
+  }
+
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    try {
+      const text = typeof file.text === 'function' ? await file.text() : await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('读取文件失败'));
+        reader.readAsText(file);
+      });
+      jsonArea.value = text;
+      parseImportText(text);
+    } catch (e) {
+      toast(e.message || '读取文件失败');
+    } finally {
+      fileInput.value = '';
+    }
+  });
+
+  function buildImportPayload(dryRun) {
+    if (!parsedBundle || !importSelector) {
+      throw new Error('请先解析要导入的配置包');
+    }
+    const sel = importSelector.getSelection();
+    if (!sel.hasSelection) {
+      throw new Error('请至少勾选一项要导入的配置或节点');
+    }
+    return {
+      bundle: parsedBundle,
+      mode: modeField.input.value,
+      dry_run: dryRun,
+      auto_resolve_ports: autoPorts.input.checked,
+      select_all: sel.select_all,
+      sections: sel.sections,
+      service_ids: sel.service_ids,
+      landing_ids: sel.landing_ids,
+    };
+  }
+
+  const inputOps = el('div', 'actions');
+  inputOps.append(
+    plainButton('选择 JSON 文件', () => fileInput.click(), 'secondary'),
+    plainButton('解析配置包', () => parseImportText(jsonArea.value), 'secondary'),
+    plainButton('清空', clearImport, 'quiet')
+  );
+
+  const importOps = el('div', 'actions end');
+  importOps.append(
+    button('预检变更', async () => {
+      const payload = buildImportPayload(true);
+      const j = await post('config/import', payload);
+      renderTransferResult(importOut, j, true);
+      toast(j.can_apply ? '预检通过，可点击「确认导入并应用」生效' : '预检发现端口冲突，请查看下方详情');
+    }, 'secondary'),
+    button('确认导入并应用', async () => {
+      const payload = buildImportPayload(false);
+      const modeLabel = payload.mode === 'merge' ? '增量合并' : '覆盖恢复';
+      const secText = payload.sections.map(transferSectionLabel).join('、');
+      if (!confirm('确认以「' + modeLabel + '」模式导入：' + secText + '？\n应用将自动校验并重载受影响的代理服务（任一步失败将自动完整回滚）。')) return;
+      const j = await post('config/import', payload);
+      invalidateDashboard();
+      renderTransferResult(importOut, j, false);
+      if (handleRestart(j)) return;
+      toast(j.msg || '配置与节点已导入并生效');
+      // 刷新当前页导出概览，使最新节点立即可见
+      const seq = state.seq;
+      const fresh = await api('api/config/overview', { quiet: true });
+      if (seq === state.seq && exportPanel.root.isConnected) {
+        const freshSel = buildTransferSelector(fresh, { isImport: false, defaultChecked: true });
+        exportSelector.root.replaceWith(freshSel.root);
+        exportSelector = freshSel;
+        if (state.transfer) state.transfer.exportSelector = freshSel;
+        exportPanel.sub.textContent = (fresh.services?.length || 0) + ' 代理 · ' + (fresh.landings?.length || 0) + ' 落地';
+      }
+    }, 'primary')
+  );
+
+  const strategyGrid = el('div', 'stack');
+  strategyGrid.append(modeField.wrap, autoPorts.wrap);
+  parsedWrap.append(metaBar, selectorHost, strategyGrid, importOps);
+
+  importPanel.body.append(fileInput, inputOps, jsonArea, parsedWrap, importOut);
+  root.append(importPanel.root);
+
+  state.transfer = {
+    exportSelector,
+    includeSecrets: includeSecrets.input,
+    jsonArea,
+    fileInput,
+    modeInput: modeField.input,
+    autoPorts: autoPorts.input,
+    parseImportText,
+    bundle: null,
+    importSelector: null,
+    lastExport: null,
+  };
+}
+
 function bytes(v) {
   const n = Number(v) || 0;
   if (n < 1024) return n + ' B';
@@ -3386,6 +4080,7 @@ $('#logoutBtn').addEventListener('click', () => run($('#logoutBtn'), async () =>
   state.landingCreate = null;
   state.services.clear();
   state.serviceCreate = null;
+  state.transfer = null;
   state.upgrading = false;
   clearTimeout(state.upgradeTimer);
   showLogin();
