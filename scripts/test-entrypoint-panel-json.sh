@@ -50,7 +50,7 @@ export DOMAIN=your-domain.com PANEL_PORT=23456 SS_PORT=23457 ANYTLS_PORT=23458 \
        SOCKS_PORT=23459 NAIVE_PORT=23460 PANEL_USER=admin URL_PATH=/test0123/ \
        DISGUISE_PANEL='proxy:https://example.com' DISGUISE_NAIVE='proxy:https://example.com' \
        NO_CADDY=0 CERT_MODE=acme CERT_FULLCHAIN= CERT_PRIVKEY= \
-       DYNU_API_KEY=fake DYNU_CLIENT_ID= DYNU_SECRET= EMAIL=t@example.com
+       DYNU_API_KEY=fake EMAIL=t@example.com
 
 echo "== E2 env 注入写入 + 默认旧语义 =="
 J="$TMP/panel1.json"
@@ -144,7 +144,7 @@ if eval "$(extract_fn "$INSTALL" ansgo_pct_encode)" 2>/dev/null && eval "$(extra
     DOMAIN=your-domain.com EMAIL=t@example.com PANEL_USER=admin \
     PANEL_PORT=23456 SS_PORT=23457 ANYTLS_PORT=23458 SOCKS_PORT=23459 NAIVE_PORT=23460 \
     DISGUISE_PANEL='proxy:https://example.com' DISGUISE_NAIVE='proxy:https://example.com' \
-    DYNU_KEY=fake-key DYNU_CID= DYNU_SECRET= CERT_MODE=acme CERT_FILE= KEY_FILE= \
+    DYNU_KEY=fake-key CERT_MODE=acme CERT_FILE= KEY_FILE= \
     SS_PASSWORD= ANYTLS_PASSWORD= ANYTLS_UUID_IN= SOCKS_USER_IN= SOCKS_PASSWORD= \
     NAIVE_USER_IN= NAIVE_PASSWORD= PANEL_PASSWORD_IN= URL_PATH_IN=/abcd1234/ NO_CADDY=1 \
     docker_gen_ansgo_env "$E"

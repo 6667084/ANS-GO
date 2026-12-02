@@ -36,11 +36,21 @@ grep -q 'MemoryMax=77M' "$ANSGO_ROOT/etc/systemd/system/caddy.service.d/10-ansgo
 echo 'PASS limits: cgroup v2 实际预算、面板上限、用户 drop-in 保留'
 mkdir -p "$ANSGO_ROOT/etc/systemd/journald.conf.d"
 printf '[Journal]\nSystemMaxUse=8M\nRuntimeMaxUse=4M\n' > "$ANSGO_ROOT/etc/systemd/journald.conf.d/size.conf"
-ansgo_tune
-ansgo_tune
+ANSGO_MEM_MB=256 ansgo_tune
+ANSGO_MEM_MB=256 ansgo_tune
 grep -q 'SystemMaxUse=8M' "$ANSGO_ROOT/etc/systemd/journald.conf.d/60-ansgo.conf"
 grep -q 'RuntimeMaxUse=4M' "$ANSGO_ROOT/etc/systemd/journald.conf.d/60-ansgo.conf"
-echo 'PASS tune: 保留 size.conf，项目 journald 不放宽既有限额'
+grep -q '^# ansgo-hash: ' "$ANSGO_ROOT/etc/sysctl.d/99-ansgo-tune.conf"
+grep -q '^net\.ipv4\.tcp_notsent_lowat = 16384$' "$ANSGO_ROOT/etc/sysctl.d/99-ansgo-tune.conf"
+grep -q '^net\.core\.rmem_max = 2621440$' "$ANSGO_ROOT/etc/sysctl.d/99-ansgo-tune.conf"
+ANSGO_MEM_MB=2048 ansgo_tune
+grep -q '^net\.core\.rmem_max = 7500000$' "$ANSGO_ROOT/etc/sysctl.d/99-ansgo-tune.conf"
+printf '\n# user custom tune\n' >> "$ANSGO_ROOT/etc/sysctl.d/99-ansgo-tune.conf"
+cp "$ANSGO_ROOT/etc/sysctl.d/99-ansgo-tune.conf" "$TMP/user-tune"
+ANSGO_MEM_MB=256 ansgo_tune > "$TMP/tune-output"
+cmp "$ANSGO_ROOT/etc/sysctl.d/99-ansgo-tune.conf" "$TMP/user-tune"
+grep -q '保留用户网络调优配置' "$TMP/tune-output"
+echo 'PASS tune: 保留 size.conf，自适应内存 sysctl 缓冲区与指纹升级，严格保留用户编辑'
 python3 - "$ANSGO_ROOT" <<'PY'
 import os,sys
 root=sys.argv[1]
@@ -245,6 +255,67 @@ assert 'LANDING_1_PASS=oldpass' in open(root+'/etc/ansgo/secrets.env').read()
 assert os.stat(root+'/etc/ansgo/panel.json').st_mode & 0o777 == 0o600
 print('PASS migration: 旧落地/凭证幂等迁移、0600、新字段默认值，保留 Go schema 迁移入口')
 PY
+# 测试一键升级自动将旧版内联 failover_remotes[] 拆分为独立备用落地服务 + 去重 + 密钥生成 + genconf 端到端通过
+python3 - "$ANSGO_ROOT" "$PROJECT" <<'PYSPLIT'
+import json, os, subprocess, sys
+root, project = sys.argv[1], sys.argv[2]
+conf = root + '/etc/ansgo/panel.json'
+secrets = root + '/etc/ansgo/secrets.env'
+key = 'AAAAAAAAAAAAAAAAAAAAAA=='
+legacy = {
+    'domain': 'your-domain.com', 'panel_port': 15608,
+    'ss_port': 23456, 'anytls_port': 23457, 'socks_port': 23458, 'naive_port': 23459,
+    'svc_ss_enabled': 'false', 'svc_anytls_enabled': 'false', 'svc_socks_enabled': 'false', 'svc_naive_enabled': 'false',
+    'caddy_enable': 'false', 'landings_schema': 2, 'landing_next_id': 3,
+    'landings': [
+        {
+            'id': '1', 'name': '主节点A', 'enabled': True, 'port': 23461,
+            'remote_enabled': True, 'remote_type': 'ss',
+            'remote_ss': {'host': '203.0.113.10', 'port': 8388, 'method': '2022-blake3-aes-128-gcm', 'password': key},
+            'remote_socks': {},
+            'failover_remotes': [
+                {'id': '1', 'name': '共用SS备', 'type': 'ss', 'host': '203.0.113.30', 'port': 8389, 'method': '2022-blake3-aes-128-gcm', 'password': key.rstrip('=')},
+                {'id': '2', 'name': '', 'type': 'socks', 'host': '203.0.113.31', 'port': 1081, 'user': 'u1', 'password': 'p1'},
+            ],
+            'failover_id': 'direct',
+        },
+        {
+            'id': '2', 'name': '主节点B', 'enabled': True, 'port': 23462,
+            'remote_enabled': True, 'remote_type': 'ss',
+            'remote_ss': {'host': '203.0.113.11', 'port': 8388, 'method': '2022-blake3-aes-128-gcm', 'password': key},
+            'remote_socks': {},
+            'failover_remotes': [
+                {'id': '1', 'name': '重复SS备', 'type': 'ss', 'host': '203.0.113.30', 'port': 8389, 'method': '2022-blake3-aes-128-gcm', 'password': key},
+            ],
+            'failover_id': '1',
+        },
+    ],
+}
+open(conf, 'w').write(json.dumps(legacy))
+open(secrets, 'w').write('LANDING_1_PASS=p1\nLANDING_1_UUID=u1\nLANDING_2_PASS=p2\nLANDING_2_UUID=u2\n')
+cmd = 'source "$ANSGO_LIB"; ansgo_migrate "$1" "$2"; ansgo_migrate "$1" "$2"'
+subprocess.run(['bash', '-ec', cmd, '_', conf, secrets], check=True)
+c = json.load(open(conf))
+assert c['landings_schema'] == 3 and c['landing_next_id'] == 5
+assert len(c['landings']) == 4, f"应去重拆分为 4 条落地: {c['landings']}"
+assert c['landings'][0]['failover_ids'] == ['3', '4', 'direct']
+assert c['landings'][1]['failover_ids'] == ['3', '1']
+assert 'failover_remotes' not in c['landings'][0] and 'failover_id' not in c['landings'][0]
+assert c['landings'][2]['enabled'] is False and c['landings'][2]['remote_enabled'] is True
+assert c['landings'][2]['remote_ss']['password'] == key
+assert c['landings'][3]['enabled'] is False and c['landings'][3]['name'] == '主节点A-备2'
+sec_text = open(secrets).read()
+for k in ('LANDING_3_PASS=', 'LANDING_3_UUID=', 'LANDING_4_PASS=', 'LANDING_4_UUID=', 'SINGBOX_API_SECRET='):
+    assert k in sec_text, f'缺少迁移生成密钥 {k}'
+# 立即执行 ansgo-genconf sing-box 验证无缝衔接
+os.makedirs(root + '/etc/sing-box', exist_ok=True)
+subprocess.run(['bash', project + '/deploy/ansgo-genconf', 'sing-box'], env={**os.environ, 'ANSGO_ROOT': root}, check=True)
+sb = json.load(open(root + '/etc/sing-box/config.json'))
+by_tag = {o['tag']: o for o in sb['outbounds']}
+assert by_tag['landing-failover-1']['outbounds'] == ['landing-out-1', 'landing-out-3', 'landing-out-4', 'direct']
+assert by_tag['landing-failover-2']['outbounds'] == ['landing-out-2', 'landing-out-3', 'landing-out-1', 'landing-out-4', 'direct']
+print('PASS migration-split: 升级自动拆分 failover_remotes 为独立备用落地、去重、补密钥并直接通过 genconf')
+PYSPLIT
 # 管理标记仍在、但主体已被用户编辑时也不能覆盖。
 file="$ANSGO_ROOT/etc/systemd/system/sing-box.service.d/10-ansgo-limits.conf"
 printf '\n# user edit\n' >> "$file"
@@ -388,7 +459,7 @@ conf.write_text(json.dumps({
     'ss_method': '2022-blake3-aes-256-gcm', 'svc_ss_enabled': 'true', 'svc_anytls_enabled': 'false',
     'svc_socks_enabled': 'false', 'svc_naive_enabled': 'true', 'caddy_enable': 'true',
     'cert_mode': 'manual', 'cert_fullchain': '/etc/custom-certs/fullchain.pem', 'cert_privkey': '/etc/custom-certs/privkey.pem',
-    'dynu_client_id': 'only-id', 'dynu_secret': '',
+    'dynu_api_key': '',
     'landings': [{'id': '1', 'name': '东京 #1', 'enabled': True, 'port': 24001, 'remote_enabled': False}]
 }))
 secrets.write_text(f'SS_METHOD=2022-blake3-aes-256-gcm\nSS_KEY={k32}\nANYTLS_PASS=atp\nNAIVE_USER=nu\nNAIVE_PASS=np\nLANDING_1_PASS=lp1\n')
@@ -404,9 +475,9 @@ assert r.returncode != 0 and secrets.read_text() == before_sec
 # cert status manual
 r = subprocess.run(['bash', admin, 'cert', 'status'], env=admin_env, check=True, capture_output=True, text=True)
 assert 'manual' in r.stdout and 'custom-certs/fullchain.pem' in r.stdout and '剩余天数:' in r.stdout, r.stdout
-# cert issue unpaired OAuth
+# cert issue missing API Key
 r = subprocess.run(['bash', admin, 'cert', 'issue'], env=admin_env, capture_output=True, text=True)
-assert r.returncode != 0 and '成对' in r.stderr, r.stderr
+assert r.returncode != 0 and 'dynu_api_key' in r.stderr, r.stderr
 # info URI
 r = subprocess.run(['bash', admin, 'info'], env=admin_env, check=True, capture_output=True, text=True)
 assert '@203.0.113.7:23456#节点_A-SS' in r.stdout, r.stdout
@@ -422,7 +493,7 @@ assert subprocess.run(['bash', admin, 'firewall', 'close', '70000'], env=admin_e
 # group2 status reads secrets.env
 r = subprocess.run(['bash', admin, 'group2', 'status'], env=admin_env, check=True, capture_output=True, text=True)
 assert 'LANDING_1_PASS=lp1' in r.stdout, r.stdout
-print('PASS admin: AES-256 regen 与回滚、manual cert status、OAuth 成对校验、info URI、端口校验、group2 status')
+print('PASS admin: AES-256 regen 与回滚、manual cert status、缺 API Key 校验、info URI、端口校验、group2 status')
 
 # 5. ansgo-cert-issue.sh: acme.sh exit 2 有效本地证书继续安装 + FAILED 具体原因不被 trap 覆盖
 ci_dir = tmp / 'cert-issue-test'
@@ -469,7 +540,7 @@ ci_env = {
 }
 if ci_status.exists(): ci_status.unlink()
 r = subprocess.run(['bash', cert_issue], env={**ci_env, 'TEST_ACME_ISSUE_RC': '2'}, capture_output=True, text=True)
-assert r.returncode == 0 and ci_status.read_text().strip() == 'SUCCESS_A', (
+assert r.returncode == 0 and ci_status.read_text().strip() == 'SUCCESS', (
     r.returncode, r.stdout, r.stderr,
     ci_status.read_text() if ci_status.exists() else '',
     (ci_dir / 'cert.log').read_text() if (ci_dir / 'cert.log').exists() else '',

@@ -1,11 +1,9 @@
 #!/usr/bin/env sh
 # shellcheck disable=SC2034
 # =============================================================================
-# acme.sh DNS API hook for Dynu — API Key auth (路径 A，默认)
+# acme.sh DNS API hook for Dynu — API Key auth
 #
-# 与官方 dns_dynu.sh 用完全相同的 Dynu v2 端点，唯一区别：
-#   官方用 OAuth2 Bearer token（需 Dynu_ClientId + Dynu_Secret）
-#   本钩子用 Api-Key 请求头（只需 DYNU_API_KEY）
+# 使用 Dynu v2 REST 接口的 Api-Key 请求头鉴权（只需 DYNU_API_KEY）。
 #
 # 用法：
 #   export DYNU_API_KEY="xxxxxxxx"

@@ -1,16 +1,15 @@
 #!/bin/bash
 # =============================================================================
-# ansgo-cert-issue.sh —— AGENTS §9 步骤 1-3（服务端执行）
+# ansgo-cert-issue.sh —— Let's Encrypt ECDSA 证书自动签发（Dynu API Key DNS-01）
 #   1. 安装 acme.sh（curl，~200KB）
-#   2. 部署 dns_dynukey.sh（路径A 钩子）+ 校验路径B 凭证可达
-#   3. 签发 example.com ECDSA 证书：路径A(默认) → 失败降级路径B
-#      安装到 /etc/ssl/ansgo/{fullchain,privkey}.pem，reloadcmd=ansgo-cert-reload
+#   2. 部署 dns_dynukey.sh（Dynu API Key 钩子）
+#   3. 签发 ECDSA 证书并安装到 /etc/ssl/ansgo/{fullchain,privkey}.pem，reloadcmd=ansgo-cert-reload
 #
 # 用法（凭证经环境传入，不落盘额外文件）：
-#   DYNU_API_KEY=... DYNU_CLIENT_ID=... DYNU_SECRET=... \
+#   DYNU_API_KEY=... \
 #     nohup bash ansgo-cert-issue.sh > /var/log/ansgo/cert-issue.log 2>&1 &
 #
-# 输出状态文件：/etc/ansgo-cert.status  (SUCCESS_A | SUCCESS_B | FAILED)
+# 输出状态文件：/etc/ansgo-cert.status  (SUCCESS | FAILED)
 # =============================================================================
 set -Eeuo pipefail
 umask 077
@@ -113,7 +112,7 @@ mkdir -p "${ACME_HOME}/dnsapi"
 install -m 0644 "${DEPLOY_DIR}/dns_dynukey.sh" "${ACME_HOME}/dnsapi/dns_dynukey.sh"
 log "已部署 ansgo-cert-reload 与 dns_dynukey.sh 钩子。"
 
-# ---- 步骤3: 签发（路径A 默认，失败降级B）----
+# ---- 步骤3: 签发（Dynu API Key DNS-01）----
 acme_issue_ok(){
   local rc="$1" local_cer="${ACME_HOME}/${DOMAIN}_ecc/fullchain.cer"
   [ "$rc" -eq 0 ] && return 0
@@ -123,46 +122,24 @@ acme_issue_ok(){
   return 1
 }
 
-USED=""
-if [ -n "${DYNU_API_KEY:-}" ]; then
-  log "=== 步骤3A: 路径A（API Key）签发 ==="
-  export DYNU_API_KEY
-  issue_rc=0
-  acme --issue --dns dns_dynukey -d "$DOMAIN" --keylength ec-256 --server letsencrypt || issue_rc=$?
-  if acme_issue_ok "$issue_rc"; then
-    USED="A"
-    if [ "$issue_rc" -eq 2 ]; then
-      log "路径A 证书未到期跳过续签且本地证书有效，继续安装。"
-    else
-      log "路径A 签发成功。"
-    fi
+if [ -z "${DYNU_API_KEY:-}" ]; then
+  log "FATAL: 未提供 DYNU_API_KEY，无法执行 Dynu DNS-01 签发。"
+  echo "FAILED" > "$STATUS_FILE"
+  exit 1
+fi
+
+log "=== 步骤3: Dynu API Key DNS-01 签发 ==="
+export DYNU_API_KEY
+issue_rc=0
+acme --issue --dns dns_dynukey -d "$DOMAIN" --keylength ec-256 --server letsencrypt || issue_rc=$?
+if acme_issue_ok "$issue_rc"; then
+  if [ "$issue_rc" -eq 2 ]; then
+    log "证书未到期跳过续签且本地证书有效，继续安装。"
   else
-    log "路径A 签发失败（退出码=${issue_rc}），准备降级路径B。"
+    log "证书签发成功。"
   fi
 else
-  log "未提供 DYNU_API_KEY，跳过路径A。"
-fi
-
-if [ -z "$USED" ] && [ -n "${DYNU_CLIENT_ID:-}" ] && [ -n "${DYNU_SECRET:-}" ]; then
-  log "=== 步骤3B: 路径B（OAuth2）签发 ==="
-  export Dynu_ClientId="$DYNU_CLIENT_ID"
-  export Dynu_Secret="$DYNU_SECRET"
-  issue_rc=0
-  acme --issue --dns dns_dynu -d "$DOMAIN" --keylength ec-256 --server letsencrypt || issue_rc=$?
-  if acme_issue_ok "$issue_rc"; then
-    USED="B"
-    if [ "$issue_rc" -eq 2 ]; then
-      log "路径B 证书未到期跳过续签且本地证书有效，继续安装。"
-    else
-      log "路径B 签发成功。"
-    fi
-  else
-    log "路径B 签发也失败（退出码=${issue_rc}）。"
-  fi
-fi
-
-if [ -z "$USED" ]; then
-  log "FATAL: A/B 双路径均失败；首次安装无有效证书时不能继续部署。"
+  log "FATAL: Dynu API Key 签发失败（退出码=${issue_rc}）；首次安装无有效证书时不能继续部署。"
   echo "FAILED" > "$STATUS_FILE"
   exit 1
 fi
@@ -194,6 +171,6 @@ openssl x509 -in "$CERTDIR/fullchain.pem" -noout -checkend 0 >/dev/null || exit 
 cmod=$(openssl x509 -in "$CERTDIR/fullchain.pem" -pubkey -noout | openssl sha256)
 kmod=$(openssl pkey -in "$CERTDIR/privkey.pem" -pubout | openssl sha256)
 [ "$cmod" = "$kmod" ] || { log "证书与私钥不匹配"; exit 1; }
-printf 'SUCCESS_%s\n' "$USED" > "$STATUS_FILE"
+printf 'SUCCESS\n' > "$STATUS_FILE"
 
-log "=== 完成（路径=${USED}）==="
+log "=== 完成（Dynu API Key）==="

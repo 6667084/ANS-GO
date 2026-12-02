@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ANS-GO 一键部署脚本 (install.sh)   v1.7.5
+# ANS-GO 一键部署脚本 (install.sh)   v1.8.0
 #   交互式：bash install.sh          （主菜单：安装/卸载/彻底卸载/落地）
 #   带参数：bash install.sh --domain ... --dynu-key ... --non-interactive
 #   Docker：bash install.sh --domain ... --docker --non-interactive
@@ -8,7 +8,7 @@
 #           bash install.sh --uninstall --purge   # 彻底删除配置/卷/镜像
 #
 # 所有资源取自本仓库 GitHub / 官方上游：
-#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.7.5/deploy/
+#   脚本/源码    -> raw.githubusercontent.com/6667084/ANS-GO/v1.8.0/deploy/
 #   面板二进制    -> github.com/6667084/ANS-GO/releases/download/$VER/ansgo-panel-linux-<arch>
 #   sing-box      -> SagerNet 官方 release（多架构）
 #   caddy(naive) -> klzgrad/forwardproxy 源码 + xcaddy 编译（Docker 内）或本项目预编译产物
@@ -86,13 +86,13 @@ readtty(){ # 从 /dev/tty 读一行（curl|bash 下 stdin 被管道占用时的�
 }
 
 REPO="6667084/ANS-GO"
-RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.7.5/deploy}"
+RAW="${ANSGO_RAW_BASE:-https://raw.githubusercontent.com/${REPO}/v1.8.0/deploy}"
 RAW="${RAW%/}"
 REL="${ANSGO_REL_BASE:-https://github.com/${REPO}/releases/download}"
 REL="${REL%/}"
 RELEASE_API="${ANSGO_RELEASE_API:-https://api.github.com/repos/${REPO}/releases/tags}"
 RELEASE_API="${RELEASE_API%/}"
-VER="v1.7.5"         # 面板二进制 release tag（install.sh 脚本本体 v1.7.5）
+VER="v1.8.0"         # 面板二进制 release tag（install.sh 脚本本体 v1.8.0）
 # 架构映射（uname -m -> 下载用后缀）；用 case 避免关联数组在 set -u 下的 unbound variable 陷阱
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -104,7 +104,7 @@ esac
 # ---- 默认值 ----
 # v1.5.12: 所有端口默认空（未指定），在 validate_inputs 后随机生成（10000-65535，
 #   避开 22/80/443/当前 SSH 端口/互相冲突/已占用）。用户通过 --ss-port 等参数可显式指定。
-DOMAIN="" DYNU_KEY="" DYNU_CID="" DYNU_SECRET="" EMAIL=""
+DOMAIN="" DYNU_KEY="" EMAIL=""
 SS_PORT="" ANYTLS_PORT="" SOCKS_PORT="" NAIVE_PORT="" PANEL_PORT=""
 PANEL_USER="admin" DISGUISE_PANEL="proxy:https://example.com" DISGUISE_NAIVE="proxy:https://example.com"
 # 证书来源：acme（默认，需 Dynu 凭证）/ manual（手动指定已有证书+私钥路径，二选一）
@@ -149,9 +149,7 @@ dl_or_exit(){ dl "$1" "$2" || { err "下载失败: $1"; exit 3; }; }
 usage(){ cat <<EOF
 用法: bash install.sh [选项]
   --domain DOMAIN          你的域名（必填）
-  --dynu-key KEY           Dynu API Key（路径A，推荐）
-  --dynu-client-id ID      [兼容保留] Dynu OAuth Client ID（路径B，与 --dynu-secret 同用；安装交互已只引导 API Key）
-  --dynu-secret SECRET     [兼容保留] Dynu OAuth Secret（路径B）
+  --dynu-key KEY           Dynu API Key（ACME 自动签发必填）
   --email EMAIL            ACME 注册邮箱
   --ss-port N              Shadowsocks 端口（默认随机 10000-65535）
   --anytls-port N          AnyTLS 端口（默认随机 10000-65535）
@@ -204,8 +202,6 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2;;
     --dynu-key) DYNU_KEY="$2"; shift 2;;
-    --dynu-client-id) DYNU_CID="$2"; shift 2;;
-    --dynu-secret) DYNU_SECRET="$2"; shift 2;;
     --email) EMAIL="$2"; shift 2;;
     --ss-port) SS_PORT="$2"; _CLI_SS=1; shift 2;;
     --anytls-port) ANYTLS_PORT="$2"; _CLI_ANYTLS=1; shift 2;;
@@ -496,7 +492,7 @@ validate_inputs(){
       err "$field 不能包含换行"; errs=$((errs+1))
     fi
   done
-  for field in DOMAIN EMAIL PANEL_USER DISGUISE_PANEL DISGUISE_NAIVE DYNU_KEY DYNU_CID DYNU_SECRET CERT_FILE KEY_FILE PANEL_PASSWORD_IN; do
+  for field in DOMAIN EMAIL PANEL_USER DISGUISE_PANEL DISGUISE_NAIVE DYNU_KEY CERT_FILE KEY_FILE PANEL_PASSWORD_IN; do
     value="${!field:-}"
     if [[ "$value" =~ [[:cntrl:]] ]] || [[ "$value" == *'$'* || "$value" == *'`'* || "$value" == *"'"* || "$value" == *'"'* || "$value" == *'\'* || "$value" == *' #'* ]]; then
       err "$field 含不能安全传输到 JSON/env 的字符"; errs=$((errs+1))
@@ -509,11 +505,8 @@ validate_inputs(){
   if [ "$final" = 1 ]; then
     case "$CERT_MODE" in acme|manual) ;; *) err "证书模式须为 acme/manual"; errs=$((errs+1));; esac
     if [ "$CERT_MODE" = acme ]; then
-      if { [ -n "$DYNU_CID" ] && [ -z "$DYNU_SECRET" ]; } || { [ -z "$DYNU_CID" ] && [ -n "$DYNU_SECRET" ]; }; then
-        err "Dynu OAuth 凭证必须成对"; errs=$((errs+1))
-      fi
-      if [ -z "$DYNU_KEY" ] && [ -z "$DYNU_CID" ]; then
-        err "acme 模式缺少 Dynu 凭证（API Key 或完整 OAuth）"; errs=$((errs+1))
+      if [ -z "$DYNU_KEY" ]; then
+        err "acme 模式缺少 Dynu API Key（请传入 --dynu-key）"; errs=$((errs+1))
       fi
     elif [ "$CERT_MODE" = manual ]; then
       if [ -z "$CERT_FILE" ] || [ -z "$KEY_FILE" ]; then
@@ -712,8 +705,6 @@ metal_ensure_panel_json(){
   "cert_fullchain": "$(ansgo_json_escape "$CERT_FILE")",
   "cert_privkey": "$(ansgo_json_escape "$KEY_FILE")",
   "dynu_api_key": "$(ansgo_json_escape "$DYNU_KEY")",
-  "dynu_client_id": "$(ansgo_json_escape "$DYNU_CID")",
-  "dynu_secret": "$(ansgo_json_escape "$DYNU_SECRET")",
   "acme_email": "$(ansgo_json_escape "$EMAIL")",
   "db_path": "/etc/ansgo/sessions.db",
   "server_ip": "${ip_json}",
@@ -773,8 +764,6 @@ NAIVE_PORT=${NAIVE_PORT}
 DISGUISE_PANEL=${DISGUISE_PANEL}
 DISGUISE_NAIVE=${DISGUISE_NAIVE}
 DYNU_API_KEY=${DYNU_KEY}
-DYNU_CLIENT_ID=${DYNU_CID}
-DYNU_SECRET=${DYNU_SECRET}
 CERT_MODE=${CERT_MODE}
 CERT_FULLCHAIN=${CERT_FILE}
 CERT_PRIVKEY=${KEY_FILE}
@@ -1156,6 +1145,13 @@ do_docker_deploy(){
 
   cp "$WORK/docker-compose.yml" "$DIR/docker-compose.yml" || exit 1
 
+  # Docker 容器使用 host 网络，直接共享宿主机 TCP/BBR 协议栈；同步在宿主机应用低延迟网络调优（保留用户手改项）
+  if [ -w /etc/sysctl.d ]; then
+    if dl "$RAW/ansgo-limits" "$WORK/ansgo-limits" 2>/dev/null && bash -n "$WORK/ansgo-limits" 2>/dev/null; then
+      bash "$WORK/ansgo-limits" tune >/dev/null 2>&1 || true
+    fi
+  fi
+
   # ---- v1.5.36: 按宿主内存收紧容器资源约束 ----
   #   模板默认 mem_limit=512m / memswap_limit=768m（适配 >1G 宿主）。
   #   小内存宿主（≤1G）若无限制，泄漏/失控会拖垮整机（用户实测 464M VPS 长跑卡死
@@ -1431,12 +1427,9 @@ if [ "$CERT_MODE" = "manual" ]; then
   if [ -z "$KEY_FILE" ];  then ask_req "私钥文件完整路径（privkey）"; KEY_FILE="$ASK_VAL"; fi
   inf "证书来源：手动模式（跳过 Dynu / acme 签发）"
 elif [ "$CERT_MODE" = "acme" ]; then
-  # acme 模式：需要 Dynu 凭证。Sentinel 修复：缺 API Key 且无完整 OAuth 对时明确中止——
-  #   裸金属没有自签占位证书路径，无凭证签发必败且面板 TLS 全挂，不允许静默继续。
-  #   交互：API Key 必填（推荐），留空则要求完整 OAuth Client ID+Secret（兼容旧部署）。
-  #   CLI：--dynu-key 或 --dynu-client-id + --dynu-secret（完整对）。
-  if [ -z "$DYNU_KEY" ] && [ -z "$DYNU_CID" ] && [ -z "$DYNU_SECRET" ]; then
-    inf "acme 自动签发需要 Dynu API Key；已有完整 OAuth Client ID + Secret 的部署请用参数传入"
+  # acme 模式：需要 Dynu API Key。缺少时明确中止，避免无证书导致面板 TLS 启动失败。
+  if [ -z "$DYNU_KEY" ]; then
+    inf "acme 自动签发需要 Dynu API Key（Dynu 控制台 -> API Credentials）"
     ask_req "Dynu API Key（必填）"; DYNU_KEY="$ASK_VAL"
   fi
 fi
@@ -1494,7 +1487,7 @@ printf "  Naive伪装  : %s\n" "$DISGUISE_NAIVE"
 if [ "$CERT_MODE" = "manual" ]; then
   printf "  证书来源    : 手动（%s）\n" "$CERT_FILE"
 else
-  printf "  证书来源    : acme（Dynu %s）\n" "$([ -n "$DYNU_KEY" ] && echo "API Key 已配置" || echo "OAuth 已配置")"
+  printf "  证书来源    : acme（Dynu API Key 已配置）\n"
 fi
 printf "  面板模式    : %s\n" "$([ "$DOCKER" = 1 ] && echo Docker || echo 裸金属)"
 [ "$NO_CADDY" = 1 ] && printf "  caddy       : 跳过（--no-caddy，不监听 80/443，让现有 web 服务器接管）\n"
@@ -1657,12 +1650,12 @@ if [ "$CERT_MODE" = "manual" ]; then
   # 不复制到 /etc/ssl/ansgo，保留用户原位置；续期由用户自行管理
   echo "SUCCESS manual-mode (cert=$CERT_FILE key=$KEY_FILE)" > /etc/ansgo-cert.status
 else
-  hr "4/8 签发 Let's Encrypt 证书（DNS-01，A 默认 / B 降级）"
+  hr "4/8 签发 Let's Encrypt 证书（Dynu API Key DNS-01）"
   # acme.sh 来源：优先本仓库 vendored 快照，回退官方
   ACME_TARBALL=""
   if dl "$REL/$VER/acme.sh-master.tar.gz" "$WORK/acme.tar.gz" 2>/dev/null; then ACME_TARBALL="$WORK/acme.tar.gz"; log "使用本仓库 vendored acme.sh"; fi
   export DOMAIN EMAIL ACME_TARBALL
-  export DYNU_API_KEY="$DYNU_KEY" DYNU_CLIENT_ID="$DYNU_CID" DYNU_SECRET="$DYNU_SECRET"
+  export DYNU_API_KEY="$DYNU_KEY"
   # v1.5.36: 先清掉旧 status 文件再启动签发。轮询以「文件出现」为完成信号，
   #   旧部署残留的 SUCCESS/FAILED 会让首次轮询立即误判（假成功/假失败）。
   #   ansgo-cert-issue.sh 开头也会自清（双保险，防旧版脚本被复用）。

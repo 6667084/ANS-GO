@@ -17,11 +17,9 @@ func TestCertConfig_GetExposesDynuStateOnly(t *testing.T) {
 	defer srv.Close()
 	defer db.Close()
 
-	// 预置：直接写一份带 Dynu 凭证的配置
+	// 预置：直接写一份带 Dynu API Key 的配置
 	c := configGet()
 	c.DynuAPIKey = "SECRET_API_KEY_VALUE"
-	c.DynuClientID = "SECRET_CID"
-	c.DynuSecret = "SECRET_SECRET"
 	if err := configSet(c); err != nil {
 		t.Fatalf("configSet: %v", err)
 	}
@@ -47,17 +45,15 @@ func TestCertConfig_GetExposesDynuStateOnly(t *testing.T) {
 	if dynu["has_api_key"] != true {
 		t.Errorf("has_api_key 应为 true，实际: %v", dynu["has_api_key"])
 	}
-	if dynu["has_oauth"] != true {
-		t.Errorf("has_oauth 应为 true，实际: %v", dynu["has_oauth"])
+	if _, exists := dynu["has_oauth"]; exists {
+		t.Errorf("已清理 OAuth2 备用认证，响应不应再包含 has_oauth: %v", dynu)
 	}
 
 	// 关键安全断言：整个响应体不得包含任何明文凭证
 	raw, _ := json.Marshal(got)
 	bodyStr := string(raw)
-	for _, secret := range []string{"SECRET_API_KEY_VALUE", "SECRET_CID", "SECRET_SECRET"} {
-		if strings.Contains(bodyStr, secret) {
-			t.Errorf("安全违规：GET cert/config 响应包含明文凭证 %q\n%s", secret, bodyStr)
-		}
+	if strings.Contains(bodyStr, "SECRET_API_KEY_VALUE") {
+		t.Errorf("安全违规：GET cert/config 响应包含明文凭证\n%s", bodyStr)
 	}
 }
 
@@ -140,8 +136,6 @@ func TestCertIssue_RejectsWhenNoDynu(t *testing.T) {
 	c := configGet()
 	c.CertMode = "acme"
 	c.DynuAPIKey = ""
-	c.DynuClientID = ""
-	c.DynuSecret = ""
 	configSet(c)
 
 	req, _ := http.NewRequest("POST", srv.URL+"/admin/api/cert/issue", bytes.NewReader([]byte("{}")))
@@ -177,10 +171,8 @@ func TestWriteAcmeAccountConf_UpsertsKeys(t *testing.T) {
 	}
 
 	c := Config{
-		AcmeEmail:    "new@example.com",
-		DynuAPIKey:   "FRESHKEY",
-		DynuClientID: "",
-		DynuSecret:   "",
+		AcmeEmail:  "new@example.com",
+		DynuAPIKey: "FRESHKEY",
 	}
 	if err := writeAcmeAccountConf(c); err != nil {
 		t.Fatalf("writeAcmeAccountConf: %v", err)
@@ -200,9 +192,9 @@ func TestWriteAcmeAccountConf_UpsertsKeys(t *testing.T) {
 	if strings.Contains(s, "old@example.com") {
 		t.Errorf("旧邮箱未被替换（应为 new）:\n%s", s)
 	}
-	// 不应写入空字段（Client ID/Secret 为空）
-	if strings.Contains(s, "Dynu_ClientId=''") || strings.Contains(s, "Dynu_Secret=''") {
-		t.Errorf("不应写入空 Dynu 字段:\n%s", s)
+	// 已清理 OAuth2 备用字段，account.conf 不应写入它们
+	if strings.Contains(s, "Dynu_ClientId") || strings.Contains(s, "Dynu_Secret") {
+		t.Errorf("不应写入已清理的 OAuth2 字段:\n%s", s)
 	}
 }
 

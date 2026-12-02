@@ -102,79 +102,25 @@ def _ss_key(method, key):
             pass
     return None
 
-def _safe_fr_id(rid):
-    return 1 <= len(rid) <= 16 and all(c.isascii() and (c.isalnum() or c in "_-") for c in rid)
-
-def _normalize_failover_remotes(raw_list, strict):
-    if raw_list is None:
-        return []
-    if not isinstance(raw_list, list):
-        raise ValueError("failover_remotes 必须是数组")
-    if len(raw_list) > 16:
-        raise ValueError("每个落地最多配置 16 个故障转移远端地址")
-    items = []
-    used = set()
-    for raw in raw_list:
-        if not isinstance(raw, dict):
-            raise ValueError("故障转移远端项必须是对象")
-        rid = str(raw.get("id") or "").strip()
-        if _safe_fr_id(rid) and rid not in used:
-            used.add(rid)
-        else:
-            rid = ""
-        ftype = str(raw.get("type") or "ss").strip().lower()
-        if ftype not in ("ss", "socks"):
-            raise ValueError("故障转移远端协议必须为 ss 或 socks")
-        fname = str(raw.get("name") or "").strip()
-        if len(fname) > 64 or "\r" in fname or "\n" in fname:
-            raise ValueError("故障转移远端名称不得超过 64 字符且不能包含换行")
-        fhost = str(raw.get("host") or "").strip()
-        try:
-            fport = int(raw.get("port") or 0)
-        except (ValueError, TypeError):
-            fport = 0
-        fmethod = str(raw.get("method") or "2022-blake3-aes-128-gcm").strip()
-        fuser = str(raw.get("user") or "").strip()
-        fpass = str(raw.get("password") or "")
-        for v in (fhost, fmethod, fuser, fpass):
-            if len(v) > 256:
-                raise ValueError("故障转移远端每个字段不得超过 256 字符")
-        fnorm = _ss_key(fmethod, fpass) if ftype == "ss" else fpass
-        host_ok = bool(fhost) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in fhost)
-        if ftype == "socks":
-            fvalid = bool(host_ok and 1 <= fport <= 65535 and fuser and fpass and
-                          not any(c == ":" or c.isspace() for c in fuser + fpass))
-        else:
-            method_ok = bool(fmethod) and not any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in fmethod)
-            fvalid = bool(host_ok and 1 <= fport <= 65535 and method_ok and fpass and fnorm)
-        if strict and not fvalid:
-            raise ValueError("启用的落地故障转移远端配置不完整或凭证无效")
-        items.append({
-            "id": rid,
-            "name": fname,
-            "type": ftype,
-            "host": fhost,
-            "port": fport,
-            "method": fmethod if ftype == "ss" else "",
-            "user": fuser if ftype == "socks" else "",
-            "password": fnorm if fnorm is not None else fpass,
-            "_valid": fvalid,
-        })
-    nxt = 1
-    for item in items:
-        if not item["id"]:
-            while str(nxt) in used:
-                nxt += 1
-            item["id"] = str(nxt)
-            used.add(item["id"])
-            nxt += 1
-    return items
+def _normalize_failover_ids(raw_ids, legacy_fid):
+    ids = []
+    seen = set()
+    source_list = raw_ids if isinstance(raw_ids, list) and len(raw_ids) > 0 else ([legacy_fid] if legacy_fid else [])
+    for raw in source_list:
+        fid = str(raw or "").strip()
+        if not fid or fid in seen:
+            continue
+        seen.add(fid)
+        ids.append(fid)
+    if len(ids) > 16:
+        raise ValueError("每个落地最多选择 16 个兜底节点")
+    return ids
 
 def normalize_landings(source):
     # 只读规范化；schema<2 的自动启用只在旧数据迁移语义中生效。
     lands = copy.deepcopy(source.get("landings") or [])
-    if len(lands) > 32:
-        raise ValueError("落地服务最多 32 个")
+    if len(lands) > 64:
+        raise ValueError("落地服务最多 64 个")
     for L in lands:
         rtype = (L.get("remote_type") or "ss").strip().lower()
         if rtype not in ("ss", "socks"):
@@ -202,12 +148,12 @@ def normalize_landings(source):
             enabled = True
         if enabled and not valid:
             raise ValueError("启用的落地远端配置不完整或凭证无效")
-        fr_list = _normalize_failover_remotes(L.get("failover_remotes"), enabled)
+        fids = _normalize_failover_ids(L.get("failover_ids"), str(L.get("failover_id") or "").strip())
         L.update(remote_type=rtype, remote_enabled=enabled, remote_host=host,
                  remote_port=port, remote_method=method, remote_user=user,
                  remote_password=norm if norm is not None else password,
-                 failover_id=str(L.get("failover_id") or "").strip(),
-                 failover_remotes=fr_list)
+                 failover_ids=fids,
+                 failover_id=(fids[0] if fids else ""))
     return lands
 
 LANDINGS = normalize_landings(cfg)
@@ -227,17 +173,24 @@ def _landing_remote_ready(L):
     return bool(rhost and 1 <= rport <= 65535)
 
 def _make_remote_outbound(tag, rtype, rhost, rport, rmethod, ruser, rpass):
+    dial = {
+        "connect_timeout": "5s",
+        "tcp_keep_alive": "5m",
+        "tcp_keep_alive_interval": "30s",
+    }
     if rtype == "socks":
         return {
             "type": "socks", "tag": tag,
             "server": rhost, "server_port": rport,
             "username": ruser, "password": rpass,
+            **dial,
         }
     return {
         "type": "shadowsocks", "tag": tag,
         "server": rhost, "server_port": rport,
         "method": rmethod or "2022-blake3-aes-128-gcm",
         "password": rpass,
+        **dial,
     }
 
 OUTBOUND_SPECS = {}
@@ -254,13 +207,6 @@ for _L in LANDINGS:
         _L.get("remote_user", ""),
         _L.get("remote_password", ""),
     )
-    for _fr in _L.get("failover_remotes") or []:
-        if _fr.get("_valid"):
-            _ftag = f"landing-out-{_lid}-fb-{_fr['id']}"
-            OUTBOUND_SPECS[_ftag] = _make_remote_outbound(
-                _ftag, _fr["type"], _fr["host"], _fr["port"],
-                _fr["method"], _fr["user"], _fr["password"],
-            )
 
 def resolve_failover_chain(L):
     lid = str(L.get("id", ""))
@@ -269,40 +215,37 @@ def resolve_failover_chain(L):
     primary_tag = f"landing-out-{lid}"
     chain = [primary_tag]
     seen_tags = {primary_tag}
-
-    def append_inline(owner):
-        oid = str(owner.get("id", ""))
-        for fr in owner.get("failover_remotes") or []:
-            if len(chain) >= 64:
-                break
-            if fr.get("_valid"):
-                ftag = f"landing-out-{oid}-fb-{fr['id']}"
-                if ftag not in seen_tags:
-                    seen_tags.add(ftag)
-                    chain.append(ftag)
-
-    append_inline(L)
-
     visited = {lid}
-    cur = str(L.get("failover_id") or "").strip()
-    while cur and len(chain) < 64:
-        if cur == "direct":
-            if "direct" not in seen_tags:
-                seen_tags.add("direct")
-                chain.append("direct")
-            break
-        if cur in visited:
-            break
-        target = LANDING_BY_ID.get(cur)
-        if not target or not _landing_remote_ready(target):
-            break
-        visited.add(cur)
-        ttag = f"landing-out-{cur}"
-        if ttag not in seen_tags:
-            seen_tags.add(ttag)
-            chain.append(ttag)
-        append_inline(target)
-        cur = str(target.get("failover_id") or "").strip()
+    queue = []
+    hit_direct = False
+
+    def append_targets(ids):
+        nonlocal hit_direct
+        for fid in ids:
+            if len(chain) >= 64 or hit_direct:
+                return
+            if fid == "direct":
+                if "direct" not in seen_tags:
+                    seen_tags.add("direct")
+                    chain.append("direct")
+                hit_direct = True
+                return
+            if fid in visited:
+                continue
+            target = LANDING_BY_ID.get(fid)
+            if not target or not _landing_remote_ready(target):
+                continue
+            visited.add(fid)
+            ttag = f"landing-out-{fid}"
+            if ttag not in seen_tags:
+                seen_tags.add(ttag)
+                chain.append(ttag)
+                queue.append(target)
+
+    append_targets(L.get("failover_ids") or [])
+    while not hit_direct and queue and len(chain) < 64:
+        cur = queue.pop(0)
+        append_targets(cur.get("failover_ids") or [])
     return chain if len(chain) >= 2 else []
 
 def has_active_failover():
@@ -329,7 +272,7 @@ else:
     FULLCHAIN = os.path.join(cert_dir, "fullchain.pem")
     PRIVKEY = os.path.join(cert_dir, "privkey.pem")
 
-# 服务开关（面板内按需安装；无字段时默认 true 兼容旧部署）
+# 服务开关与多端口实例列表（services_schema>=1 时以 services[] 为准，兼容旧 4 字段）
 def is_on(k):
     return str(g(k, "true")).lower() == "true"
 SVC_SS = is_on("svc_ss_enabled")
@@ -341,6 +284,55 @@ SVC_NAIVE = is_on("svc_naive_enabled")
 #   false（--no-caddy 模式，v1.5.6+）：跳过 80/443 站点块，让现有 nginx 等 web 服务器接管；
 #             naive 站点仍生成（只听 naive 端口，不碰 80/443）
 CADDY_ENABLE = is_on("caddy_enable")
+
+def _valid_svc_id(sid):
+    return 1 <= len(sid) <= 32 and all(c.isascii() and (c.isalnum() or c in "_-") for c in sid)
+
+def normalize_services(source):
+    raw_svcs = source.get("services")
+    use_list = int(source.get("services_schema") or 0) >= 1 or (isinstance(raw_svcs, list) and len(raw_svcs) > 0)
+    if not use_list:
+        return [
+            {"id": "anytls", "type": "anytls", "name": "AnyTLS", "enabled": SVC_ANYTLS, "port": ANYTLS_PORT},
+            {"id": "naive", "type": "naive", "name": "NaiveProxy", "enabled": SVC_NAIVE, "port": NAIVE_PORT, "disguise": ""},
+            {"id": "ss", "type": "ss", "name": "Shadowsocks", "enabled": SVC_SS, "port": SS_PORT, "method": g("ss_method", "") or "2022-blake3-aes-128-gcm"},
+            {"id": "socks", "type": "socks", "name": "SOCKS5", "enabled": SVC_SOCKS, "port": SOCKS_PORT},
+        ]
+    if not isinstance(raw_svcs, list):
+        raise ValueError("services 必须是数组")
+    if len(raw_svcs) > 64:
+        raise ValueError("代理服务实例最多 64 个")
+    out = []
+    seen_ids = set()
+    for item in raw_svcs:
+        if not isinstance(item, dict):
+            raise ValueError("代理服务项必须是对象")
+        sid = str(item.get("id") or "").strip()
+        stype = str(item.get("type") or "").strip().lower()
+        if not _valid_svc_id(sid) or sid in seen_ids:
+            raise ValueError(f"代理服务 ID 非法或重复: {sid}")
+        if stype not in ("ss", "anytls", "socks", "naive"):
+            raise ValueError(f"不支持的代理服务类型: {stype}")
+        seen_ids.add(sid)
+        try:
+            port = int(item.get("port") or 0)
+        except (ValueError, TypeError):
+            port = 0
+        enabled = _to_bool(item.get("enabled"))
+        if enabled and not (1 <= port <= 65535):
+            raise ValueError(f"启用的代理服务 {sid} 端口非法: {port}")
+        out.append({
+            "id": sid,
+            "type": stype,
+            "name": str(item.get("name") or stype).strip() or stype,
+            "enabled": enabled,
+            "port": port,
+            "method": str(item.get("method") or "").strip(),
+            "disguise": str(item.get("disguise") or "").strip(),
+        })
+    return out
+
+SERVICES = normalize_services(cfg)
 
 # ---- 读取密钥 ----
 secrets = {}
@@ -362,9 +354,6 @@ def sec(k):
 
 need_singbox = mode in ("sing-box", "all")
 need_caddy = mode in ("caddy", "all")
-
-SS_METHOD = secrets.get("SS_METHOD") or g("ss_method", "") or os.environ.get("SS_METHOD", "") or "2022-blake3-aes-128-gcm"
-SS_KEY = secrets.get("SS_KEY", "")
 
 def normalize_ss2022_key(method, key):
     want = 0
@@ -390,22 +379,43 @@ def normalize_ss2022_key(method, key):
         return "", f"SS_KEY 长度错误；{method} 需 base64({want}字节) 密钥，当前解码后 {len(raw)} 字节。请重新生成 SS 密钥"
     return base64.b64encode(raw).decode(), ""
 
-if need_singbox and SVC_SS:
-    SS_KEY = sec("SS_KEY")
-    SS_KEY, msg = normalize_ss2022_key(SS_METHOD, SS_KEY)
-    if msg:
-        print("ansgo-genconf: " + msg, file=sys.stderr)
-        sys.exit(2)
+def svc_secret_name(svc, suffix):
+    sid, stype = svc["id"], svc["type"]
+    if sid == stype:
+        prefix = {"ss": "SS", "anytls": "ANYTLS", "socks": "SOCKS", "naive": "NAIVE"}[stype]
+        return f"{prefix}_{suffix}"
+    return f"SVC_{sid}_{suffix}"
 
-ANYTLS_PASS = sec("ANYTLS_PASS") if (need_singbox and SVC_ANYTLS) else secrets.get("ANYTLS_PASS", "")
-ANYTLS_UUID = sec("ANYTLS_UUID") if (need_singbox and SVC_ANYTLS) else secrets.get("ANYTLS_UUID", "")
-SOCKS_USER = secrets.get("SOCKS_USER", "")
-SOCKS_PASS = secrets.get("SOCKS_PASS", "")
-if need_singbox and SVC_SOCKS and (not SOCKS_USER or not SOCKS_PASS):
-    print("ansgo-genconf: SOCKS5 启用但缺少 SOCKS_USER/SOCKS_PASS（执行 ansgo-admin regen socks 生成）", file=sys.stderr)
-    sys.exit(2)
-NAIVE_USER = sec("NAIVE_USER") if (need_caddy and SVC_NAIVE) else secrets.get("NAIVE_USER", "")
-NAIVE_PASS = sec("NAIVE_PASS") if (need_caddy and SVC_NAIVE) else secrets.get("NAIVE_PASS", "")
+def svc_creds(svc):
+    stype = svc["type"]
+    if stype == "ss":
+        mk = svc_secret_name(svc, "METHOD")
+        kk = svc_secret_name(svc, "KEY")
+        method = secrets.get(mk) or svc.get("method") or (g("ss_method", "") if svc["id"] == "ss" else "") or "2022-blake3-aes-128-gcm"
+        key = sec(kk)
+        key, msg = normalize_ss2022_key(method, key)
+        if msg:
+            print(f"ansgo-genconf: [{svc['name']}] {msg}", file=sys.stderr)
+            sys.exit(2)
+        return {"method": method, "key": key}
+    if stype == "anytls":
+        return {"pass": sec(svc_secret_name(svc, "PASS")), "uuid": sec(svc_secret_name(svc, "UUID"))}
+    if stype == "socks":
+        uk, pk = svc_secret_name(svc, "USER"), svc_secret_name(svc, "PASS")
+        u, p = secrets.get(uk, ""), secrets.get(pk, "")
+        if not u or not p:
+            print(f"ansgo-genconf: SOCKS5 ({svc['name']}) 启用但缺少 {uk}/{pk}", file=sys.stderr)
+            sys.exit(2)
+        return {"user": u, "pass": p}
+    if stype == "naive":
+        u = sec(svc_secret_name(svc, "USER"))
+        p = sec(svc_secret_name(svc, "PASS"))
+        forbidden = '{}:"\'#\\$'
+        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c in forbidden for c in u + p):
+            print(f"ansgo-genconf: NaiveProxy ({svc['name']}) 凭证含非法字符，拒绝写入 Caddyfile", file=sys.stderr)
+            sys.exit(2)
+        return {"user": u, "pass": p}
+    return {}
 
 # v1.5.26: 多落地服务 anytls 凭证（启用时必需）。
 #   凭证存为 LANDING_<id>_PASS / LANDING_<id>_UUID（由 ansgo-admin regen-landing <id> 生成）。
@@ -432,14 +442,12 @@ def check_port_conflicts():
     if CADDY_ENABLE:
         add(443, ":443 伪装站")
         add(80, ":80 跳转")
-    if SVC_NAIVE:
-        add(NAIVE_PORT, "naive(caddy)")
-    if SVC_SS:
-        add(SS_PORT, "ss(sing-box)")
-    if SVC_ANYTLS:
-        add(ANYTLS_PORT, "anytls(sing-box)")
-    if SVC_SOCKS:
-        add(SOCKS_PORT, "socks(sing-box)")
+    for svc in SERVICES:
+        if not svc["enabled"]:
+            continue
+        unit = "caddy" if svc["type"] == "naive" else "sing-box"
+        label = f"{svc['type']}({unit})" if svc["id"] == svc["type"] else f"svc-{svc['id']}({svc['name']})({unit})"
+        add(svc["port"], label)
     # v1.5.26: 多落地服务端口（每个启用落地的 anytls 端口）
     for L in LANDINGS:
         if str(L.get("enabled", "false")).lower() in ("true", "1") and L.get("port"):
@@ -490,36 +498,46 @@ def write_singbox_config(config):
 
 def gen_singbox():
     inbounds = []
-    # SS inbound（按开关）
-    if SVC_SS:
-        inbounds.append({
-            "type": "shadowsocks", "tag": "ss-in",
-            "listen": "::", "listen_port": SS_PORT,
-            "method": SS_METHOD, "password": SS_KEY,
-        })
-    # AnyTLS inbound（按开关）
-    if SVC_ANYTLS:
-        inbounds.append({
-            "type": "anytls", "tag": "anytls-in",
-            "listen": "::", "listen_port": ANYTLS_PORT,
-            "users": [{"name": ANYTLS_UUID, "password": ANYTLS_PASS}],
-            "tls": {
-                "enabled": True, "server_name": DOMAIN,
-                "certificate_path": FULLCHAIN,
-                "key_path": PRIVKEY,
-            },
-        })
-
-    # SOCKS5 inbound（按开关，强制用户名/密码鉴权）
-    if SVC_SOCKS:
-        inbounds.append({
-            "type": "socks", "tag": "socks-in",
-            "listen": "::", "listen_port": SOCKS_PORT,
-            "users": [{"username": SOCKS_USER, "password": SOCKS_PASS}],
-        })
+    svc_notes = []
+    for svc in SERVICES:
+        if not svc["enabled"] or svc["type"] == "naive":
+            continue
+        stype, sid, sport = svc["type"], svc["id"], svc["port"]
+        tag = f"{stype}-in" if sid == stype else f"svc-{sid}-in"
+        creds = svc_creds(svc)
+        if stype == "ss":
+            inbounds.append({
+                "type": "shadowsocks", "tag": tag,
+                "listen": "::", "listen_port": sport,
+                "method": creds["method"], "password": creds["key"],
+            })
+        elif stype == "anytls":
+            inbounds.append({
+                "type": "anytls", "tag": tag,
+                "listen": "::", "listen_port": sport,
+                "users": [{"name": creds["uuid"], "password": creds["pass"]}],
+                "tls": {
+                    "enabled": True, "server_name": DOMAIN,
+                    "certificate_path": FULLCHAIN,
+                    "key_path": PRIVKEY,
+                },
+            })
+        elif stype == "socks":
+            inbounds.append({
+                "type": "socks", "tag": tag,
+                "listen": "::", "listen_port": sport,
+                "users": [{"username": creds["user"], "password": creds["pass"]}],
+            })
+        svc_notes.append(f"{svc['name']}({stype})={sport}")
 
     # v1.5.26 / v1.7.0: 多落地服务 inbound + outbound + 故障转移 selector + route 规则。
-    outbounds = [{"type": "direct", "tag": "direct"}]
+    outbounds = [{
+        "type": "direct",
+        "tag": "direct",
+        "connect_timeout": "5s",
+        "tcp_keep_alive": "5m",
+        "tcp_keep_alive_interval": "30s",
+    }]
     added_outbounds = {"direct"}
     rules = []
     failover_used = False
@@ -609,9 +627,7 @@ def gen_singbox():
         return
 
     write_singbox_config(config)
-    note = f"ss={SS_PORT}, anytls={ANYTLS_PORT}"
-    if SVC_SOCKS:
-        note += f", socks={SOCKS_PORT}"
+    note = ", ".join(svc_notes) if svc_notes else "no-base-svc"
     # v1.5.26: 列出每个落地服务的端口 + 出口方式
     for L in LANDINGS:
         if str(L.get("enabled", "false")).lower() not in ("true", "1"):
@@ -656,33 +672,28 @@ def gen_caddy():
     # v1.5.25：移除 order forward_proxy before ... 指令——它们对同站点块内
     #   forward_proxy + reverse_proxy 共存时无效（caddy 默认排序仍把 forward_proxy
     #   放最后），改用 route {} 块强制显式顺序（见下方 naive 站点）。
-    if CADDY_ENABLE:
-        blocks.append("{\n  admin off\n  log {\n    level error\n  }\n}\n")
-    else:
-        blocks.append("{\n  admin off\n  auto_https off\n  log {\n    level error\n  }\n}\n")
+    # 所有站点均由 acme.sh/manual 显式提供 TLS 证书并自带 :80 跳转块，始终关闭 Caddy auto_https 避免后台自动维护开销。
+    blocks.append("{\n  admin off\n  auto_https off\n  log {\n    level error\n  }\n}\n")
 
     # :443 纯反代伪装站（caddy_enable=true 时生成；--no-caddy 模式跳过让 nginx 接管）
     if CADDY_ENABLE:
         blocks.append(f"# :443 纯反代伪装站（浏览器直访命中，不提供代理）\n:443 {{\n  tls {FULLCHAIN} {PRIVKEY}\n  encode zstd gzip\n{disguise_block(DISGUISE_PANEL)}}}\n")
 
-    # :naive_port NaiveProxy + 伪装（按开关；caddy_enable 无关——naive 站点独立于 80/443）
-    # v1.5.25 关键修复：用 route {} 块包裹，强制 forward_proxy 在 reverse_proxy/file_server
-    #   之前执行。旧版用全局 order 指令，但 caddy 对同站点块内 forward_proxy+reverse_proxy
-    #   共存时的排序有坑——默认把 forward_proxy 放最后 → CONNECT 请求被 reverse_proxy
-    #   （伪装）拦截，forward_proxy 永远拿不到代理流量 → NaiveProxy 客户端「检测正常、
-    #   反代正常、但代理不能用」。route {} 块按书写顺序执行，forward_proxy 写在最前即生效。
-    #   官方 naiveproxy 示例用 file_server 不受此影响（file_server 排序天然在 forward_proxy 后），
-    #   我们用 reverse_proxy 做伪装才踩了这个坑。
-    if SVC_NAIVE:
-        # disguise 内容缩进适配 route 块（多缩进 2 空格）
-        naive_disguise = disguise_block(DISGUISE_NAIVE).replace("\n", "\n    ").rstrip()
+    # NaiveProxy 多实例站点块（每条启用的 naive 实例独立监听其端口，必须用 route {} 包裹确保 forward_proxy 先于伪装反代）
+    naive_notes = []
+    for svc in SERVICES:
+        if not svc["enabled"] or svc["type"] != "naive":
+            continue
+        creds = svc_creds(svc)
+        d_val = svc.get("disguise") or DISGUISE_NAIVE
+        naive_disguise = disguise_block(d_val).replace("\n", "\n    ").rstrip()
         blocks.append(
-            f"# :{NAIVE_PORT} NaiveProxy（forward_proxy 认证走代理，未认证走伪装）\n"
-            f":{NAIVE_PORT} {{\n"
+            f"# :{svc['port']} NaiveProxy [{svc['name']}]（forward_proxy 认证走代理，未认证走伪装）\n"
+            f":{svc['port']} {{\n"
             f"  tls {FULLCHAIN} {PRIVKEY}\n"
             f"  route {{\n"
             f"    forward_proxy {{\n"
-            f"      basic_auth {NAIVE_USER} {NAIVE_PASS}\n"
+            f"      basic_auth {creds['user']} {creds['pass']}\n"
             f"      hide_ip\n"
             f"      hide_via\n"
             f"      probe_resistance\n"
@@ -691,7 +702,7 @@ def gen_caddy():
             f"  }}\n"
             f"}}\n"
         )
-
+        naive_notes.append(f":{svc['port']}({svc['name']})伪装={d_val}")
 
     # :80 重定向（caddy_enable=true 时生成；--no-caddy 模式跳过）
     if CADDY_ENABLE:
@@ -700,8 +711,8 @@ def gen_caddy():
     stage_config(rooted("/etc/caddy/Caddyfile"), "\n".join(blocks),
                  (rooted("/usr/local/bin/caddy"), ["validate", "--config", "{config}", "--adapter", "caddyfile"]))
     note = f":443 纯伪装={DISGUISE_PANEL}" if CADDY_ENABLE else "caddy_enable=false（跳过 80/443，nginx 等接管）"
-    if SVC_NAIVE:
-        note += f", :{NAIVE_PORT} naive伪装={DISGUISE_NAIVE}"
+    if naive_notes:
+        note += ", " + ", ".join(naive_notes)
     suffix = ", :80->https 跳转" if CADDY_ENABLE else ""
     print(f"已生成 /etc/caddy/Caddyfile ({note}{suffix})")
 

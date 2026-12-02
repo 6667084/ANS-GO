@@ -61,109 +61,55 @@ func (l *LandingService) syncRemoteMirror() {
 	}
 }
 
-const maxFailoverRemotes = 16
+const (
+	maxLandings    = 64
+	maxFailoverIDs = 16
+)
 
-func isSafeFailoverRemoteID(id string) bool {
-	if len(id) == 0 || len(id) > 16 {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
-
-// normalizeFailoverRemotes 按两遍扫描确定性分配唯一 ID，与 ansgo-genconf 算法完全一致。
-func normalizeFailoverRemotes(list []FailoverRemote) []FailoverRemote {
-	if len(list) == 0 {
+func normalizeFailoverIDs(ids []string) []string {
+	if len(ids) == 0 {
 		return nil
 	}
-	out := make([]FailoverRemote, len(list))
-	used := make(map[string]bool, len(list))
-	for i, r := range list {
-		r.ID = strings.TrimSpace(r.ID)
-		r.Name = strings.TrimSpace(r.Name)
-		r.Type = strings.ToLower(strings.TrimSpace(r.Type))
-		if r.Type == "" {
-			r.Type = "ss"
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
 		}
-		r.Host = strings.TrimSpace(r.Host)
-		r.Method = strings.TrimSpace(r.Method)
-		r.User = strings.TrimSpace(r.User)
-		if isSafeFailoverRemoteID(r.ID) && !used[r.ID] {
-			used[r.ID] = true
-		} else {
-			r.ID = ""
-		}
-		out[i] = r
+		seen[id] = true
+		out = append(out, id)
 	}
-	next := 1
-	for i := range out {
-		if out[i].ID == "" {
-			for used[strconv.Itoa(next)] {
-				next++
-			}
-			out[i].ID = strconv.Itoa(next)
-			used[out[i].ID] = true
-			next++
-		}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
 
-func validateFailoverRemote(fr *FailoverRemote, idx int, strict bool) string {
-	label := fmt.Sprintf("转移节点 #%d", idx+1)
-	if fr.Name != "" {
-		label = fmt.Sprintf("转移节点「%s」", fr.Name)
+func effectiveFailoverIDs(l LandingService) []string {
+	if len(l.FailoverIDs) > 0 {
+		return normalizeFailoverIDs(l.FailoverIDs)
 	}
-	if fr.Type != "ss" && fr.Type != "socks" {
-		return label + " 协议必须为 ss 或 socks"
+	if fid := strings.TrimSpace(l.FailoverID); fid != "" {
+		return []string{fid}
 	}
-	if utf8.RuneCountInString(fr.Name) > 64 || strings.ContainsAny(fr.Name, "\r\n") {
-		return label + " 名称不得超过 64 字符且不能包含换行"
+	return nil
+}
+
+func truncateRunes(s string, maxLen int) string {
+	if maxLen <= 0 || utf8.RuneCountInString(s) <= maxLen {
+		return s
 	}
-	for _, s := range []string{fr.Host, fr.Method, fr.User, fr.Password} {
-		if utf8.RuneCountInString(s) > 256 {
-			return label + " 每个字段不得超过 256 字符"
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n >= maxLen {
+			break
 		}
+		b.WriteRune(r)
+		n++
 	}
-	if !strict {
-		return ""
-	}
-	if fr.Host == "" || hasControlOrSpace(fr.Host) || !validPort(fr.Port) {
-		return label + " 需填写有效远端地址和 1-65535 的端口"
-	}
-	if fr.Type == "socks" {
-		if fr.User == "" || fr.Password == "" {
-			return label + "（SOCKS5）需填写用户名和密码"
-		}
-		for _, s := range []string{fr.User, fr.Password} {
-			if strings.Contains(s, ":") || strings.IndexFunc(s, unicode.IsSpace) >= 0 {
-				return label + "（SOCKS5）用户名/密码不能包含冒号或空白字符"
-			}
-		}
-		fr.Method = ""
-	} else {
-		if fr.Method == "" {
-			fr.Method = "2022-blake3-aes-128-gcm"
-		}
-		if hasControlOrSpace(fr.Method) {
-			return label + "（Shadowsocks）加密方式不能包含空白字符"
-		}
-		if fr.Password == "" {
-			return label + "（Shadowsocks）需填写密钥"
-		}
-		key, msg := normalizeSS2022Key(fr.Method, fr.Password)
-		if msg != "" {
-			return label + "：" + msg
-		}
-		fr.Password = key
-		fr.User = ""
-	}
-	return ""
+	return b.String()
 }
 
 // 兼容旧 Go 调用方的字面量；规范化不会自动启用远端或删除另一套草稿。
@@ -179,7 +125,11 @@ func normalizeLanding(l *LandingService) {
 			l.RemoteSS = RemoteSS{l.RemoteHost, l.RemotePort, l.RemoteMethod, l.RemotePassword}
 		}
 	}
-	l.FailoverRemotes = normalizeFailoverRemotes(l.FailoverRemotes)
+	if len(l.FailoverIDs) > 0 {
+		l.FailoverIDs = normalizeFailoverIDs(l.FailoverIDs)
+	} else if fid := strings.TrimSpace(l.FailoverID); fid != "" {
+		l.FailoverIDs = []string{fid}
+	}
 	l.syncRemoteMirror()
 }
 
@@ -193,13 +143,8 @@ func validateLandingRemote(l *LandingService) string {
 			return "远端每个字段不得超过 256 字符"
 		}
 	}
-	if len(l.FailoverRemotes) > maxFailoverRemotes {
-		return fmt.Sprintf("每个落地最多配置 %d 个故障转移远端地址", maxFailoverRemotes)
-	}
-	for i := range l.FailoverRemotes {
-		if msg := validateFailoverRemote(&l.FailoverRemotes[i], i, l.RemoteEnabled); msg != "" {
-			return msg
-		}
+	if len(effectiveFailoverIDs(*l)) > maxFailoverIDs {
+		return fmt.Sprintf("每个落地最多选择 %d 个兜底节点", maxFailoverIDs)
 	}
 	if !l.RemoteEnabled {
 		return ""
@@ -233,16 +178,50 @@ func validateLandingRemote(l *LandingService) string {
 	return ""
 }
 
-func migrateLandings(c *Config) bool {
+func pickSplitLandingPort(used map[int]bool) int {
+	const minPort, maxPort = 10000, 65535
+	span := big.NewInt(maxPort - minPort + 1)
+	for i := 0; i < 64; i++ {
+		n, err := rand.Int(rand.Reader, span)
+		if err != nil {
+			break
+		}
+		p := minPort + int(n.Int64())
+		if !used[p] {
+			used[p] = true
+			return p
+		}
+	}
+	for p := 20000; p <= maxPort; p++ {
+		if !used[p] {
+			used[p] = true
+			return p
+		}
+	}
+	for p := minPort; p < 20000; p++ {
+		if !used[p] {
+			used[p] = true
+			return p
+		}
+	}
+	return 23461
+}
+
+// migrateLandingsWithSplit 执行幂等落地 schema 迁移：
+//   - schema < 2：双草稿规范化与历史远端自动启用；
+//   - schema < 3（或残留 failover_remotes/failover_id）：将旧版内联 failover_remotes[]
+//     自动拆分为独立的纯备用落地服务（enabled=false，自动去重、分配不冲突端口），
+//     并按原优先级合并写入 failover_ids[]。返回 (是否发生变化, 新拆分的落地 ID 列表)。
+func migrateLandingsWithSplit(c *Config) (bool, []string) {
 	if c == nil {
-		return false
+		return false, nil
 	}
 	before, _ := json.Marshal(c)
-	legacy := c.LandingsSchema < 2
+	legacyV1 := c.LandingsSchema < 2
 	for i := range c.Landings {
 		l := &c.Landings[i]
 		normalizeLanding(l)
-		if legacy && !l.RemoteEnabled {
+		if legacyV1 && !l.RemoteEnabled {
 			trial := *l
 			trial.RemoteEnabled = true
 			if validateLandingRemote(&trial) == "" {
@@ -256,9 +235,141 @@ func migrateLandings(c *Config) bool {
 	if c.LandingNextID < 1 {
 		c.LandingNextID = 1
 	}
-	c.LandingsSchema = 2
+
+	usedPorts := map[int]bool{22: true, 80: true, 443: true}
+	for _, p := range []int{c.PanelPort, c.SSPort, c.AnyTLSPort, c.SocksPort, c.NaivePort, c.SingBoxAPIPort} {
+		if p > 0 {
+			usedPorts[p] = true
+		}
+	}
+	for _, s := range c.Services {
+		if s.Port > 0 {
+			usedPorts[s.Port] = true
+		}
+	}
+	for _, l := range c.Landings {
+		if l.Port > 0 {
+			usedPorts[l.Port] = true
+		}
+	}
+
+	var splitIDs []string
+	splitByFingerprint := map[string]string{}
+	origLen := len(c.Landings)
+	for i := 0; i < origLen; i++ {
+		l := c.Landings[i]
+		if c.LandingsSchema >= 3 && len(l.FailoverRemotes) == 0 && strings.TrimSpace(l.FailoverID) == "" {
+			continue
+		}
+		merged := make([]string, 0, len(l.FailoverRemotes)+len(l.FailoverIDs)+1)
+		seen := map[string]bool{}
+		addMerged := func(fid string) {
+			fid = strings.TrimSpace(fid)
+			if fid == "" || fid == l.ID || seen[fid] || len(merged) >= maxFailoverIDs {
+				return
+			}
+			seen[fid] = true
+			merged = append(merged, fid)
+		}
+
+		for idx, fr := range l.FailoverRemotes {
+			ftype := strings.ToLower(strings.TrimSpace(fr.Type))
+			if ftype != "socks" {
+				ftype = "ss"
+			}
+			fhost := strings.TrimSpace(fr.Host)
+			fport := fr.Port
+			fmethod := strings.TrimSpace(fr.Method)
+			fuser := strings.TrimSpace(fr.User)
+			fpass := fr.Password
+			if fhost == "" && fport <= 0 && fpass == "" && fuser == "" {
+				continue
+			}
+			if ftype == "ss" {
+				if fmethod == "" {
+					fmethod = "2022-blake3-aes-128-gcm"
+				}
+				if norm, msg := normalizeSS2022Key(fmethod, fpass); msg == "" {
+					fpass = norm
+				}
+				fuser = ""
+			} else {
+				fmethod = ""
+			}
+			fp := fmt.Sprintf("%s|%s|%d|%s|%s|%s", ftype, fhost, fport, fmethod, fuser, fpass)
+			if existingID, ok := splitByFingerprint[fp]; ok {
+				for _, item := range c.Landings {
+					if item.ID == existingID && item.RemoteEnabled {
+						addMerged(existingID)
+						break
+					}
+				}
+				continue
+			}
+
+			newID := strconv.Itoa(c.LandingNextID)
+			c.LandingNextID++
+			baseName := strings.TrimSpace(l.Name)
+			if baseName == "" {
+				baseName = "落地 #" + l.ID
+			}
+			name := strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(fr.Name), "\r", ""), "\n", "")
+			if name == "" {
+				name = fmt.Sprintf("%s-备%d", baseName, idx+1)
+			}
+			name = truncateRunes(name, 64)
+			nl := LandingService{
+				ID:         newID,
+				Name:       name,
+				Enabled:    false,
+				Port:       pickSplitLandingPort(usedPorts),
+				RemoteType: ftype,
+			}
+			if ftype == "socks" {
+				nl.RemoteSocks = RemoteSocks{Host: fhost, Port: fport, User: fuser, Password: fpass}
+			} else {
+				nl.RemoteSS = RemoteSS{Host: fhost, Port: fport, Method: fmethod, Password: fpass}
+			}
+			trial := nl
+			trial.RemoteEnabled = true
+			if validateLandingRemote(&trial) == "" {
+				nl = trial
+			} else {
+				nl.RemoteEnabled = false
+				nl.syncRemoteMirror()
+			}
+			c.Landings = append(c.Landings, nl)
+			splitByFingerprint[fp] = newID
+			splitIDs = append(splitIDs, newID)
+			if nl.RemoteEnabled {
+				addMerged(newID)
+			}
+		}
+
+		for _, fid := range l.FailoverIDs {
+			addMerged(fid)
+		}
+		if fid := strings.TrimSpace(l.FailoverID); fid != "" {
+			addMerged(fid)
+		}
+
+		if len(merged) == 0 {
+			c.Landings[i].FailoverIDs = nil
+		} else {
+			c.Landings[i].FailoverIDs = merged
+		}
+		c.Landings[i].FailoverID = ""
+		c.Landings[i].FailoverRemotes = nil
+	}
+
+	c.LandingsSchema = 3
 	after, _ := json.Marshal(c)
-	return string(before) != string(after)
+	return string(before) != string(after), splitIDs
+}
+
+func migrateLandings(c *Config) bool {
+	changed, _ := migrateLandingsWithSplit(c)
+	return changed
 }
 
 type remoteSSPatch struct {
@@ -274,22 +385,22 @@ type remoteSocksPatch struct {
 	Password *string `json:"password"`
 }
 type landingPatch struct {
-	ID              string            `json:"id"`
-	Name            *string           `json:"name"`
-	Port            *int              `json:"port"`
-	Enabled         *bool             `json:"enabled"`
-	Password        *string           `json:"password"`
-	RemoteEnabled   *bool             `json:"remote_enabled"`
-	RemoteType      *string           `json:"remote_type"`
-	FailoverID      *string           `json:"failover_id"`
-	FailoverRemotes *[]FailoverRemote `json:"failover_remotes"`
-	SS              *remoteSSPatch    `json:"remote_ss"`
-	Socks           *remoteSocksPatch `json:"remote_socks"`
-	Host            *string           `json:"remote_host"`
-	RemotePort      *int              `json:"remote_port"`
-	Method          *string           `json:"remote_method"`
-	RemotePassword  *string           `json:"remote_password"`
-	User            *string           `json:"remote_user"`
+	ID             string            `json:"id"`
+	Name           *string           `json:"name"`
+	Port           *int              `json:"port"`
+	Enabled        *bool             `json:"enabled"`
+	Password       *string           `json:"password"`
+	RemoteEnabled  *bool             `json:"remote_enabled"`
+	RemoteType     *string           `json:"remote_type"`
+	FailoverIDs    *[]string         `json:"failover_ids"`
+	FailoverID     *string           `json:"failover_id"`
+	SS             *remoteSSPatch    `json:"remote_ss"`
+	Socks          *remoteSocksPatch `json:"remote_socks"`
+	Host           *string           `json:"remote_host"`
+	RemotePort     *int              `json:"remote_port"`
+	Method         *string           `json:"remote_method"`
+	RemotePassword *string           `json:"remote_password"`
+	User           *string           `json:"remote_user"`
 }
 
 func (p landingPatch) apply(l *LandingService) string {
@@ -309,12 +420,19 @@ func (p landingPatch) apply(l *LandingService) string {
 	if p.RemoteType != nil {
 		l.RemoteType = *p.RemoteType
 	}
-	if p.FailoverID != nil {
-		l.FailoverID = strings.TrimSpace(*p.FailoverID)
+	if p.FailoverIDs != nil {
+		l.FailoverIDs = normalizeFailoverIDs(*p.FailoverIDs)
+		l.FailoverID = ""
+	} else if p.FailoverID != nil {
+		fid := strings.TrimSpace(*p.FailoverID)
+		if fid == "" {
+			l.FailoverIDs = nil
+		} else {
+			l.FailoverIDs = []string{fid}
+		}
+		l.FailoverID = ""
 	}
-	if p.FailoverRemotes != nil {
-		l.FailoverRemotes = normalizeFailoverRemotes(*p.FailoverRemotes)
-	}
+	l.FailoverRemotes = nil
 	if l.RemoteType != "ss" && l.RemoteType != "socks" {
 		return "remote_type 必须为 ss 或 socks"
 	}
@@ -395,29 +513,34 @@ func validateAllLandingsFailover(c Config) string {
 		byID[item.ID] = item
 	}
 	for _, l := range c.Landings {
-		fid := strings.TrimSpace(l.FailoverID)
-		if fid == "" {
+		fids := effectiveFailoverIDs(l)
+		if len(fids) == 0 {
 			continue
 		}
-		if fid == l.ID {
-			return fmt.Sprintf("落地「%s」的故障转移目标不能指向自身", l.Name)
+		if len(fids) > maxFailoverIDs {
+			return fmt.Sprintf("落地「%s」最多选择 %d 个兜底节点", l.Name, maxFailoverIDs)
 		}
-		if fid == "direct" {
-			continue
-		}
-		if !l.RemoteEnabled {
-			continue
-		}
-		target, ok := byID[fid]
-		if !ok {
-			return fmt.Sprintf("落地「%s」指定的故障转移备节点 #%s 不存在", l.Name, fid)
-		}
-		if !target.RemoteEnabled {
-			return fmt.Sprintf("落地「%s」的故障转移备节点「%s」未启用远端出口，请先为备节点配置并启用远端出口（或先解除关联）", l.Name, target.Name)
-		}
-		trial := target
-		if msg := validateLandingRemote(&trial); msg != "" {
-			return fmt.Sprintf("落地「%s」的故障转移备节点「%s」远端配置无效：%s", l.Name, target.Name, msg)
+		for _, fid := range fids {
+			if fid == l.ID {
+				return fmt.Sprintf("落地「%s」的故障转移目标不能指向自身", l.Name)
+			}
+			if fid == "direct" {
+				continue
+			}
+			if !l.RemoteEnabled {
+				continue
+			}
+			target, ok := byID[fid]
+			if !ok {
+				return fmt.Sprintf("落地「%s」指定的故障转移备节点 #%s 不存在", l.Name, fid)
+			}
+			if !target.RemoteEnabled {
+				return fmt.Sprintf("落地「%s」的故障转移备节点「%s」未启用远端出口，请先为备节点配置并启用远端出口（或先解除关联）", l.Name, target.Name)
+			}
+			trial := target
+			if msg := validateLandingRemote(&trial); msg != "" {
+				return fmt.Sprintf("落地「%s」的故障转移备节点「%s」远端配置无效：%s", l.Name, target.Name, msg)
+			}
 		}
 	}
 	return ""
@@ -448,7 +571,12 @@ func (s fileSnapshot) restore() error {
 }
 
 func needSingBox(c Config) bool {
-	return c.SvcSSEnabled == "true" || c.SvcAnyTLSEnabled == "true" || c.SvcSocksEnabled == "true" || len(enabledLandings(c)) > 0
+	for _, s := range effectiveServices(c) {
+		if s.Enabled && (s.Type == "ss" || s.Type == "anytls" || s.Type == "socks") {
+			return true
+		}
+	}
+	return len(enabledLandings(c)) > 0
 }
 
 func applySingBoxState(need bool) (string, error) {
@@ -558,6 +686,11 @@ func pickAvailableLandingPort(c Config) (int, error) {
 			used[p] = true
 		}
 	}
+	for _, s := range effectiveServices(c) {
+		if s.Port > 0 {
+			used[s.Port] = true
+		}
+	}
 	for _, l := range c.Landings {
 		if l.Port > 0 {
 			used[l.Port] = true
@@ -601,11 +734,21 @@ func landingUpdateHandler(w http.ResponseWriter, r *http.Request) { landingMutat
 func landingDeleteHandler(w http.ResponseWriter, r *http.Request) { landingMutation(w, r, "delete") }
 func landingRegenHandler(w http.ResponseWriter, r *http.Request)  { landingMutation(w, r, "regen") }
 
+func landingReferencesTarget(l LandingService, targetID string) bool {
+	if !l.RemoteEnabled {
+		return false
+	}
+	for _, fid := range effectiveFailoverIDs(l) {
+		if fid == targetID {
+			return true
+		}
+	}
+	return false
+}
+
 func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
-	configChangeMu.Lock()
-	defer configChangeMu.Unlock()
-	c := configGet()
 	if action == "create" && r.Method == "GET" {
+		c := configGet()
 		out := []map[string]any{}
 		for _, l := range c.Landings {
 			out = append(out, landingToMapForConfig(c, l))
@@ -617,12 +760,15 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		jerr(w, 405, "方法不允许")
 		return
 	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
+	c := configGet()
 	var p landingPatch
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		jerr(w, 400, "请求格式错误")
 		return
 	}
-	migrateLandings(&c)
+	_, splitIDs := migrateLandingsWithSplit(&c)
 	idx := -1
 	for i := range c.Landings {
 		if c.Landings[i].ID == p.ID {
@@ -631,9 +777,22 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}
 	}
 	secretChange := func() error { return nil }
+	if len(splitIDs) > 0 {
+		idsCopy := append([]string{}, splitIDs...)
+		secretChange = func() error {
+			for _, id := range idsCopy {
+				if _, _, found := readLandingSecrets(id); !found {
+					if err := generateLandingSecrets(id); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+	}
 	if action == "create" {
-		if len(c.Landings) >= 32 {
-			jerr(w, 400, "落地服务最多 32 个")
+		if len(c.Landings) >= maxLandings {
+			jerr(w, 400, fmt.Sprintf("落地服务最多 %d 个", maxLandings))
 			return
 		}
 		if p.Port == nil || *p.Port == 0 {
@@ -660,7 +819,13 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		c.LandingNextID++
 		c.Landings = append(c.Landings, l)
 		idx = len(c.Landings) - 1
-		secretChange = func() error { return generateLandingSecretsWithPassword(l.ID, customPass) }
+		prev := secretChange
+		secretChange = func() error {
+			if err := prev(); err != nil {
+				return err
+			}
+			return generateLandingSecretsWithPassword(l.ID, customPass)
+		}
 	} else {
 		if idx < 0 {
 			jerr(w, 404, "未找到落地服务")
@@ -673,19 +838,38 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 				return
 			}
 			if p.Password != nil {
-				secretChange = func() error { return setLandingPassword(p.ID, *p.Password) }
+				prev := secretChange
+				pw := *p.Password
+				secretChange = func() error {
+					if err := prev(); err != nil {
+						return err
+					}
+					return setLandingPassword(p.ID, pw)
+				}
 			}
 		case "delete":
 			for _, other := range c.Landings {
-				if other.ID != p.ID && other.RemoteEnabled && strings.TrimSpace(other.FailoverID) == p.ID {
+				if other.ID != p.ID && landingReferencesTarget(other, p.ID) {
 					jerr(w, 400, fmt.Sprintf("该落地正被「%s」设为故障转移备节点，请先修改「%s」的故障转移设置", other.Name, other.Name))
 					return
 				}
 			}
 			c.Landings = append(c.Landings[:idx], c.Landings[idx+1:]...)
-			secretChange = func() error { return removeSecretsByPrefix("LANDING_" + p.ID + "_") }
+			prev := secretChange
+			secretChange = func() error {
+				if err := prev(); err != nil {
+					return err
+				}
+				return removeSecretsByPrefix("LANDING_" + p.ID + "_")
+			}
 		case "regen":
-			secretChange = func() error { return generateLandingSecrets(p.ID) }
+			prev := secretChange
+			secretChange = func() error {
+				if err := prev(); err != nil {
+					return err
+				}
+				return generateLandingSecrets(p.ID)
+			}
 		}
 	}
 	if msg := validateAllLandingsFailover(c); msg != "" {

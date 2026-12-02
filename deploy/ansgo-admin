@@ -364,19 +364,56 @@ np = secs.get("NAIVE_PASS", "")
 
 print("=== 客户端连接 URI ===")
 idx = 1
-if on("svc_ss_enabled", "true") and ssk:
-    ui = b64u(f"{method}:{ssk}")
-    print(f"[{idx}] Shadowsocks : ss://{ui}@{host}:{ssp}#{node_fragment('SS')}")
-    idx += 1
-if on("svc_anytls_enabled", "true") and atp_pass:
-    print(f"[{idx}] AnyTLS      : anytls://{urllib.parse.quote(atp_pass, safe='')}@{host}:{atp}/?sni={domain}#{node_fragment('AT')}")
-    idx += 1
-if on("svc_socks_enabled", "false") and su and sp:
-    print(f"[{idx}] SOCKS5      : socks5://{urllib.parse.quote(su, safe='')}:{urllib.parse.quote(sp, safe='')}@{host}:{sop}#{node_fragment('SK')}")
-    idx += 1
-if on("svc_naive_enabled", "true") and nu and np:
-    print(f"[{idx}] NaiveProxy  : naive+https://{urllib.parse.quote(nu, safe='')}:{urllib.parse.quote(np, safe='')}@{domain}:{nvp}#{node_fragment('NV')}")
-    idx += 1
+raw_svcs = cfg.get("services")
+use_svcs = int(cfg.get("services_schema") or 0) >= 1 or (isinstance(raw_svcs, list) and len(raw_svcs) > 0)
+if use_svcs:
+    svc_items = raw_svcs or []
+else:
+    svc_items = [
+        {"id": "ss", "type": "ss", "name": "Shadowsocks", "enabled": on("svc_ss_enabled", "true"), "port": ssp, "method": method},
+        {"id": "anytls", "type": "anytls", "name": "AnyTLS", "enabled": on("svc_anytls_enabled", "true"), "port": atp},
+        {"id": "socks", "type": "socks", "name": "SOCKS5", "enabled": on("svc_socks_enabled", "false"), "port": sop},
+        {"id": "naive", "type": "naive", "name": "NaiveProxy", "enabled": on("svc_naive_enabled", "true"), "port": nvp},
+    ]
+proto_short = {"ss": "SS", "anytls": "AT", "socks": "SK", "naive": "NV"}
+proto_prefix = {"ss": "SS", "anytls": "ANYTLS", "socks": "SOCKS", "naive": "NAIVE"}
+for s in svc_items:
+    if not isinstance(s, dict) or str(s.get("enabled", "false")).strip().lower() not in ("true", "1"):
+        continue
+    sid = str(s.get("id", "")).strip()
+    stype = str(s.get("type", "")).strip().lower()
+    sname = str(s.get("name") or stype).strip() or stype
+    sport = s.get("port", 0)
+    if not sid or stype not in proto_short or not sport:
+        continue
+    is_def = (sid == stype)
+    def ssec(suffix):
+        k = f"{proto_prefix[stype]}_{suffix}" if is_def else f"SVC_{sid}_{suffix}"
+        return secs.get(k, "")
+    suffix = proto_short[stype] if is_def else f"{proto_short[stype]}-{sanitize_landing_name(sname, sid)}"
+    frag = node_fragment(suffix)
+    if stype == "ss":
+        sm = ssec("METHOD") or s.get("method") or method
+        sk = ssec("KEY")
+        if sk:
+            ui = b64u(f"{sm}:{sk}")
+            print(f"[{idx}] {sname:<11} : ss://{ui}@{host}:{sport}#{frag}")
+            idx += 1
+    elif stype == "anytls":
+        ap = ssec("PASS")
+        if ap:
+            print(f"[{idx}] {sname:<11} : anytls://{urllib.parse.quote(ap, safe='')}@{host}:{sport}/?sni={domain}#{frag}")
+            idx += 1
+    elif stype == "socks":
+        u0, p0 = ssec("USER"), ssec("PASS")
+        if u0 and p0:
+            print(f"[{idx}] {sname:<11} : socks5://{urllib.parse.quote(u0, safe='')}:{urllib.parse.quote(p0, safe='')}@{host}:{sport}#{frag}")
+            idx += 1
+    elif stype == "naive":
+        u0, p0 = ssec("USER"), ssec("PASS")
+        if u0 and p0:
+            print(f"[{idx}] {sname:<11} : naive+https://{urllib.parse.quote(u0, safe='')}:{urllib.parse.quote(p0, safe='')}@{domain}:{sport}#{frag}")
+            idx += 1
 
 for L in (cfg.get("landings") or []):
     if str(L.get("enabled", "false")).strip().lower() not in ("true", "1"):
@@ -567,11 +604,11 @@ cmd_cert_renew(){ do_backup >/dev/null || return 1; warn "手动触发 acme.sh �
   tail -15 "$log"
   return "$rc"; }
 
-# cmd_cert_issue：用 panel.json 里保存的 Dynu 凭证触发一次完整签发（v1.5.27）。
-# 对应面板「证书管理」页的「🚀 立即签发证书」。适用 manual→acme 切换后或证书丢失。
+# cmd_cert_issue：用 panel.json 里保存的 Dynu API Key 触发一次完整签发。
+# 对应面板「证书管理」页的「立即签发证书」。适用 manual→acme 切换后或证书丢失。
 # 凭证从 panel.json 读出注入环境（与 install.sh / panel Go runCertIssue 同语义）。
 cmd_cert_issue(){
-  local DOMAIN="" EMAIL="" DYNU_API_KEY="" DYNU_CLIENT_ID="" DYNU_SECRET="" _cert_vars=""
+  local DOMAIN="" EMAIL="" DYNU_API_KEY="" _cert_vars=""
   _cert_vars=$(python3 - "$CONF" <<'PYCERT' 2>/dev/null
 import json, shlex, sys
 try:
@@ -582,25 +619,19 @@ for env_k, json_k in (
     ("DOMAIN", "domain"),
     ("EMAIL", "acme_email"),
     ("DYNU_API_KEY", "dynu_api_key"),
-    ("DYNU_CLIENT_ID", "dynu_client_id"),
-    ("DYNU_SECRET", "dynu_secret"),
 ):
     print(env_k + "=" + shlex.quote(str(d.get(json_k) or "")))
 PYCERT
   )
   eval "$_cert_vars"
   [ -n "$DOMAIN" ] || { err "无法从 $CONF 读取 domain"; return 1; }
-  if { [ -n "$DYNU_CLIENT_ID" ] && [ -z "$DYNU_SECRET" ]; } || { [ -z "$DYNU_CLIENT_ID" ] && [ -n "$DYNU_SECRET" ]; }; then
-    err "Dynu OAuth 凭证不完整：dynu_client_id 与 dynu_secret 必须成对配置。"
-    return 1
-  fi
-  if [ -z "$DYNU_API_KEY" ] && { [ -z "$DYNU_CLIENT_ID" ] || [ -z "$DYNU_SECRET" ]; }; then
-    err "panel.json 未配置 Dynu 凭证（dynu_api_key 或成对的 dynu_client_id+dynu_secret）。请在面板「证书管理」页填写，或编辑 $CONF 后重试。"
+  if [ -z "$DYNU_API_KEY" ]; then
+    err "panel.json 未配置 Dynu API Key（dynu_api_key）。请在面板「证书管理」页填写，或编辑 $CONF 后重试。"
     return 1
   fi
   warn "触发 Let's Encrypt DNS-01 签发（域名=$DOMAIN），约 1-3 分钟..."
   DOMAIN="$DOMAIN" EMAIL="$EMAIL" \
-    DYNU_API_KEY="$DYNU_API_KEY" DYNU_CLIENT_ID="$DYNU_CLIENT_ID" DYNU_SECRET="$DYNU_SECRET" \
+    DYNU_API_KEY="$DYNU_API_KEY" \
     bash "$ROOT/etc/ansgo-deploy/ansgo-cert-issue.sh" >/dev/null 2>&1
   local rc=$?
   tail -25 /var/log/ansgo/cert-issue.log
@@ -645,14 +676,20 @@ def add(port, name):
 if on("caddy_enable", "true"):
     add(80, ":80 跳转")
     add(443, ":443 伪装站")
-if on("svc_naive_enabled", "true"):
-    add(c.get("naive_port"), "naive")
-if on("svc_ss_enabled", "true"):
-    add(c.get("ss_port"), "ss")
-if on("svc_anytls_enabled", "true"):
-    add(c.get("anytls_port"), "anytls")
-if on("svc_socks_enabled", "false"):
-    add(c.get("socks_port"), "socks")
+svcs = c.get("services")
+if int(c.get("services_schema") or 0) >= 1 or (isinstance(svcs, list) and len(svcs) > 0):
+    for s in (svcs or []):
+        if isinstance(s, dict) and str(s.get("enabled", "false")).strip().lower() in ("true", "1") and s.get("port"):
+            add(s.get("port"), str(s.get("name") or s.get("id") or "service"))
+else:
+    if on("svc_naive_enabled", "true"):
+        add(c.get("naive_port"), "naive")
+    if on("svc_ss_enabled", "true"):
+        add(c.get("ss_port"), "ss")
+    if on("svc_anytls_enabled", "true"):
+        add(c.get("anytls_port"), "anytls")
+    if on("svc_socks_enabled", "false"):
+        add(c.get("socks_port"), "socks")
 for L in (c.get("landings") or []):
     if str(L.get("enabled", "false")).strip().lower() in ("true", "1") and L.get("port"):
         add(L.get("port"), f"landing-{L.get('id', '?')}")
@@ -795,10 +832,18 @@ def on(k, default):
     if v is None or str(v).strip() == "":
         v = default
     return str(v).strip().lower() in ("true", "1")
-if on("caddy_enable", "true") or on("svc_naive_enabled", "true"):
+def b(v):
+    return str(v).strip().lower() in ("true", "1")
+svcs = c.get("services")
+if int(c.get("services_schema") or 0) >= 1 or (isinstance(svcs, list) and len(svcs) > 0):
+    naive_on = any(isinstance(s, dict) and str(s.get("type", "")).lower() == "naive" and b(s.get("enabled", False)) for s in (svcs or []))
+    sb_svc_on = any(isinstance(s, dict) and str(s.get("type", "")).lower() in ("ss", "anytls", "socks") and b(s.get("enabled", False)) for s in (svcs or []))
+else:
+    naive_on = on("svc_naive_enabled", "true")
+    sb_svc_on = on("svc_ss_enabled", "true") or on("svc_anytls_enabled", "true") or on("svc_socks_enabled", "false")
+if on("caddy_enable", "true") or naive_on:
     print("caddy")
-if (on("svc_ss_enabled", "true") or on("svc_anytls_enabled", "true") or on("svc_socks_enabled", "false")
-        or any(str(x.get("enabled", "false")).strip().lower() in ("true", "1") for x in (c.get("landings") or []))):
+if sb_svc_on or any(b(x.get("enabled", "false")) for x in (c.get("landings") or [])):
     print("sing-box")
 print("ansgo-panel")
 PYNEED

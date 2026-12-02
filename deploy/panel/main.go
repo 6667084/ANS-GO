@@ -1,13 +1,16 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -51,11 +54,15 @@ type Config struct {
 	NaivePort          int    `json:"naive_port"`
 	DisguisePanel      string `json:"disguise_panel"`
 	DisguiseNaive      string `json:"disguise_naive"`
-	// 服务开关（面板内按需安装；"true"/"false" 字符串兼容 genconf）
-	SvcSSEnabled     string `json:"svc_ss_enabled"`
-	SvcAnyTLSEnabled string `json:"svc_anytls_enabled"`
-	SvcSocksEnabled  string `json:"svc_socks_enabled"`
-	SvcNaiveEnabled  string `json:"svc_naive_enabled"`
+	// 服务开关（面板内按需安装；"true"/"false" 字符串兼容 genconf 与旧部署）
+	SvcSSEnabled     string         `json:"svc_ss_enabled"`
+	SvcAnyTLSEnabled string         `json:"svc_anytls_enabled"`
+	SvcSocksEnabled  string         `json:"svc_socks_enabled"`
+	SvcNaiveEnabled  string         `json:"svc_naive_enabled"`
+	// 多端口代理服务实例列表（services_schema=1；支持同协议或不同协议配置多个独立端口）
+	Services       []ProxyService `json:"services,omitempty"`
+	ServicesSchema int            `json:"services_schema,omitempty"`
+	ServiceNextID  int            `json:"service_next_id,omitempty"`
 	// v1.5.10: caddy_enable=false 表示 --no-caddy 模式（caddy 不跑 80/443 伪装站）
 	//   空字符串视为 true（兼容旧部署）
 	CaddyEnable string `json:"caddy_enable"`
@@ -80,16 +87,24 @@ type Config struct {
 	CertHostFullchain string `json:"cert_host_fullchain"`
 	CertHostPrivkey   string `json:"cert_host_privkey"`
 
-	// v1.5.27：Dynu DNS-01 凭证 + acme 注册邮箱。首次以 manual 模式部署的服务器，
-	// 之后在面板切到 acme 时，之前没有地方填这些凭证 → 自动签发/续期都会失败。
-	// 这三个字段把 Dynu 凭证收进面板（凭证文件 0600 root-only，与 secrets.env 同口径），
-	// 让 manual→acme 的切换能真正完成签发；切回 manual 时也不清空（保留以便切回）。
-	// 凭证经 maskDynuSecret() 写入 acme.sh 的 account.conf，续期 cron 无需再传环境变量。
-	DynuAPIKey   string `json:"dynu_api_key"`
-	DynuClientID string `json:"dynu_client_id"`
-	DynuSecret   string `json:"dynu_secret"`
-	AcmeEmail    string `json:"acme_email"`
-	DBPath       string `json:"db_path"`
+	// Dynu DNS-01 API Key + acme 注册邮箱（0600 root-only）。
+	// 凭证写入 acme.sh 的 account.conf，续期 cron 无需再传环境变量。
+	DynuAPIKey string `json:"dynu_api_key"`
+	AcmeEmail  string `json:"acme_email"`
+	DBPath     string `json:"db_path"`
+}
+
+// ProxyService 描述单个代理服务监听实例（支持同协议多端口）。
+// 默认 4 个基础槽位沿用固定 ID（"anytls"|"naive"|"ss"|"socks"）以兼容历史 secrets.env 键名；
+// 用户新增的多端口实例使用单调递增数字 ID（"1","2",...），凭证以 SVC_<id>_* 存放。
+type ProxyService struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Name     string `json:"name"`
+	Enabled  bool   `json:"enabled"`
+	Port     int    `json:"port"`
+	Method   string `json:"method,omitempty"`
+	Disguise string `json:"disguise,omitempty"`
 }
 
 // 两套远端配置按值保存；兼容镜像只供旧调用方读取，不落盘。
@@ -105,6 +120,8 @@ type RemoteSocks struct {
 	User     string `json:"user"`
 	Password string `json:"password"`
 }
+// FailoverRemote 仅用于反序列化旧版（v1.7.1–v1.7.5）panel.json 的内联 failover_remotes，
+// 升级迁移时自动拆分为独立纯备用落地服务后不再落盘。
 type FailoverRemote struct {
 	ID       string `json:"id,omitempty"`
 	Name     string `json:"name,omitempty"`
@@ -124,6 +141,7 @@ type LandingService struct {
 	RemoteType      string           `json:"remote_type"`
 	RemoteSS        RemoteSS         `json:"remote_ss"`
 	RemoteSocks     RemoteSocks      `json:"remote_socks"`
+	FailoverIDs     []string         `json:"failover_ids,omitempty"`
 	FailoverID      string           `json:"failover_id,omitempty"`
 	FailoverRemotes []FailoverRemote `json:"failover_remotes,omitempty"`
 	RemoteHost      string           `json:"-"`
@@ -137,7 +155,7 @@ var (
 	cfg            Config
 	cfgMu          sync.RWMutex
 	db             *sql.DB
-	version        = "1.7.5"
+	version        = "1.8.0"
 	configChangeMu sync.Mutex
 	loginSlots     = make(chan struct{}, 4)
 )
@@ -386,6 +404,9 @@ func initDB(path string) error {
 		d.Close()
 		return err
 	}
+	// 开启 WAL 模式并降低单次提交 fsync 开销，减少高并发会话/通知写入延迟。
+	_, _ = d.Exec("PRAGMA journal_mode=WAL")
+	_, _ = d.Exec("PRAGMA synchronous=NORMAL")
 	db = d
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS sessions (
 		token TEXT PRIMARY KEY, ip TEXT, created INTEGER, expires INTEGER)`)
@@ -607,12 +628,26 @@ func main() {
 	if err != nil {
 		log.Fatalf("读取配置失败 %s: %v", confPath, err)
 	}
-	// schema<2 时执行一次历史自动启用迁移，之后保留用户显式开关。
-	if migrateLandings(&c) {
+	// schema 迁移：落地服务（v1->v3 自动拆分内联兜底）+ 代理服务多端口模型（services_schema=1）。
+	needSave := false
+	if migrated, newIDs := migrateLandingsWithSplit(&c); migrated {
+		for _, id := range newIDs {
+			if _, _, found := readLandingSecrets(id); !found {
+				if err := generateLandingSecrets(id); err != nil {
+					log.Fatalf("落地服务迁移生成密钥失败 (#%s): %v", id, err)
+				}
+			}
+		}
+		needSave = true
+		log.Printf("落地服务已迁移至 schema 3（自动拆分 %d 个备用落地）", len(newIDs))
+	}
+	if migrateServices(&c) {
+		needSave = true
+		log.Printf("代理服务已迁移至多端口模型（共 %d 项）", len(c.Services))
+	}
+	if needSave {
 		if err := saveConfig(c); err != nil {
-			log.Fatalf("落地服务迁移写盘失败: %v", err)
-		} else {
-			log.Println("落地服务已迁移至 schema 2")
+			log.Fatalf("配置迁移写盘失败: %v", err)
 		}
 	}
 	cfg = c
@@ -635,12 +670,13 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", rootHandler)
+	mux.Handle("/", gzipMiddleware(http.HandlerFunc(rootHandler)))
 
 	addr := fmt.Sprintf("0.0.0.0:%d", c.PanelPort)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -650,6 +686,97 @@ func main() {
 	if err := srv.ListenAndServeTLS(certFile, keyFile); err != nil {
 		log.Fatalf("TLS 服务失败: %v", err)
 	}
+}
+
+// gzipResponseWriter 按响应 Content-Type 与状态码动态决定是否启用 gzip 流式压缩，
+// 降低单文件嵌入式 SPA 与大 JSON 响应的跨国网络传输耗时。
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	decided     bool
+	useGzip     bool
+	wroteHeader bool
+}
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return w
+	},
+}
+
+func compressibleContentType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]))
+	switch ct {
+	case "text/html", "application/javascript", "text/javascript", "application/json", "text/plain", "text/css", "image/svg+xml":
+		return true
+	}
+	return false
+}
+
+func (g *gzipResponseWriter) decide(statusCode int) {
+	if g.decided {
+		return
+	}
+	g.decided = true
+	if statusCode == http.StatusNoContent || statusCode == http.StatusNotModified || statusCode < 200 {
+		return
+	}
+	if g.Header().Get("Content-Encoding") != "" {
+		return
+	}
+	if !compressibleContentType(g.Header().Get("Content-Type")) {
+		return
+	}
+	g.useGzip = true
+	g.Header().Del("Content-Length")
+	g.Header().Set("Content-Encoding", "gzip")
+	g.Header().Add("Vary", "Accept-Encoding")
+	gz := gzipWriterPool.Get().(*gzip.Writer)
+	gz.Reset(g.ResponseWriter)
+	g.gz = gz
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	g.decide(code)
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		if g.Header().Get("Content-Type") == "" {
+			g.Header().Set("Content-Type", http.DetectContentType(p))
+		}
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.useGzip && g.gz != nil {
+		return g.gz.Write(p)
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gzipResponseWriter) close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+		gzipWriterPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &gzipResponseWriter{ResponseWriter: w}
+		defer gw.close()
+		next.ServeHTTP(gw, r)
+	})
 }
 
 // cliSetPass: 哈希明文密码并写入 config.json

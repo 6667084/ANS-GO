@@ -28,8 +28,6 @@ CERT_MODE="${CERT_MODE:-acme}"
 CERT_FULLCHAIN="${CERT_FULLCHAIN:-}"
 CERT_PRIVKEY="${CERT_PRIVKEY:-}"
 DYNU_API_KEY="${DYNU_API_KEY:-}"
-DYNU_CLIENT_ID="${DYNU_CLIENT_ID:-}"
-DYNU_SECRET="${DYNU_SECRET:-}"
 
 source /usr/local/bin/ansgo-limits || exit 1
 ansgo_logs_init || exit 1
@@ -148,8 +146,6 @@ entrypoint_ensure_panel_json(){
   "cert_fullchain": "$(ansgo_json_escape "${CERT_FULLCHAIN}")",
   "cert_privkey": "$(ansgo_json_escape "${CERT_PRIVKEY}")",
   "dynu_api_key": "$(ansgo_json_escape "${DYNU_API_KEY:-}")",
-  "dynu_client_id": "$(ansgo_json_escape "${DYNU_CLIENT_ID:-}")",
-  "dynu_secret": "$(ansgo_json_escape "${DYNU_SECRET:-}")",
   "acme_email": "$(ansgo_json_escape "${EMAIL:-}")",
   "db_path": "/etc/ansgo/sessions.db",
   "server_ip": "${ip_json}",
@@ -215,8 +211,7 @@ import json,shlex,sys
 c=json.load(open(sys.argv[1]))
 values=(('DOMAIN','domain','your-domain.com'),('CERT_MODE','cert_mode','acme'),
         ('CERT_FULLCHAIN','cert_fullchain',''),('CERT_PRIVKEY','cert_privkey',''),
-        ('DYNU_API_KEY','dynu_api_key',''),('DYNU_CLIENT_ID','dynu_client_id',''),
-        ('DYNU_SECRET','dynu_secret',''),('EMAIL','acme_email',''))
+        ('DYNU_API_KEY','dynu_api_key',''),('EMAIL','acme_email',''))
 for env,key,default in values:
     print(env+'='+shlex.quote(str(c.get(key) or default)))
 PYCERT
@@ -391,7 +386,7 @@ else
   exit 1
 fi
 
-# 解析 panel.json 的服务开关（布尔/字符串兼容、缺失键默认值与 Go/ansgo-genconf 对齐）
+# 解析 panel.json 的服务开关（兼容旧 4 字段与多端口 services[] 模型）
 entrypoint_parse_services(){
   python3 - "$1" <<'PYSERV'
 import json, sys
@@ -401,13 +396,18 @@ def on(k, default):
     if v is None or str(v).strip() == '':
         v = default
     return str(v).strip().lower() in ('true', '1')
+def b(v):
+    return str(v).strip().lower() in ('true', '1')
 caddy_en = on('caddy_enable', 'true')
-naive_on = on('svc_naive_enabled', 'true')
-sb_need = (on('svc_ss_enabled', 'true')
-           or on('svc_anytls_enabled', 'true')
-           or on('svc_socks_enabled', 'false')
-           or any(str(L.get('enabled', 'false')).strip().lower() in ('true', '1')
-                  for L in (c.get('landings') or [])))
+svcs = c.get('services')
+use_svcs = int(c.get('services_schema') or 0) >= 1 or (isinstance(svcs, list) and len(svcs) > 0)
+if use_svcs:
+    naive_on = any(isinstance(s, dict) and str(s.get('type', '')).lower() == 'naive' and b(s.get('enabled', False)) for s in (svcs or []))
+    sb_svc_on = any(isinstance(s, dict) and str(s.get('type', '')).lower() in ('ss', 'anytls', 'socks') and b(s.get('enabled', False)) for s in (svcs or []))
+else:
+    naive_on = on('svc_naive_enabled', 'true')
+    sb_svc_on = on('svc_ss_enabled', 'true') or on('svc_anytls_enabled', 'true') or on('svc_socks_enabled', 'false')
+sb_need = sb_svc_on or any(b(L.get('enabled', 'false')) for L in (c.get('landings') or []))
 print("NO_CADDY_MODE=" + ("0" if caddy_en else "1"))
 print("NAIVE_ON=" + ("true" if naive_on else "false"))
 print("SB_NEED=" + ("1" if sb_need else "0"))
@@ -415,8 +415,8 @@ PYSERV
 }
 
 # v1.5.10: --no-caddy 模式 caddy 启停逻辑；v1.5.17/v1.5.26/v1.7.3: sing-box 与 caddy 按需启停逻辑
-# 注：此处尚未 exec /sbin/init，除调用 systemctl enable/disable 外同步维护 multi-user.target.wants 软链，
-#     确保 systemd 启动后准确拉起（或跳过）各代理服务。
+# 注：此处尚未 exec /sbin/init，通过离线 systemctl enable/disable 及 multi-user.target.wants 软链
+#     确保 systemd 启动后准确拉起（或跳过）各代理服务（不执行无效的 pre-systemd restart/stop）。
 mkdir -p /etc/systemd/system/multi-user.target.wants
 eval "$(entrypoint_parse_services "$CONF")" || { log "FATAL: 解析 panel.json 服务开关失败"; exit 1; }
 if [ "$NO_CADDY_MODE" = 1 ]; then
@@ -424,13 +424,10 @@ if [ "$NO_CADDY_MODE" = 1 ]; then
     log "--no-caddy 模式但 naive 已启用：启用 caddy（仅听 naive 端口，不碰 80/443）"
     systemctl enable caddy.service 2>/dev/null || true
     ln -sf /etc/systemd/system/caddy.service /etc/systemd/system/multi-user.target.wants/caddy.service
-    systemctl reset-failed caddy.service 2>/dev/null || true
-    systemctl restart caddy.service 2>/dev/null || true
   else
     log "--no-caddy 模式且 naive 未启用：不启动 caddy（80/443 由 nginx 等接管）"
     systemctl disable caddy.service 2>/dev/null || true
     rm -f /etc/systemd/system/multi-user.target.wants/caddy.service
-    systemctl stop caddy.service 2>/dev/null || true
   fi
 else
   # 非 --no-caddy 模式：caddy 始终启用（:443 伪装站是域名基础设施）
@@ -444,8 +441,6 @@ if [ "$SB_NEED" = 1 ]; then
   log "检测到启用的 sing-box 服务：enable sing-box"
   systemctl enable sing-box.service 2>/dev/null || true
   ln -sf /etc/systemd/system/sing-box.service /etc/systemd/system/multi-user.target.wants/sing-box.service
-  systemctl reset-failed sing-box.service 2>/dev/null || true
-  systemctl restart sing-box.service 2>/dev/null || true
 else
   log "无启用的 sing-box 服务：sing-box 保持 disabled（面板内按需安装时再起）"
   systemctl disable sing-box.service 2>/dev/null || true
@@ -463,12 +458,12 @@ if [ "$CERT_MODE" != "manual" ]; then
   fi
   if [ "$existing_le" = 1 ]; then
     printf 'SUCCESS existing-cert\n' > /etc/ansgo-cert.status
-  elif [ -n "${DYNU_API_KEY:-}" ] || { [ -n "${DYNU_CLIENT_ID:-}" ] && [ -n "${DYNU_SECRET:-}" ]; }; then
+  elif [ -n "${DYNU_API_KEY:-}" ]; then
     ansgo_log_trim /var/log/ansgo/cert-issue.log
     log "签发/续签 Let's Encrypt 证书（最多 300 秒），日志 /var/log/ansgo/cert-issue.log"
     issue_ok=1
     DOMAIN="$DOMAIN" EMAIL="$EMAIL" \
-      DYNU_API_KEY="${DYNU_API_KEY:-}" DYNU_CLIENT_ID="${DYNU_CLIENT_ID:-}" DYNU_SECRET="${DYNU_SECRET:-}" \
+      DYNU_API_KEY="${DYNU_API_KEY:-}" \
       bash /usr/local/bin/ansgo-cert-issue.sh >/dev/null 2>&1 || issue_ok=0
     cert_issuer=$(openssl x509 -in "$CERTDIR/fullchain.pem" -noout -issuer 2>/dev/null || true)
     case "$cert_issuer" in *"Let's Encrypt"*|*"let's encrypt"*) issued_le=1;; *) issued_le=0;; esac

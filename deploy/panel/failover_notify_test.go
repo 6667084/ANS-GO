@@ -258,89 +258,92 @@ func TestFailoverEngineSwitchRecoverAndAllDown(t *testing.T) {
 	}
 }
 
-func TestLandingInlineFailoverRemotesMultiHopAndValidation(t *testing.T) {
+func TestLandingMultiNodeFailoverIDsAndMigrationSplit(t *testing.T) {
 	landingFixture(t)
 	ssKeyRaw := "AAAAAAAAAAAAAAAAAAAAAA" // 无 padding，验证自动规范化
 	ssKeyPad := "AAAAAAAAAAAAAAAAAAAAAA=="
 
-	// 1. 校验拦截：坏协议、坏端口、SOCKS 缺凭证、SS 密钥无效、超 16 个、非法 host 空白
+	// 1. 先创建两个纯备用落地节点（#2 SS、#3 SOCKS5）
+	w2 := landingRequest(landingsHandler, `{
+		"name":"日本SS备","enabled":false,"remote_enabled":true,"remote_type":"ss",
+		"remote_ss":{"host":"203.0.113.30","port":8389,"method":"2022-blake3-aes-128-gcm","password":"`+ssKeyRaw+`"}
+	}`)
+	if w2.Code != 200 {
+		t.Fatalf("创建备1落地失败: %d %s", w2.Code, w2.Body.String())
+	}
+	w3 := landingRequest(landingsHandler, `{
+		"name":"香港SOCKS备","enabled":false,"remote_enabled":true,"remote_type":"socks",
+		"remote_socks":{"host":"203.0.113.31","port":1081,"user":"fbuser","password":"fbpass"}
+	}`)
+	if w3.Code != 200 {
+		t.Fatalf("创建备2落地失败: %d %s", w3.Code, w3.Body.String())
+	}
+
+	// 2. 校验拦截：指向自身、指向不存在节点、超过 16 个
 	for _, bad := range []struct {
 		body string
 		want string
 	}{
-		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"vmess","host":"203.0.113.30","port":8388}]}`, "ss 或 socks"},
-		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"ss","host":"203.0.113.30","port":0,"password":"` + ssKeyPad + `"}]}`, "1-65535"},
-		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"ss","host":"bad host","port":8388,"password":"` + ssKeyPad + `"}]}`, "有效远端地址"},
-		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"socks","host":"203.0.113.30","port":1080,"user":"u","password":""}]}`, "用户名和密码"},
-		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"socks","host":"203.0.113.30","port":1080,"user":"u:bad","password":"p"}]}`, "冒号或空白"},
-		{`{"id":"1","remote_enabled":true,"failover_remotes":[{"type":"ss","host":"203.0.113.30","port":8388,"method":"2022-blake3-aes-128-gcm","password":"not-valid-base64!!!"}]}`, "base64"},
+		{`{"id":"1","remote_enabled":true,"failover_ids":["1"]}`, "指向自身"},
+		{`{"id":"1","remote_enabled":true,"failover_ids":["999"]}`, "不存在"},
 	} {
 		w := landingRequest(landingUpdateHandler, bad.body)
 		if w.Code != 400 || !strings.Contains(w.Body.String(), bad.want) {
-			t.Fatalf("应拦截非法 failover_remotes (%s): got %d %s", bad.want, w.Code, w.Body.String())
+			t.Fatalf("应拦截非法 failover_ids (%s): got %d %s", bad.want, w.Code, w.Body.String())
 		}
 	}
-
-	// 2. 超出上限 16 个必须拦截
-	tooMany := make([]FailoverRemote, 17)
+	tooMany := make([]string, 17)
 	for i := range tooMany {
-		tooMany[i] = FailoverRemote{Type: "ss", Host: "203.0.113.30", Port: 8388 + i, Password: ssKeyPad}
+		tooMany[i] = strconv.Itoa(100 + i)
 	}
-	rawTooMany, _ := json.Marshal(map[string]any{"id": "1", "remote_enabled": true, "failover_remotes": tooMany})
+	rawTooMany, _ := json.Marshal(map[string]any{"id": "1", "remote_enabled": true, "failover_ids": tooMany})
 	if w := landingRequest(landingUpdateHandler, string(rawTooMany)); w.Code != 400 || !strings.Contains(w.Body.String(), "16") {
-		t.Fatalf("超 16 个应拒绝: %d %s", w.Code, w.Body.String())
+		t.Fatalf("超 16 个兜底节点应拒绝: %d %s", w.Code, w.Body.String())
 	}
 
-	// 3. 单个落地服务（failover_id=""）直接新增多个 SS + SOCKS5 转移节点 + direct 兜底
-	w := landingRequest(landingUpdateHandler, `{
-		"id":"1","remote_enabled":true,"failover_id":"direct",
-		"failover_remotes":[
-			{"name":"日本SS备","type":"ss","host":"203.0.113.30","port":8389,"password":"`+ssKeyRaw+`"},
-			{"name":"","type":"socks","host":"203.0.113.31","port":1081,"user":"fbuser","password":"fbpass"}
-		]
-	}`)
+	// 3. 落地 #1 选中多个落地作为有序兜底：[2, 3, direct]
+	w := landingRequest(landingUpdateHandler, `{"id":"1","remote_enabled":true,"failover_ids":["2","3","direct"]}`)
 	if w.Code != 200 {
-		t.Fatalf("保存多转移节点失败: %d %s", w.Code, w.Body.String())
+		t.Fatalf("保存多兜底落地失败: %d %s", w.Code, w.Body.String())
 	}
 	c := configGet()
 	if c.SingBoxAPIPort <= 0 || readSingBoxAPISecret() == "" {
-		t.Fatalf("启用内联转移节点后未自动分配 API 端口与密钥")
+		t.Fatalf("启用多兜底落地后未自动分配 API 端口与密钥")
 	}
-	if len(c.Landings[0].FailoverRemotes) != 2 {
-		t.Fatalf("转移节点数量异常: %+v", c.Landings[0].FailoverRemotes)
-	}
-	if c.Landings[0].FailoverRemotes[0].ID != "1" || c.Landings[0].FailoverRemotes[0].Password != ssKeyPad {
-		t.Fatalf("SS 转移节点未规范化 ID/padding: %+v", c.Landings[0].FailoverRemotes[0])
-	}
-	if c.Landings[0].FailoverRemotes[1].ID != "2" {
-		t.Fatalf("SOCKS5 转移节点 ID 异常: %+v", c.Landings[0].FailoverRemotes[1])
+	if len(c.Landings[0].FailoverIDs) != 3 || c.Landings[0].FailoverIDs[0] != "2" || c.Landings[0].FailoverIDs[1] != "3" || c.Landings[0].FailoverIDs[2] != "direct" {
+		t.Fatalf("failover_ids 顺序异常: %+v", c.Landings[0].FailoverIDs)
 	}
 
-	// 验证 cloneConfig 深拷贝隔离 FailoverRemotes
+	// 被设为兜底节点的落地 #2 不能直接删除
+	if wd := landingRequest(landingDeleteHandler, `{"id":"2"}`); wd.Code != 400 || !strings.Contains(wd.Body.String(), "故障转移备节点") {
+		t.Fatalf("被 failover_ids 引用的备节点应禁止删除: %d %s", wd.Code, wd.Body.String())
+	}
+
+	// 验证 cloneConfig 深拷贝隔离 FailoverIDs
 	cloned := cloneConfig(c)
-	cloned.Landings[0].FailoverRemotes[0].Host = "mutated.example.com"
-	if configGet().Landings[0].FailoverRemotes[0].Host != "203.0.113.30" {
-		t.Fatalf("cloneConfig 未深拷贝 FailoverRemotes")
+	cloned.Landings[0].FailoverIDs[0] = "99"
+	if configGet().Landings[0].FailoverIDs[0] != "2" {
+		t.Fatalf("cloneConfig 未深拷贝 FailoverIDs")
 	}
 
-	// 验证展开候选链顺序：主 -> 备1(SS) -> 备2(SOCKS5) -> direct
+	// 验证展开候选链顺序：主(#1) -> 备1(#2 SS) -> 备2(#3 SOCKS5) -> direct
 	chain := resolveLandingFailoverChain(c, c.Landings[0])
 	if len(chain) != 4 ||
 		chain[0].Tag != "landing-out-1" ||
-		chain[1].Tag != "landing-out-1-fb-1" || chain[1].Name != "日本SS备" ||
-		chain[2].Tag != "landing-out-1-fb-2" || !strings.Contains(chain[2].Name, "SOCKS5 203.0.113.31:1081") ||
+		chain[1].Tag != "landing-out-2" || chain[1].Name != "日本SS备" ||
+		chain[2].Tag != "landing-out-3" || chain[2].Name != "香港SOCKS备" ||
 		chain[3].Tag != "direct" {
 		t.Fatalf("候选链异常: %+v", chain)
 	}
 
-	// 4. 多跳故障转移状态机：主故障 -> 备1(SS) -> 备1故障 -> 备2(SOCKS5) -> 备1恢复3次 -> 回切备1 -> 主恢复3次 -> 回切主
+	// 4. 多跳故障转移状态机：主故障 -> 备1(#2) -> 备1故障 -> 备2(#3) -> 备1恢复3次 -> 回切备1 -> 主恢复3次 -> 回切主
 	secret := readSingBoxAPISecret()
 	var mu sync.Mutex
 	selected := "landing-out-1"
 	healthy := map[string]bool{
-		"landing-out-1":      true,
-		"landing-out-1-fb-1": true,
-		"landing-out-1-fb-2": true,
+		"landing-out-1": true,
+		"landing-out-2": true,
+		"landing-out-3": true,
 	}
 	clashSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+secret {
@@ -381,7 +384,6 @@ func TestLandingInlineFailoverRemotesMultiHopAndValidation(t *testing.T) {
 	mgr.notifyAllDownFn = nil
 
 	ctx := context.Background()
-	// 主故障 2 次 -> 切到备1(SS)
 	mu.Lock()
 	healthy["landing-out-1"] = false
 	mu.Unlock()
@@ -390,26 +392,24 @@ func TestLandingInlineFailoverRemotesMultiHopAndValidation(t *testing.T) {
 	mu.Lock()
 	cur := selected
 	mu.Unlock()
-	if cur != "landing-out-1-fb-1" {
-		t.Fatalf("主故障应切到备1(SS)，当前 %s", cur)
+	if cur != "landing-out-2" {
+		t.Fatalf("主故障应切到备1(#2)，当前 %s", cur)
 	}
 
-	// 备1(SS) 也故障 2 次 -> 切到备2(SOCKS5)
 	mu.Lock()
-	healthy["landing-out-1-fb-1"] = false
+	healthy["landing-out-2"] = false
 	mu.Unlock()
 	mgr.CheckAll(ctx)
 	mgr.CheckAll(ctx)
 	mu.Lock()
 	cur = selected
 	mu.Unlock()
-	if cur != "landing-out-1-fb-2" {
-		t.Fatalf("备1故障应切到备2(SOCKS5)，当前 %s", cur)
+	if cur != "landing-out-3" {
+		t.Fatalf("备1故障应切到备2(#3)，当前 %s", cur)
 	}
 
-	// 备1(SS) 恢复 3 次 -> 从备2提升回备1
 	mu.Lock()
-	healthy["landing-out-1-fb-1"] = true
+	healthy["landing-out-2"] = true
 	mu.Unlock()
 	mgr.CheckAll(ctx)
 	mgr.CheckAll(ctx)
@@ -417,11 +417,10 @@ func TestLandingInlineFailoverRemotesMultiHopAndValidation(t *testing.T) {
 	mu.Lock()
 	cur = selected
 	mu.Unlock()
-	if cur != "landing-out-1-fb-1" {
+	if cur != "landing-out-2" {
 		t.Fatalf("备1恢复3次应平滑回切备1，当前 %s", cur)
 	}
 
-	// 主节点恢复 3 次 -> 平滑回切主节点
 	mu.Lock()
 	healthy["landing-out-1"] = true
 	mu.Unlock()
@@ -435,29 +434,76 @@ func TestLandingInlineFailoverRemotesMultiHopAndValidation(t *testing.T) {
 		t.Fatalf("主恢复3次应回切主节点，当前 %s", cur)
 	}
 
-	// 5. 调整顺序并移除备1，验证 pruneRemoved 清理过期节点状态且保留有效 ID
-	w = landingRequest(landingUpdateHandler, `{
-		"id":"1","remote_enabled":true,"failover_id":"",
-		"failover_remotes":[
-			{"id":"2","name":"保留SOCKS备","type":"socks","host":"203.0.113.31","port":1081,"user":"fbuser","password":"fbpass"}
-		]
-	}`)
+	// 5. 移除备1后验证 pruneRemoved 清理过期节点状态
+	w = landingRequest(landingUpdateHandler, `{"id":"1","remote_enabled":true,"failover_ids":["3"]}`)
 	if w.Code != 200 {
-		t.Fatalf("更新转移节点失败: %d %s", w.Code, w.Body.String())
+		t.Fatalf("更新兜底列表失败: %d %s", w.Code, w.Body.String())
 	}
 	mgr.pruneRemoved(configGet())
 	st := mgr.Snapshot(configGet(), configGet().Landings[0])
-	if st == nil || len(st.Nodes) != 2 || st.Nodes[1].Tag != "landing-out-1-fb-2" {
+	if st == nil || len(st.Nodes) != 2 || st.Nodes[1].Tag != "landing-out-3" {
 		t.Fatalf("更新后快照异常: %+v", st)
 	}
 
-	// 6. 关闭 remote_enabled 保留草稿不报错
+	// 6. 关闭 remote_enabled 保留 failover_ids 草稿不报错
 	w = landingRequest(landingUpdateHandler, `{"id":"1","remote_enabled":false}`)
 	if w.Code != 200 {
-		t.Fatalf("关闭 remote_enabled 应保留 failover_remotes 草稿: %d %s", w.Code, w.Body.String())
+		t.Fatalf("关闭 remote_enabled 应保留 failover_ids: %d %s", w.Code, w.Body.String())
 	}
-	if len(configGet().Landings[0].FailoverRemotes) != 1 {
-		t.Fatalf("关闭远端不应清空 failover_remotes 草稿")
+	if len(configGet().Landings[0].FailoverIDs) != 1 || configGet().Landings[0].FailoverIDs[0] != "3" {
+		t.Fatalf("关闭远端不应清空 failover_ids")
+	}
+
+	// 7. 验证旧版 failover_remotes[] 升级自动拆分迁移（含相同远端去重、纯备用入站关闭、保留原优先级顺序与 direct）
+	legacyCfg := Config{
+		PanelPort: 15608, SSPort: 23456, AnyTLSPort: 23457, SocksPort: 23458, NaivePort: 23459,
+		LandingsSchema: 2, LandingNextID: 3,
+		Landings: []LandingService{
+			{
+				ID: "1", Name: "主节点A", Enabled: true, Port: 23461,
+				RemoteEnabled: true, RemoteType: "ss",
+				RemoteSS: RemoteSS{Host: "203.0.113.10", Port: 8388, Method: "2022-blake3-aes-128-gcm", Password: ssKeyPad},
+				FailoverRemotes: []FailoverRemote{
+					{ID: "1", Name: "共享SS备", Type: "ss", Host: "203.0.113.40", Port: 8389, Method: "2022-blake3-aes-128-gcm", Password: ssKeyRaw},
+					{ID: "2", Name: "", Type: "socks", Host: "203.0.113.41", Port: 1081, User: "u1", Password: "p1"},
+				},
+				FailoverID: "direct",
+			},
+			{
+				ID: "2", Name: "主节点B", Enabled: true, Port: 23462,
+				RemoteEnabled: true, RemoteType: "ss",
+				RemoteSS: RemoteSS{Host: "203.0.113.11", Port: 8388, Method: "2022-blake3-aes-128-gcm", Password: ssKeyPad},
+				FailoverRemotes: []FailoverRemote{
+					{ID: "1", Name: "重复SS备", Type: "ss", Host: "203.0.113.40", Port: 8389, Method: "2022-blake3-aes-128-gcm", Password: ssKeyPad},
+				},
+				FailoverID: "1",
+			},
+		},
+	}
+	changed, splitIDs := migrateLandingsWithSplit(&legacyCfg)
+	if !changed || len(splitIDs) != 2 {
+		t.Fatalf("应拆分出 2 个去重后的独立备用落地，got changed=%v splitIDs=%v", changed, splitIDs)
+	}
+	if legacyCfg.LandingsSchema != 3 || len(legacyCfg.Landings) != 4 {
+		t.Fatalf("迁移后 schema/landings 数量异常: schema=%d len=%d", legacyCfg.LandingsSchema, len(legacyCfg.Landings))
+	}
+	// 主节点A 应关联 [3, 4, direct]，主节点B 应复用 #3 并关联 [3, 1]
+	if strings.Join(legacyCfg.Landings[0].FailoverIDs, ",") != "3,4,direct" {
+		t.Fatalf("主节点A 迁移后 failover_ids 异常: %v", legacyCfg.Landings[0].FailoverIDs)
+	}
+	if strings.Join(legacyCfg.Landings[1].FailoverIDs, ",") != "3,1" {
+		t.Fatalf("主节点B 迁移后未去重复用 #3: %v", legacyCfg.Landings[1].FailoverIDs)
+	}
+	if legacyCfg.Landings[2].Enabled || !legacyCfg.Landings[2].RemoteEnabled || legacyCfg.Landings[2].RemoteSS.Password != ssKeyPad {
+		t.Fatalf("拆分出的备1落地状态异常: %+v", legacyCfg.Landings[2])
+	}
+	if legacyCfg.Landings[3].Enabled || !legacyCfg.Landings[3].RemoteEnabled || legacyCfg.Landings[3].Name != "主节点A-备2" {
+		t.Fatalf("拆分出的备2落地名称/状态异常: %+v", legacyCfg.Landings[3])
+	}
+	// 再次执行幂等不重复拆分
+	changed2, splitIDs2 := migrateLandingsWithSplit(&legacyCfg)
+	if changed2 || len(splitIDs2) != 0 {
+		t.Fatalf("迁移必须幂等: changed=%v splitIDs=%v", changed2, splitIDs2)
 	}
 }
 
@@ -870,7 +916,36 @@ func TestLandingCreateOneStepWithRemoteFailoverAndAutoPort(t *testing.T) {
 	landingFixture(t)
 	ssKey := "AAAAAAAAAAAAAAAAAAAAAA=="
 
-	// 1. 一步创建：不传端口（自动分配）+ 自定义密码 + 启用远端 + 2 个备用节点 + direct 兜底
+	// 先为预置落地 #1 开启远端出口，使之可作为备节点被引用
+	if w1 := landingRequest(landingUpdateHandler, `{"id":"1","remote_enabled":true}`); w1.Code != 200 {
+		t.Fatalf("启用 #1 远端失败: %d %s", w1.Code, w1.Body.String())
+	}
+
+	// 1. 先创建纯备用落地 #2（空端口 + 空密码 + enabled=false）
+	w2 := landingRequest(landingsHandler, `{
+		"name": "纯备用节点",
+		"port": 0,
+		"password": "",
+		"enabled": false,
+		"remote_enabled": true,
+		"remote_type": "socks",
+		"remote_socks": {"host": "203.0.113.25", "port": 1080, "user": "u1", "password": "p1"}
+	}`)
+	if w2.Code != 200 {
+		t.Fatalf("一步创建纯备用落地失败: %d %s", w2.Code, w2.Body.String())
+	}
+	var resp2 struct {
+		Landing map[string]any `json:"landing"`
+	}
+	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
+	if pass, _ := resp2.Landing["password"].(string); len(pass) < 16 {
+		t.Fatalf("留空密码应自动生成强密码，got %q", pass)
+	}
+	if resp2.Landing["enabled"] != false {
+		t.Fatalf("纯备用落地 enabled 应为 false")
+	}
+
+	// 2. 一步创建：不传端口（自动分配）+ 自定义密码 + 启用远端 + 关联多个既有落地节点（#1、#2）+ direct 兜底
 	w := landingRequest(landingsHandler, `{
 		"name": "一步落地",
 		"password": "custom-inbound-pass",
@@ -878,11 +953,7 @@ func TestLandingCreateOneStepWithRemoteFailoverAndAutoPort(t *testing.T) {
 		"remote_enabled": true,
 		"remote_type": "ss",
 		"remote_ss": {"host": "203.0.113.20", "port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "`+ssKey+`"},
-		"failover_remotes": [
-			{"name": "备用SS", "type": "ss", "host": "203.0.113.21", "port": 8389, "method": "2022-blake3-aes-128-gcm", "password": "`+ssKey+`"},
-			{"name": "备用SOCKS", "type": "socks", "host": "203.0.113.22", "port": 1081, "user": "fbuser", "password": "fbpass"}
-		],
-		"failover_id": "direct"
+		"failover_ids": ["1", "2", "direct"]
 	}`)
 	if w.Code != 200 {
 		t.Fatalf("一步创建带主备落地失败: %d %s", w.Code, w.Body.String())
@@ -906,48 +977,23 @@ func TestLandingCreateOneStepWithRemoteFailoverAndAutoPort(t *testing.T) {
 	}
 	chain, _ := resp.Landing["failover_chain"].([]any)
 	if len(chain) != 4 {
-		t.Fatalf("一步创建后故障转移链应包含 4 节点（主+2备+direct），got %d: %+v", len(chain), chain)
+		t.Fatalf("一步创建后故障转移链应包含 4 节点（主+#1+#2+direct），got %d: %+v", len(chain), chain)
 	}
 	if readSingBoxAPISecret() == "" {
 		t.Fatalf("一步创建带故障转移应自动生成 SINGBOX_API_SECRET")
-	}
-
-	// 2. 一步创建：空端口(0) + 空密码("") + 纯备用落地(enabled=false)
-	w2 := landingRequest(landingsHandler, `{
-		"name": "纯备用节点",
-		"port": 0,
-		"password": "",
-		"enabled": false,
-		"remote_enabled": true,
-		"remote_type": "socks",
-		"remote_socks": {"host": "203.0.113.25", "port": 1080, "user": "u1", "password": "p1"}
-	}`)
-	if w2.Code != 200 {
-		t.Fatalf("一步创建纯备用落地失败: %d %s", w2.Code, w2.Body.String())
-	}
-	var resp2 struct {
-		Landing map[string]any `json:"landing"`
-	}
-	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
-	if pass, _ := resp2.Landing["password"].(string); len(pass) < 16 {
-		t.Fatalf("留空密码应自动生成强密码，got %q", pass)
-	}
-	if resp2.Landing["enabled"] != false {
-		t.Fatalf("纯备用落地 enabled 应为 false")
 	}
 }
 
 func TestFailoverCheckLandingNowProbesPrimaryAndAllBackups(t *testing.T) {
 	landingFixture(t)
 	ssKey := "AAAAAAAAAAAAAAAAAAAAAA=="
-	w := landingRequest(landingUpdateHandler, `{
-		"id": "1",
-		"remote_enabled": true,
-		"failover_remotes": [
-			{"id": "1", "name": "备1", "type": "ss", "host": "203.0.113.30", "port": 8388, "method": "2022-blake3-aes-128-gcm", "password": "`+ssKey+`"},
-			{"id": "2", "name": "备2", "type": "socks", "host": "203.0.113.31", "port": 1080, "user": "u2", "password": "p2"}
-		]
-	}`)
+	if w := landingRequest(landingsHandler, `{"name":"备1","enabled":false,"remote_enabled":true,"remote_type":"ss","remote_ss":{"host":"203.0.113.30","port":8388,"method":"2022-blake3-aes-128-gcm","password":"`+ssKey+`"}}`); w.Code != 200 {
+		t.Fatalf("创建备1失败: %d %s", w.Code, w.Body.String())
+	}
+	if w := landingRequest(landingsHandler, `{"name":"备2","enabled":false,"remote_enabled":true,"remote_type":"socks","remote_socks":{"host":"203.0.113.31","port":1080,"user":"u2","password":"p2"}}`); w.Code != 200 {
+		t.Fatalf("创建备2失败: %d %s", w.Code, w.Body.String())
+	}
+	w := landingRequest(landingUpdateHandler, `{"id":"1","remote_enabled":true,"failover_ids":["2","3"]}`)
 	if w.Code != 200 {
 		t.Fatalf("更新多备节点失败: %d %s", w.Code, w.Body.String())
 	}
@@ -955,9 +1001,9 @@ func TestFailoverCheckLandingNowProbesPrimaryAndAllBackups(t *testing.T) {
 	var mu sync.Mutex
 	selected := "landing-out-1"
 	healthy := map[string]bool{
-		"landing-out-1":      false, // 主节点故障
-		"landing-out-1-fb-1": true,
-		"landing-out-1-fb-2": false, // 备2也故障
+		"landing-out-1": false, // 主节点故障
+		"landing-out-2": true,
+		"landing-out-3": false, // 备2也故障
 	}
 	probedCount := map[string]int{}
 	clashSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1015,8 +1061,8 @@ func TestFailoverCheckLandingNowProbesPrimaryAndAllBackups(t *testing.T) {
 
 	// 场景 B：已处于备 1（故障转移态）时立即检测，仍必须探测主节点、备 1 与备 2
 	mu.Lock()
-	selected = "landing-out-1-fb-1"
-	healthy["landing-out-1-fb-2"] = true
+	selected = "landing-out-2"
+	healthy["landing-out-3"] = true
 	probedCount = map[string]int{}
 	mu.Unlock()
 	st, err = mgr.CheckLandingNow(context.Background(), "1")
@@ -1024,7 +1070,7 @@ func TestFailoverCheckLandingNowProbesPrimaryAndAllBackups(t *testing.T) {
 		t.Fatalf("CheckLandingNow(failed_over): %v", err)
 	}
 	mu.Lock()
-	for _, tag := range []string{"landing-out-1", "landing-out-1-fb-1", "landing-out-1-fb-2"} {
+	for _, tag := range []string{"landing-out-1", "landing-out-2", "landing-out-3"} {
 		if probedCount[tag] == 0 {
 			mu.Unlock()
 			t.Fatalf("故障转移态下 CheckLandingNow 漏测了节点 %s", tag)
@@ -1091,17 +1137,36 @@ func TestLandingProbeAndHealthCoverPrimaryAndBackups(t *testing.T) {
 	p2, stop2 := startFakeSocks5Server(t, "u2", "p2")
 	defer stop2()
 
-	// 1. 保存前预检测草稿：主节点正常 + 备1密码错 + direct 兜底正常，且不修改已存配置
+	// 先准备两个纯备用落地节点（#2 密码错，#3 密码正常）
+	wBadBak := landingRequest(landingsHandler, `{
+		"name": "错误备节点",
+		"enabled": false,
+		"remote_enabled": true,
+		"remote_type": "socks",
+		"remote_socks": {"host": "127.0.0.1", "port": `+strconv.Itoa(p2)+`, "user": "u2", "password": "bad"}
+	}`)
+	if wBadBak.Code != 200 {
+		t.Fatalf("创建错误备节点失败: %d %s", wBadBak.Code, wBadBak.Body.String())
+	}
+	wGoodBak := landingRequest(landingsHandler, `{
+		"name": "正常备节点",
+		"enabled": false,
+		"remote_enabled": true,
+		"remote_type": "socks",
+		"remote_socks": {"host": "127.0.0.1", "port": `+strconv.Itoa(p2)+`, "user": "u2", "password": "p2"}
+	}`)
+	if wGoodBak.Code != 200 {
+		t.Fatalf("创建正常备节点失败: %d %s", wGoodBak.Code, wGoodBak.Body.String())
+	}
+
+	// 1. 保存前预检测草稿：主节点正常 + 备1(#2 密码错) + direct 兜底正常，且不修改已存配置
 	beforeCfg := configGet()
 	w := landingRequest(landingProbeHandler, `{
 		"name": "预检测线路",
 		"remote_enabled": true,
 		"remote_type": "socks",
 		"remote_socks": {"host": "127.0.0.1", "port": `+strconv.Itoa(p1)+`, "user": "u1", "password": "p1"},
-		"failover_remotes": [
-			{"name": "错误备节点", "type": "socks", "host": "127.0.0.1", "port": `+strconv.Itoa(p2)+`, "user": "u2", "password": "bad"}
-		],
-		"failover_id": "direct"
+		"failover_ids": ["2", "direct"]
 	}`)
 	if w.Code != 200 {
 		t.Fatalf("landingProbeHandler 失败: %d %s", w.Code, w.Body.String())
@@ -1144,9 +1209,7 @@ func TestLandingProbeAndHealthCoverPrimaryAndBackups(t *testing.T) {
 		"remote_enabled": true,
 		"remote_type": "socks",
 		"remote_socks": {"host": "127.0.0.1", "port": `+strconv.Itoa(p1)+`, "user": "u1", "password": "p1"},
-		"failover_remotes": [
-			{"name": "正常备节点", "type": "socks", "host": "127.0.0.1", "port": `+strconv.Itoa(p2)+`, "user": "u2", "password": "p2"}
-		]
+		"failover_ids": ["3"]
 	}`)
 	if wCreate.Code != 200 {
 		t.Fatalf("创建纯备线路失败: %d %s", wCreate.Code, wCreate.Body.String())

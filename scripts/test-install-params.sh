@@ -105,22 +105,19 @@ OUT="$(run_probe --services none,ss)"
 if printf '%s' "$OUT" | grep -q -- '--services'; then ok "--services none,ss 冲突组合被拒绝"; else no "--services none,ss 冲突组合未被拒绝"; fi
 
 OUT="$(run_probe --dynu-client-id legacy-cid --dynu-secret legacy-sec)"
-if printf '%s' "$OUT" | grep -q '需 root 运行'; then ok "[回归] 旧 OAuth CLI 参数（--dynu-client-id/--dynu-secret）仍兼容"; else no "旧 OAuth CLI 参数被拒绝"; fi
+if printf '%s' "$OUT" | grep -q '未知参数'; then ok "[回归] 已清理旧 OAuth CLI 参数（--dynu-client-id/--dynu-secret）"; else no "旧 OAuth CLI 参数未被清理"; fi
 HELP="$(bash "$INSTALL" --help 2>&1)"
-if printf '%s' "$HELP" | grep -q -- '--dynu-client-id'; then ok "[回归] --help 仍含 --dynu-client-id（OAuth CLI 兼容）"; else no "--help 丢失 --dynu-client-id"; fi
+if ! printf '%s' "$HELP" | grep -q -- '--dynu-client-id' && ! printf '%s' "$HELP" | grep -q -- '--dynu-secret'; then ok "[回归] --help 已清理 --dynu-client-id 与 --dynu-secret"; else no "--help 仍含旧 OAuth 参数"; fi
 
-# 注：root 检查位于交互收集之前，非 root 探针无法触达交互段；用结构断言锁定
-#     Sentinel 语义：acme 交互必填 API Key（ask_req，NONINT 缺失即中止），
-#     OAuth 仅作完整对备选（CLI --dynu-client-id/--dynu-secret 兼容）
 if grep -q 'ask_req "Dynu API Key' "$INSTALL"; then
-  ok "交互必填引导 Dynu API Key（ask_req；缺 API Key 且无完整 OAuth 时中止）"
+  ok "交互必填引导 Dynu API Key（ask_req；缺 API Key 时中止）"
 else
   no "交互未必填引导 API Key（缺凭证不得静默继续）"
 fi
-if grep -q 'Dynu OAuth Client ID' "$INSTALL"; then
-  ok "OAuth 完整对备选输入保留（兼容）"
+if ! grep -q 'DYNU_CID\|DYNU_SECRET\|dynu_client_id\|dynu_secret' "$INSTALL"; then
+  ok "install.sh 已彻底移除 OAuth 备用认证代码"
 else
-  no "OAuth 备选输入丢失"
+  no "install.sh 仍残留 OAuth 备用认证引用"
 fi
 if grep -q '^_sshd_ports(){' "$INSTALL" && ! grep -q 'sys_ports="25' "$INSTALL"; then
   ok "已移除硬编码非标 SSH 端口（改为动态检测 sshd + 保留 22）"
@@ -238,7 +235,7 @@ if eval "$(extract_fn "$INSTALL" ansgo_json_escape)" 2>/dev/null && eval "$(extr
   export DOMAIN=your-domain.com PANEL_PORT=23456 SS_PORT=23457 ANYTLS_PORT=23458 \
          SOCKS_PORT=23459 NAIVE_PORT=23460 PANEL_USER=admin DISGUISE_PANEL='proxy:https://example.com' \
          DISGUISE_NAIVE='proxy:https://example.com' CERT_MODE=acme CERT_FILE= KEY_FILE= \
-         DYNU_KEY=fake DYNU_CID= DYNU_SECRET= EMAIL=t@example.com NO_CADDY=0 URL_PATH_IN=/test0123/
+         DYNU_KEY=fake EMAIL=t@example.com NO_CADDY=0 URL_PATH_IN=/test0123/
 
   J="$TMP/panel1.json"
   PANEL_TITLE_IN='节点 A（京' SERVER_IP_IN='203.0.113.7' metal_ensure_panel_json "$J"
@@ -336,7 +333,7 @@ if eval "$(extract_fn "$INSTALL" ansgo_pct_encode)" 2>/dev/null && eval "$(extra
   export DOMAIN=your-domain.com EMAIL=t@example.com PANEL_USER=admin PANEL_PORT=23456 \
          SS_PORT=23457 ANYTLS_PORT=23458 SOCKS_PORT=23459 NAIVE_PORT=23460 \
          DISGUISE_PANEL='proxy:https://example.com' DISGUISE_NAIVE='proxy:https://example.com' \
-         DYNU_KEY=fake-key DYNU_CID= DYNU_SECRET= CERT_MODE=acme CERT_FILE= KEY_FILE= \
+         DYNU_KEY=fake-key CERT_MODE=acme CERT_FILE= KEY_FILE= \
          SS_PASSWORD= ANYTLS_PASSWORD= ANYTLS_UUID_IN= SOCKS_USER_IN= SOCKS_PASSWORD= \
          NAIVE_USER_IN= NAIVE_PASSWORD= PANEL_PASSWORD_IN= URL_PATH_IN=/abcd1234/ NO_CADDY=0
   # 标题含全套危险字符（$ # 引号 反斜杠 反引号 空格 % 中文）——可读值作为唯一输入

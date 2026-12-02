@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ANS-GO v1.7.5：同版本资产先校验，再切换；失败恢复整套备份。
+# ANS-GO v1.8.0：同版本资产先校验，再切换；失败恢复整套备份。
 _ansi_self="${BASH_SOURCE[0]:-}"
 case "$_ansi_self" in
   ''|/dev/fd/*|/proc/self/fd/*)
@@ -13,7 +13,7 @@ esac
 set -Eeuo pipefail
 umask 077
 REPO=6667084/ANS-GO
-VER="v1.7.5"
+VER="v1.8.0"
 MODE='' YES=0 AUTO=0 LATEST=0 STAGE='' BACKUP='' MUTATED=0 DONE=0 DOCKER_PAUSED=0 METAL_PAUSED=0
 DOCKER_DIR=/etc/ansgo-docker
 COMPOSE_FILE="$DOCKER_DIR/docker-compose.yml"
@@ -257,9 +257,18 @@ def on(k,default='false'):
     v=c.get(k)
     if v is None or str(v).strip()=='': v=default
     return str(v).strip().lower() in ('true','1')
-if on('caddy_enable','true') or on('svc_naive_enabled','true'): print('caddy')
-if (on('svc_ss_enabled','true') or on('svc_anytls_enabled','true') or on('svc_socks_enabled','false')
-        or any(str(x.get('enabled','false')).strip().lower() in ('true','1') for x in (c.get('landings') or []))):
+def b(v):
+    return str(v).strip().lower() in ('true','1')
+svcs = c.get('services')
+use_svcs = int(c.get('services_schema') or 0) >= 1 or (isinstance(svcs, list) and len(svcs) > 0)
+if use_svcs:
+    naive_on = any(isinstance(s, dict) and str(s.get('type','')).lower()=='naive' and b(s.get('enabled', False)) for s in (svcs or []))
+    sb_svc_on = any(isinstance(s, dict) and str(s.get('type','')).lower() in ('ss','anytls','socks') and b(s.get('enabled', False)) for s in (svcs or []))
+else:
+    naive_on = on('svc_naive_enabled','true')
+    sb_svc_on = on('svc_ss_enabled','true') or on('svc_anytls_enabled','true') or on('svc_socks_enabled','false')
+if on('caddy_enable','true') or naive_on: print('caddy')
+if sb_svc_on or any(b(x.get('enabled','false')) for x in (c.get('landings') or [])):
     print('sing-box')
 print('ansgo-panel')
 PY
@@ -516,7 +525,7 @@ mem = int(next(x.split()[1] for x in open('/proc/meminfo') if x.startswith('MemT
 limit = mem*70//100 if mem <= 1024 else 512
 add = []
 for name, value in [('mem_limit', str(limit)+'m'), ('pids_limit', '512'),
-                    ('cpu_shares', '512'), ('cpus', '1.0')]:
+                    ('cpu_shares', '512')]:
     if name not in cfg:
         add.append(pad+name+': '+value+'\n')
 if 'memswap_limit' not in cfg:
@@ -726,6 +735,10 @@ upgrade_docker(){
   [ -n "$DOCKER_ROOT" ]
   dl "$RAW/ansgo-admin" "$STAGE/ansgo-admin"
   bash -n "$STAGE/ansgo-admin"
+  # Docker 容器共享宿主机 host 网络，升级时同步在宿主机应用 BBR / 低延迟 sysctl（保留用户手改项）
+  if [ "$(id -u)" = 0 ] && [ -w /etc/sysctl.d ]; then
+    ansgo_tune || true
+  fi
   docker_prepare_compose
   docker_check_space
   say "拉取明确版本镜像: $VER"

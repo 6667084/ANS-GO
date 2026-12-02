@@ -96,7 +96,7 @@ func TestLegacyLandingMigrationOnce(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"landings":[{"id":"7","name":"old","remote_type":"socks","remote_host":"your-domain.com","remote_port":1080,"remote_user":"user","remote_password":"pass"}]}`), &c); err != nil {
 		t.Fatal(err)
 	}
-	if !migrateLandings(&c) || c.LandingsSchema != 2 || c.LandingNextID != 8 || !c.Landings[0].RemoteEnabled {
+	if !migrateLandings(&c) || c.LandingsSchema != 3 || c.LandingNextID != 8 || !c.Landings[0].RemoteEnabled {
 		t.Fatalf("旧配置未迁移: %+v", c)
 	}
 	if c.Landings[0].RemoteSocks.User != "user" {

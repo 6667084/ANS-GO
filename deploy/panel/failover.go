@@ -12,7 +12,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -84,34 +83,11 @@ func landingOutboundTag(id string) string {
 	return "landing-out-" + id
 }
 
-func landingFailoverRemoteTag(landingID, remoteID string) string {
-	return "landing-out-" + landingID + "-fb-" + remoteID
-}
-
 func landingSelectorTag(id string) string {
 	return "landing-failover-" + id
 }
 
-func failoverRemoteDisplayName(r FailoverRemote, idx int) string {
-	if name := strings.TrimSpace(r.Name); name != "" {
-		return name
-	}
-	proto := "SS"
-	if strings.EqualFold(strings.TrimSpace(r.Type), "socks") {
-		proto = "SOCKS5"
-	}
-	if host := strings.TrimSpace(r.Host); host != "" && r.Port > 0 {
-		return fmt.Sprintf("备%d(%s %s:%d)", idx+1, proto, host, r.Port)
-	}
-	return fmt.Sprintf("备%d(%s)", idx+1, proto)
-}
-
-func failoverRemoteReady(r FailoverRemote) bool {
-	trial := r
-	return validateFailoverRemote(&trial, 0, true) == ""
-}
-
-// resolveLandingFailoverChain 展开无环有序候选链：主远端 -> 自身 failover_remotes[] -> failover_id（可级联或 direct）。
+// resolveLandingFailoverChain 展开无环有序候选链：主远端 -> 显式 failover_ids[] -> 按 BFS 级联下游兜底（防环，遇 direct 终止）。
 // 仅对启用且开启远端出口、且至少存在 1 个有效备节点的落地返回长度 >= 2 的候选链。
 func resolveLandingFailoverChain(c Config, l LandingService) []failoverCandidate {
 	normalizeLanding(&l)
@@ -134,67 +110,57 @@ func resolveLandingFailoverChain(c Config, l LandingService) []failoverCandidate
 		Tag:  primaryTag,
 	}}
 	seenTags := map[string]bool{primaryTag: true}
+	visited := map[string]bool{l.ID: true}
+	queue := []LandingService{}
+	hitDirect := false
 
-	appendInline := func(owner LandingService) {
-		for idx, fr := range owner.FailoverRemotes {
-			if len(chain) >= 64 {
-				break
+	appendTargets := func(ids []string) {
+		for _, fid := range ids {
+			if len(chain) >= 64 || hitDirect {
+				return
 			}
-			if !failoverRemoteReady(fr) {
+			if fid == "direct" {
+				if !seenTags["direct"] {
+					seenTags["direct"] = true
+					chain = append(chain, failoverCandidate{ID: "direct", Name: "本机直连", Tag: "direct"})
+				}
+				hitDirect = true
+				return
+			}
+			if visited[fid] {
 				continue
 			}
-			tag := landingFailoverRemoteTag(owner.ID, fr.ID)
-			if seenTags[tag] {
+			target, ok := byID[fid]
+			if !ok || !target.RemoteEnabled {
 				continue
 			}
-			seenTags[tag] = true
-			chain = append(chain, failoverCandidate{
-				ID:   owner.ID + "-fb-" + fr.ID,
-				Name: failoverRemoteDisplayName(fr, idx),
-				Tag:  tag,
-			})
+			trial := target
+			if validateLandingRemote(&trial) != "" {
+				continue
+			}
+			visited[fid] = true
+			name := strings.TrimSpace(target.Name)
+			if name == "" {
+				name = "落地 #" + target.ID
+			}
+			ttag := landingOutboundTag(target.ID)
+			if !seenTags[ttag] {
+				seenTags[ttag] = true
+				chain = append(chain, failoverCandidate{
+					ID:   target.ID,
+					Name: name,
+					Tag:  ttag,
+				})
+				queue = append(queue, target)
+			}
 		}
 	}
 
-	appendInline(l)
-
-	visited := map[string]bool{l.ID: true}
-	cur := strings.TrimSpace(l.FailoverID)
-	for cur != "" && len(chain) < 64 {
-		if cur == "direct" {
-			if !seenTags["direct"] {
-				seenTags["direct"] = true
-				chain = append(chain, failoverCandidate{ID: "direct", Name: "本机直连", Tag: "direct"})
-			}
-			break
-		}
-		if visited[cur] {
-			break
-		}
-		target, ok := byID[cur]
-		if !ok || !target.RemoteEnabled {
-			break
-		}
-		trial := target
-		if validateLandingRemote(&trial) != "" {
-			break
-		}
-		visited[cur] = true
-		name := strings.TrimSpace(target.Name)
-		if name == "" {
-			name = "落地 #" + target.ID
-		}
-		ttag := landingOutboundTag(target.ID)
-		if !seenTags[ttag] {
-			seenTags[ttag] = true
-			chain = append(chain, failoverCandidate{
-				ID:   target.ID,
-				Name: name,
-				Tag:  ttag,
-			})
-		}
-		appendInline(target)
-		cur = strings.TrimSpace(target.FailoverID)
+	appendTargets(effectiveFailoverIDs(l))
+	for !hitDirect && len(queue) > 0 && len(chain) < 64 {
+		cur := queue[0]
+		queue = queue[1:]
+		appendTargets(effectiveFailoverIDs(cur))
 	}
 	if len(chain) < 2 {
 		return nil
@@ -230,17 +196,10 @@ func usedPortsWithoutAPI(c Config) map[int]bool {
 		add(80)
 		add(443)
 	}
-	if c.SvcNaiveEnabled == "true" {
-		add(c.NaivePort)
-	}
-	if c.SvcSSEnabled == "true" {
-		add(c.SSPort)
-	}
-	if c.SvcAnyTLSEnabled == "true" {
-		add(c.AnyTLSPort)
-	}
-	if c.SvcSocksEnabled == "true" {
-		add(c.SocksPort)
+	for _, s := range effectiveServices(c) {
+		if s.Enabled {
+			add(s.Port)
+		}
 	}
 	for _, l := range c.Landings {
 		if l.Enabled {
@@ -274,22 +233,7 @@ func ensureSingBoxAPIPort(c *Config) {
 }
 
 func readSingBoxAPISecret() string {
-	data, err := os.ReadFile(secretsPath)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || !strings.Contains(line, "=") {
-			continue
-		}
-		kv := strings.SplitN(line, "=", 2)
-		if strings.TrimSpace(kv[0]) == "SINGBOX_API_SECRET" {
-			return secretValue(kv[1])
-		}
-	}
-	return ""
+	return readAllSecretsMap()["SINGBOX_API_SECRET"]
 }
 
 func ensureSingBoxAPISecret() error {
@@ -435,6 +379,36 @@ func (m *failoverManager) Run(ctx context.Context) {
 	}
 }
 
+type cycleProbeResult struct {
+	done chan struct{}
+	ms   int64
+	err  error
+}
+
+type cycleProbeCache struct {
+	mu      sync.Mutex
+	entries map[string]*cycleProbeResult
+}
+
+func (c *cycleProbeCache) Do(tag string, fn func() (int64, error)) (int64, error) {
+	if c == nil {
+		return fn()
+	}
+	c.mu.Lock()
+	if ent, ok := c.entries[tag]; ok {
+		c.mu.Unlock()
+		<-ent.done
+		return ent.ms, ent.err
+	}
+	ent := &cycleProbeResult{done: make(chan struct{})}
+	c.entries[tag] = ent
+	c.mu.Unlock()
+
+	ent.ms, ent.err = fn()
+	close(ent.done)
+	return ent.ms, ent.err
+}
+
 func (m *failoverManager) CheckAll(ctx context.Context) {
 	c := configGet()
 	m.pruneRemoved(c)
@@ -446,13 +420,37 @@ func (m *failoverManager) CheckAll(ctx context.Context) {
 	}
 	secret := readSingBoxAPISecret()
 	base := m.apiBase(c)
+	type job struct {
+		landing LandingService
+		chain   []failoverCandidate
+	}
+	var jobs []job
 	for _, l := range c.Landings {
 		chain := resolveLandingFailoverChain(c, l)
-		if len(chain) < 2 {
-			continue
+		if len(chain) >= 2 {
+			jobs = append(jobs, job{landing: l, chain: chain})
 		}
-		m.checkLanding(ctx, base, secret, l, chain, false)
 	}
+	if len(jobs) == 0 {
+		return
+	}
+	cache := &cycleProbeCache{entries: map[string]*cycleProbeResult{}}
+	if len(jobs) == 1 {
+		m.checkLanding(ctx, base, secret, jobs[0].landing, jobs[0].chain, false, cache)
+		return
+	}
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			m.checkLanding(ctx, base, secret, j.landing, j.chain, false, cache)
+		}(j)
+	}
+	wg.Wait()
 }
 
 func (m *failoverManager) CheckLandingNow(ctx context.Context, landingID string) (*failoverState, error) {
@@ -474,7 +472,7 @@ func (m *failoverManager) CheckLandingNow(ctx context.Context, landingID string)
 	if m.singBoxActiveFn != nil && !m.singBoxActiveFn() {
 		return nil, errors.New("sing-box 未运行")
 	}
-	m.checkLanding(ctx, m.apiBase(c), readSingBoxAPISecret(), *found, chain, true)
+	m.checkLanding(ctx, m.apiBase(c), readSingBoxAPISecret(), *found, chain, true, nil)
 	return m.Snapshot(c, *found), nil
 }
 
@@ -544,7 +542,7 @@ func candidateByTag(chain []failoverCandidate, tag string) (int, failoverCandida
 	return 0, chain[0]
 }
 
-func (m *failoverManager) checkLanding(ctx context.Context, base, secret string, l LandingService, chain []failoverCandidate, probeAll bool) {
+func (m *failoverManager) checkLanding(ctx context.Context, base, secret string, l LandingService, chain []failoverCandidate, probeAll bool, cache *cycleProbeCache) {
 	selTag := landingSelectorTag(l.ID)
 	primary := chain[0]
 
@@ -579,7 +577,9 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	probed := map[string]bool{}
 	probeNode := func(cand failoverCandidate) (bool, int64, string) {
 		probed[cand.Tag] = true
-		ms, err := m.clashProbeDelay(ctx, base, secret, cand.Tag)
+		ms, err := cache.Do(cand.Tag, func() (int64, error) {
+			return m.clashProbeDelay(ctx, base, secret, cand.Tag)
+		})
 		if err == nil {
 			m.mu.Lock()
 			tr := m.getOrCreateLocked(l.ID, primary.Tag)

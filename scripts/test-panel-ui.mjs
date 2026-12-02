@@ -244,9 +244,9 @@ await test('证书脚本仅 Docker+manual 显示；未保存来源隐藏所有�
     assert.ok(!('dynu_client_id' in payload)); assert.equal(entry.pending.hidden, true);
   }
 });
-await test('证书 API Key/邮箱提交与 OAuth 兼容提示；同步脚本 Bash 语法/引号安全', async () => {
-  const b = await boot({ docker: true, certMode: 'manual', dynu: 'oauth' }); await b.tab('cert');
-  assert.match(b.document.querySelector('#content').textContent, /OAuth.*兼容.*迁移/);
+await test('证书 API Key/邮箱提交与未配置提示；同步脚本 Bash 语法/引号安全', async () => {
+  const b = await boot({ docker: true, certMode: 'manual', dynu: 'none' }); await b.tab('cert');
+  assert.match(b.document.querySelector('#content').textContent, /未配置 Dynu API Key/);
   const path = "/etc/your-domain.com/a'quoted\nANSGO_SYNC_EOF\n$(touch /tmp/should-not-exist)";
   const script1 = b.ctx.dockerManualSyncScript(path, '/etc/key.pem'), script2 = b.ctx.dockerManualCronInstallScript(path, '/etc/key.pem');
   for (const text of [script1, script2]) { assert.ok(text.startsWith('#!/usr/bin/env bash\n')); const r = spawnSync('/bin/bash', ['-n'], { input: text, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); }
@@ -427,7 +427,7 @@ await test('证书页动态更新签发切换按钮与概览；服务刷新保�
 await test('落地故障转移配置提交、状态条显示与手动切回主节点', async () => {
   const b = await boot();
   b.fixture.data.landings.landings[1].remote_enabled = true;
-  b.fixture.data.landings.landings[0].failover_id = '2';
+  b.fixture.data.landings.landings[0].failover_ids = ['2'];
   b.fixture.data.landings.landings[0].failover_state = {
     landing_id: '1', active_tag: 'landing-out-2', active_id: '2', active_name: '备用线路',
     failed_over: true, all_down: false, last_check: 1795860000,
@@ -438,90 +438,63 @@ await test('落地故障转移配置提交、状态条显示与手动切回主�
   };
   await b.tab('landing');
   const first = b.get('state.landings.get("1")');
-  assert.equal(first.inputs.failover_id.value, '2');
+  assert.deepEqual([...first.failoverIDs], ['2']);
   assert.match(first.summary.textContent, /已转移 → 备用线路/);
   assert.equal(first.failoverBar.hidden, false);
   assert.match(first.failoverBar.textContent, /当前出口：备用线路 · 42 ms/);
   await click(findButton(first.failoverBar, '切回主节点'));
   assert.deepEqual(b.posts.at(-1), { key: 'landings/failover-switch', body: { id: '1', target: 'landing-out-1' } });
   assert.match(first.summary.textContent, /SS 远端 · 主备/);
-  change(first.inputs.failover_id, 'direct');
+  change(first.failoverSelect, 'direct');
+  await click(findButton(first.root, '添加兜底'));
   await click(findButton(first.root, '保存修改'));
-  assert.equal(b.posts.at(-1).body.failover_id, 'direct');
+  assert.deepEqual(b.posts.at(-1).body.failover_ids, ['2', 'direct']);
 });
-await test('落地支持直接新增多个 Shadowsocks/SOCKS5 故障转移远端、排序、移除与提交', async () => {
+await test('落地支持从其他落地节点有序添加兜底、上移下移、移除与提交', async () => {
   const b = await boot();
+  b.fixture.data.landings.landings[1].remote_enabled = true;
+  b.fixture.data.landings.landings[1].remote_socks = { host: '203.0.113.31', port: 1081, user: 'u2', password: 'p2' };
   await b.tab('landing');
   const first = b.get('state.landings.get("1")');
   assert.equal(first.failoverList.hidden, true);
   assert.equal(first.mark.hidden, true);
 
-  // 新增一个 SS 转移节点 + 一个 SOCKS5 转移节点
-  await click(findButton(first.root, '+ Shadowsocks'));
-  await click(findButton(first.root, '+ SOCKS5'));
+  // 先添加「备用线路 (#2)」，再添加「本机直连 (direct)」
+  change(first.failoverSelect, '2');
+  await click(findButton(first.root, '添加兜底'));
+  change(first.failoverSelect, 'direct');
+  await click(findButton(first.root, '添加兜底'));
   assert.equal(first.failoverList.hidden, false);
-  assert.equal(first.failoverItems.length, 2);
+  assert.deepEqual([...first.failoverIDs], ['2', 'direct']);
   assert.equal(first.mark.hidden, false);
 
-  const [itemSS, itemSocks] = first.failoverItems;
-  assert.equal(itemSS.type, 'ss');
-  assert.equal(itemSS.upBtn.disabled, true);
-  assert.equal(itemSS.downBtn.disabled, false);
-  assert.equal(itemSocks.type, 'socks');
-  assert.equal(itemSocks.upBtn.disabled, false);
-  assert.equal(itemSocks.downBtn.disabled, true);
-
-  input(itemSS.inputs.name, '日本 SS 备');
-  input(itemSS.inputs.ss_host, '203.0.113.30');
-  input(itemSS.inputs.ss_port, 8389);
-  input(itemSS.inputs.ss_password, 'AAAAAAAAAAAAAAAAAAAAAA==');
-
-  // 切换协议保留草稿
-  await click(itemSS.segment.children[1]);
-  assert.equal(itemSS.type, 'socks');
-  input(itemSS.inputs.socks_host, 'draft-socks.example.com');
-  await click(itemSS.segment.children[0]);
-  assert.equal(itemSS.type, 'ss');
-  assert.equal(itemSS.inputs.ss_host.value, '203.0.113.30');
-
-  input(itemSocks.inputs.name, '香港 SOCKS 备');
-  input(itemSocks.inputs.socks_host, '203.0.113.31');
-  input(itemSocks.inputs.socks_port, 1081);
-  input(itemSocks.inputs.socks_user, 'fbuser');
-  input(itemSocks.inputs.socks_password, 'fbpass');
-
-  // 将 SOCKS5 上移到第 1 位，验证边界禁用状态不被重置
-  await click(itemSocks.upBtn);
-  assert.equal(first.failoverItems[0], itemSocks);
-  assert.equal(first.failoverItems[1], itemSS);
-  assert.equal(itemSocks.idxEl.textContent, '备 1');
-  assert.equal(itemSS.idxEl.textContent, '备 2');
-  assert.equal(itemSocks.upBtn.disabled, true);
-  assert.equal(itemSocks.downBtn.disabled, false);
-  assert.equal(itemSS.upBtn.disabled, false);
-  assert.equal(itemSS.downBtn.disabled, true);
+  // 将第 2 项上移到第 1 位
+  const rows = first.failoverList.querySelectorAll('.failover-item');
+  assert.equal(rows.length, 2);
+  await click(findButton(rows[1], '↑'));
+  assert.deepEqual([...first.failoverIDs], ['direct', '2']);
+  await click(findButton(first.failoverList.querySelectorAll('.failover-item')[0], '↓'));
+  assert.deepEqual([...first.failoverIDs], ['2', 'direct']);
 
   // 保存修改并验证请求体顺序和更新后的卡片状态
   await click(findButton(first.root, '保存修改'));
   const body = b.posts.at(-1).body;
-  assert.equal(body.failover_remotes.length, 2);
-  assert.deepEqual(body.failover_remotes[0], { id: '', name: '香港 SOCKS 备', type: 'socks', host: '203.0.113.31', port: 1081, user: 'fbuser', password: 'fbpass' });
-  assert.deepEqual(body.failover_remotes[1], { id: '', name: '日本 SS 备', type: 'ss', host: '203.0.113.30', port: 8389, method: '2022-blake3-aes-128-gcm', password: 'AAAAAAAAAAAAAAAAAAAAAA==' });
+  assert.deepEqual(body.failover_ids, ['2', 'direct']);
+  assert.ok(!('failover_remotes' in body));
 
   const saved = b.get('state.landings.get("1")');
   assert.equal(saved.mark.hidden, true);
-  assert.equal(saved.failoverItems.length, 2);
+  assert.deepEqual([...saved.failoverIDs], ['2', 'direct']);
   assert.match(saved.summary.textContent, /SS 远端 · 主备/);
   assert.equal(saved.failoverBar.hidden, false);
-  assert.match(saved.failoverBar.textContent, /香港 SOCKS 备.*日本 SS 备/);
+  assert.match(saved.failoverBar.textContent, /备用线路.*本机直连/);
 
-  // 移除一个转移节点并保存
-  await click(saved.failoverItems[0].delBtn);
-  assert.equal(saved.failoverItems.length, 1);
+  // 移除第 1 个兜底节点并保存
+  await click(findButton(saved.failoverList.querySelectorAll('.failover-item')[0], '移除'));
+  assert.deepEqual([...saved.failoverIDs], ['direct']);
   assert.equal(saved.mark.hidden, false);
   await click(findButton(saved.root, '保存修改'));
-  assert.equal(b.posts.at(-1).body.failover_remotes.length, 1);
-  assert.equal(b.posts.at(-1).body.failover_remotes[0].name, '日本 SS 备');
+  assert.deepEqual(b.posts.at(-1).body.failover_ids, ['direct']);
 });
 await test('消息提醒页支持 Telegram/邮箱保存、留空保留密钥与测试发送', async () => {
   const b = await boot();
@@ -562,26 +535,19 @@ await test('一步新增落地支持留空自动端口、URI导入、自动启�
   assert.equal(create.inputs.ss_port.value, '8388');
   assert.equal(create.inputs.ss_password.value, 'AAAAAAAAAAAAAAAAAAAAAA==');
 
-  // 2. 添加一个 SOCKS5 备用节点并通过 URI 导入，再选择 direct 兜底
-  await click(findButton(create.root, '+ SOCKS5'));
-  assert.equal(create.failoverItems.length, 1);
-  const fb = create.failoverItems[0];
-  await click(fb.uriImport.toggleBtn);
-  input(fb.uriImport.input, 'socks5://u_bak:p_bak@203.0.113.41:1080#SG-Backup');
-  await click(findButton(fb.uriImport.bar, '解析填入'));
-  assert.equal(fb.inputs.name.value, 'SG-Backup');
-  assert.equal(fb.inputs.socks_host.value, '203.0.113.41');
-  assert.equal(fb.inputs.socks_port.value, '1080');
-  assert.equal(fb.inputs.socks_user.value, 'u_bak');
-  assert.equal(fb.inputs.socks_password.value, 'p_bak');
-  change(create.inputs.failover_id, 'direct');
+  // 2. 选择既有落地节点 #1 作为备 1，并追加 direct 兜底
+  change(create.failoverSelect, '1');
+  await click(findButton(create.root, '添加兜底'));
+  change(create.failoverSelect, 'direct');
+  await click(findButton(create.root, '添加兜底'));
+  assert.deepEqual([...create.failoverIDs], ['1', 'direct']);
 
   // 3. 创建前一键检测主/备远端（不产生创建请求）
   await click(findButton(create.root, '检测主/备远端'));
   assert.equal(b.posts.at(-1).key, 'landings/probe');
   const probeBox = create.out.querySelector('.diagnostic');
   assert.ok(probeBox);
-  assert.match(probeBox.textContent, /主节点.*SG-Primary.*备 1.*SG-Backup.*兜底.*本机直连/);
+  assert.match(probeBox.textContent, /主节点.*SG-Primary.*备 1.*远端出口.*兜底.*本机直连/);
   assert.match(probeBox.textContent, /远端可用/);
 
   // 4. 端口和密码均留空，点击「创建落地」一步提交全部参数
@@ -593,19 +559,17 @@ await test('一步新增落地支持留空自动端口、URI导入、自动启�
   assert.equal('password' in postCreate.body, false, '留空密码不传 password 由后端自动生成');
   assert.equal(postCreate.body.remote_enabled, true);
   assert.equal(postCreate.body.remote_ss.host, '203.0.113.40');
-  assert.equal(postCreate.body.failover_remotes.length, 1);
-  assert.equal(postCreate.body.failover_remotes[0].type, 'socks');
-  assert.equal(postCreate.body.failover_id, 'direct');
+  assert.deepEqual(postCreate.body.failover_ids, ['1', 'direct']);
 
   // 5. 新建卡片自动展开且含故障转移条，新增表单自动清空复原
   const createdCard = b.get('state.landings.get("3")');
   assert.ok(createdCard);
   assert.equal(createdCard.root.open, true);
   assert.equal(createdCard.failoverBar.hidden, false);
-  assert.match(createdCard.failoverBar.textContent, /SG-Primary.*SG-Backup.*本机直连/);
+  assert.match(createdCard.failoverBar.textContent, /SG-Primary.*远端出口.*本机直连/);
   assert.equal(create.inputs.name.value, '');
   assert.equal(create.inputs.remote_enabled.value, 'false');
-  assert.equal(create.failoverItems.length, 0);
+  assert.equal(create.failoverIDs.length, 0);
   assert.equal(create.mark.hidden, true);
 });
 await test('节点页与落地页健康检测均展示主节点和备用节点状态，备节点异常标警告并刷新状态条', async () => {
@@ -657,5 +621,45 @@ await test('parseRemoteURI 覆盖 SIP002/Legacy SS 与 IPv6 SOCKS5 并在非法�
   const r2 = b.ctx.parseRemoteURI('socks5://u%3A1:p%232@[2001:db8::1]:1080#V6');
   assert.deepEqual({ ...r2 }, { type: 'socks', host: '2001:db8::1', port: 1080, user: 'u:1', password: 'p#2', name: 'V6' });
   assert.throws(() => b.ctx.parseRemoteURI('vmess://invalid'), /仅支持 ss:\/\/ 或 socks5:\/\//);
+});
+await test('代理服务支持同协议新增多端口、编辑、重置凭证、删除并在仪表盘与节点页展示', async () => {
+  const b = await boot();
+  await b.tab('mgmt');
+  const anytlsCard = b.get('state.services.get("anytls")');
+  await click(findButton(anytlsCard.root, '+ 加端口'));
+  const create = b.get('state.serviceCreate');
+  assert.equal(create.root.open, true);
+  assert.equal(create.inputs.type.value, 'anytls');
+
+  input(create.inputs.name, 'AnyTLS 专线');
+  input(create.inputs.port, 24800);
+  await click(findButton(create.root, '创建服务'));
+  assert.equal(b.posts.at(-1).key, 'services');
+  assert.equal(b.posts.at(-1).body.type, 'anytls');
+  assert.equal(b.posts.at(-1).body.port, 24800);
+
+  const extra = b.get('state.services.get("1")');
+  assert.ok(extra);
+  assert.equal(extra.root.open, true);
+  input(extra.inputs.name, 'AnyTLS 港线');
+  input(extra.inputs.port, 24801);
+  await click(findButton(extra.root, '保存修改'));
+  assert.equal(b.posts.at(-1).key, 'services/update');
+  assert.equal(b.posts.at(-1).body.port, 24801);
+
+  await b.tab('dash');
+  assert.match(b.document.querySelector('#content').textContent, /AnyTLS 港线.*:24801/);
+  await b.tab('node');
+  const extraNode = b.document.querySelector('[data-fold="node.svc.1"]');
+  assert.ok(extraNode);
+  assert.match(extraNode.textContent, /24801/);
+
+  await b.tab('mgmt');
+  const reloadedExtra = b.get('state.services.get("1")');
+  await click(findButton(reloadedExtra.root, '重置凭证'));
+  assert.equal(b.posts.at(-1).key, 'services/regen');
+  await click(findButton(b.get('state.services.get("1")').root, '删除'));
+  assert.equal(b.posts.at(-1).key, 'services/delete');
+  assert.equal(b.get('state.services.has("1")'), false);
 });
 console.log(`\nPASS=${passed} FAIL=0`);

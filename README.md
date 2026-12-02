@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.7.5-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.8.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.7.5**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.7.5` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.8.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.8.0` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.7.5
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.8.0
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.7.5
+  | bash -s -- --docker --yes --ver v1.8.0
 
 # 查询并升级至最新稳定版（含同版本修复重装）
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
@@ -201,8 +201,8 @@ systemctl disable --now ansgo-autoupgrade.timer
 
 ## ✨ 核心特性
 
-- Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 按需启用（未使用的协议不占端口与常驻内存）；安装时显式指定服务参数或 `--services` 会自动启用并启动，安装完成直接输出面板地址与首次凭证。
-- 多落地服务支持**一步创建**与 `ss://` / `socks5://` URI 一键导入，为 SS 与 SOCKS5 分别保存远端草稿；支持每条落地最多 16 个内联远端备节点及跨落地级联 / 直连兜底的**零重启故障自动转移**，故障热切、恢复平滑回切。
+- Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 按需启用，并支持**同协议或不同协议配置多个独立端口实例**（独立凭证、独立 URI 与二维码、跨进程全局端口冲突校验）；未使用的协议不占端口与常驻内存，安装时显式指定服务参数或 `--services` 会自动启用并启动。
+- 多落地服务支持**一步创建**与 `ss://` / `socks5://` URI 一键导入，为 SS 与 SOCKS5 分别保存远端草稿；故障转移简化为按优先级直接选择其他落地节点（或 `direct` 本机直连），支持多跳、互备与纯备用落地（入站关闭）的**零重启故障自动转移**，存量部署一键升级时会自动将历史内联备节点拆分为独立备用落地服务。
 - **主备全链路运行检测**：节点信息页与落地服务页一键并发检测本机入站、主节点与全部备用节点（含 RFC 1928/1929 SOCKS5 协议级鉴权与代理连通性探测），并支持保存前草稿预试测。
 - 后台内置**消息提醒**（支持 Telegram Bot 与邮箱 SMTP），实时推送落地故障转移/恢复、核心服务异常、证书临期、登录锁定与系统升级结果。
 - 极简暗/亮双主题控制台（默认跟随系统外观并实时联动，可三态切换），支持移动端抽屉、未保存提示、统一错误反馈与系统维护。
@@ -225,7 +225,7 @@ systemctl disable --now ansgo-autoupgrade.timer
 
 ### 证书
 
-默认 `acme` 通过 Dynu DNS-01 签发，推荐使用 `--dynu-key <DYNU_API_KEY>`；旧 `--dynu-client-id` 与 `--dynu-secret` 仅为兼容保留。已有证书使用 `manual` 模式。
+默认 `acme` 通过 Dynu DNS-01 签发，使用 `--dynu-key <DYNU_API_KEY>`。已有证书使用 `manual` 模式。
 
 </details>
 
@@ -237,8 +237,7 @@ systemctl disable --now ansgo-autoupgrade.timer
 | 参数 | 说明 |
 |---|---|
 | `--domain <DOMAIN>` | 必填域名。 |
-| `--dynu-key <KEY>` | Dynu API Key，ACME 推荐凭证。 |
-| `--dynu-client-id <ID>`、`--dynu-secret <SECRET>` | 兼容旧 Dynu OAuth 配置。 |
+| `--dynu-key <KEY>` | Dynu API Key，ACME 自动签发凭证。 |
 | `--email <EMAIL>` | ACME 注册邮箱，默认 `admin@<DOMAIN>`。 |
 | `--cert-mode <acme 或 manual>` | 选择自动签发或已有证书。 |
 | `--cert-fullchain <PATH>`、`--cert-privkey <PATH>` | manual 模式必填的绝对路径。 |
@@ -268,8 +267,8 @@ systemctl disable --now ansgo-autoupgrade.timer
 |---|---|
 | 仪表盘 | 汇总内存、负载、运行时长、TCP、证书与服务运行状态，支持快捷健康检测。 |
 | 节点信息 | 显示已启用协议与落地节点的地址、端口、凭证、URI 和二维码，支持逐卡一键健康检测。 |
-| 服务管理 | 安装、卸载、启停、重启、修复、检测并编辑四种代理服务。 |
-| 落地服务 | 一步创建多个 AnyTLS 入站（支持端口/密码留空自动生成与 `ss://`/`socks5://` URI 导入），维护 SS / SOCKS5 双草稿与多远端故障转移，支持主备全链路健康检测与保存前草稿试测。 |
+| 服务管理 | 安装、卸载、启停、重启、修复、检测并编辑代理服务，支持同协议或不同协议新增多个独立端口实例。 |
+| 落地服务 | 一步创建多个 AnyTLS 入站（支持端口/密码留空自动生成与 `ss://`/`socks5://` URI 导入），维护 SS / SOCKS5 双草稿并直接从其他落地节点有序选择故障转移兜底，支持主备全链路健康检测与保存前草稿试测。 |
 | 证书管理 | 切换 `acme`/`manual`、配置 Dynu、签发、续期、重载及 Docker manual 同步指引。 |
 | 消息提醒 | 配置 Telegram Bot 与邮箱 SMTP 渠道，按需开关 5 类运维告警事件，支持即时测试发送与最近 50 条发送记录。 |
 | 系统维护 | 查看资源、磁盘、备份和日志；裸金属可在线升级、管理自动升级和清理空间，Docker 提供更新检查与宿主机升级命令。 |
@@ -414,6 +413,22 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.8.0
+
+- **代理服务多端口 / 多实例支持**：
+  - 新增 `services_schema: 1` 多实例模型（上限 64 条），支持同协议（AnyTLS、NaiveProxy、Shadowsocks-2022、SOCKS5）或不同协议配置多个独立监听端口、独立凭证、独立 URI/二维码与全局跨进程端口冲突校验；保留 4 个默认槽位与原有 `secrets.env` 键名及旧 API 100% 兼容。
+- **落地服务兜底简化 + 一键升级无感自动拆分迁移**：
+  - 故障转移简化为按优先级直接从已有落地服务（或 `direct` 本机直连）有序选择兜底节点（`failover_ids[]`，支持多跳 BFS 级联、互备防环与纯备用落地，落地总数上限提升至 64）。
+  - 存量部署执行一键升级时，`ansgo_migrate` 与 Go 面板启动迁移会自动将旧版内联 `failover_remotes[]` 拆分为独立纯备用落地服务（`enabled: false`，相同远端自动去重、自动分配不冲突端口并补齐密钥），再按原优先级合并写入 `failover_ids[]`，升级不中断现有主备顺序。
+- **清理域名自动验证备用 OAuth2 认证**：
+  - 统一使用 Dynu API Key（`dns_dynukey.sh`），彻底清理历史 OAuth2 备用参数、脚本分支与旧字段（升级迁移自动清理 `panel.json` 残留旧键）。
+- **全栈系统排查与网络响应效率优化（裸金属 + Docker）**：
+  - 升级内核网络调优 `ansgo_tune`（自动加载 `tcp_bbr`、启用 `tcp_notsent_lowat=16384`、扩大连接队列与按内存自适应 socket 缓冲，支持内容指纹升级并保留用户手改），并补齐 Docker 宿主机安装/升级与落地机的网络调优；`sing-box` 出站配置 `connect_timeout: 5s` 与 TCP keepalive，`Caddyfile` 统一启用 `auto_https off`。
+  - 移除 Docker Compose 默认硬 `cpus: 1.0` 配额避免多核 CFS 节流尾延迟，清理容器启动前无效 `systemctl` 调用，提升 `sing-box`/`caddy` 的 `TasksMax=256`。
+  - 优化 Go 面板并发与响应速度：移除只读 GET 接口误持的全局写锁、引入单次读盘缓存、合并 `systemctl is-active` 批量查询、健康检测改用纯 Go `/proc/net/tcp{,6}` 监听检查、Docker 跳过无效 `timedatectl`、启用 SQLite WAL 与按需 gzip 压缩、故障转移巡检改为有界并发加单周期共享探测缓存。
+
+详见 [v1.8.0 release notes](docs/release-v1.8.0.md)。
 
 ### v1.7.5
 

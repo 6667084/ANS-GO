@@ -89,8 +89,8 @@ ansgo_limits(){
   total=$(ansgo_memory_mb) || return 1
   for unit in sing-box caddy ansgo-panel; do
     case "$unit" in
-      sing-box) max=$((total * 35 / 100)); [ "$max" -ge 96 ] || max=96; weight=200; oom=-500; tasks=192;;
-      caddy) max=$((total * 25 / 100)); [ "$max" -ge 64 ] || max=64; weight=150; oom=-400; tasks=128;;
+      sing-box) max=$((total * 35 / 100)); [ "$max" -ge 96 ] || max=96; weight=200; oom=-500; tasks=256;;
+      caddy) max=$((total * 25 / 100)); [ "$max" -ge 64 ] || max=64; weight=150; oom=-400; tasks=256;;
       ansgo-panel)
         max=$((total * 15 / 100))
         [ "$max" -ge 48 ] || max=48
@@ -141,23 +141,88 @@ PYHASH
 }
 
 ansgo_tune(){
-  local root="${ANSGO_ROOT:-}"
+  local root="${ANSGO_ROOT:-}" total file tmp
   mkdir -p "$root/etc/sysctl.d" "$root/etc/systemd/journald.conf.d"
-  # 旧同名项目配置保留，避免升级覆盖用户对网络参数的调整。
-  if [ ! -f "$root/etc/sysctl.d/99-ansgo-tune.conf" ]; then
-    cat > "$root/etc/sysctl.d/99-ansgo-tune.conf" <<'EOF'
+  file="$root/etc/sysctl.d/99-ansgo-tune.conf"
+  total=$(ansgo_memory_mb 2>/dev/null || echo 512)
+  # 内容指纹匹配（或为未改动的旧版托管模板）才升级；用户手改的网络参数严格保留。
+  local should_write=1
+  if [ -e "$file" ]; then
+    if ! python3 - "$file" <<'PYTUNEHASH'
+import hashlib, sys
+raw = open(sys.argv[1], 'rb').read()
+lines = raw.splitlines(keepends=True)
+hashes = [x[len(b'# ansgo-hash: '):].strip() for x in lines if x.startswith(b'# ansgo-hash: ')]
+if hashes:
+    body = b''.join(x for x in lines if not x.startswith(b'# ansgo-hash: '))
+    sys.exit(0 if hashes == [hashlib.sha256(body).hexdigest().encode()] else 1)
+legacy = (
+    b"# managed-by: ansgo\n"
+    b"net.core.default_qdisc = fq\n"
+    b"net.ipv4.tcp_congestion_control = bbr\n"
+    b"net.ipv4.tcp_fastopen = 3\n"
+    b"net.ipv4.tcp_slow_start_after_idle = 0\n"
+    b"net.ipv4.tcp_mtu_probing = 1\n"
+    b"net.ipv4.tcp_tw_reuse = 1\n"
+    b"net.ipv4.tcp_fin_timeout = 15\n"
+    b"net.ipv4.tcp_keepalive_time = 300\n"
+    b"net.ipv4.tcp_keepalive_intvl = 30\n"
+    b"net.ipv4.tcp_keepalive_probes = 3\n"
+)
+sys.exit(0 if raw == legacy else 1)
+PYTUNEHASH
+    then
+      printf '保留用户网络调优配置: %s\n' "$file"
+      should_write=0
+    fi
+  fi
+  if [ "$should_write" = 1 ]; then
+    local buf_max tcp_rmem tcp_wmem
+    if [ "$total" -le 512 ]; then
+      # <=512MB 低配 VPS：控制单连接缓冲上限，防止并发突发内存抖动
+      buf_max=2621440
+      tcp_rmem="4096 87380 4194304"
+      tcp_wmem="4096 65536 4194304"
+    else
+      # >512MB 机器：满足 quic-go/HTTP3 (7.5MB) 与高 BDP 跨国链路吞吐
+      buf_max=7500000
+      tcp_rmem="4096 131072 16777216"
+      tcp_wmem="4096 65536 16777216"
+    fi
+    tmp=$(mktemp -d "$(dirname "$file")/.ansgo-tune.XXXXXX") || return 1
+    if ! cat > "$tmp/tune" <<EOF
 # managed-by: ansgo
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
 net.ipv4.tcp_fastopen = 3
 net.ipv4.tcp_slow_start_after_idle = 0
 net.ipv4.tcp_mtu_probing = 1
+net.ipv4.tcp_notsent_lowat = 16384
 net.ipv4.tcp_tw_reuse = 1
 net.ipv4.tcp_fin_timeout = 15
 net.ipv4.tcp_keepalive_time = 300
 net.ipv4.tcp_keepalive_intvl = 30
 net.ipv4.tcp_keepalive_probes = 3
+net.core.somaxconn = 4096
+net.ipv4.tcp_max_syn_backlog = 4096
+net.core.netdev_max_backlog = 4096
+net.core.rmem_max = ${buf_max}
+net.core.wmem_max = ${buf_max}
+net.ipv4.tcp_rmem = ${tcp_rmem}
+net.ipv4.tcp_wmem = ${tcp_wmem}
 EOF
+    then rm -rf "$tmp"; return 1; fi
+    if ! python3 - "$tmp/tune" <<'PYHASH'
+import hashlib, sys
+p = sys.argv[1]
+body = open(p, 'rb').read()
+with open(p, 'wb') as f:
+    f.write(b'# ansgo-hash: '+hashlib.sha256(body).hexdigest().encode()+b'\n'+body)
+PYHASH
+    then rm -rf "$tmp"; return 1; fi
+    chmod 644 "$tmp/tune" || { rm -rf "$tmp"; return 1; }
+    mv "$tmp/tune" "$file" || { rm -rf "$tmp"; return 1; }
+    rm -rf "$tmp"
   fi
   # 取所有既有 drop-in 的更严格值，避免项目文件放宽用户限制。
   python3 - "$root" <<'PY'
@@ -194,7 +259,8 @@ with open(p, 'w') as f:
         f.write(k+'='+text+'\n')
 PY
   [ -n "$root" ] && return 0
-  sysctl -p /etc/sysctl.d/99-ansgo-tune.conf >/dev/null 2>&1 || true
+  modprobe tcp_bbr 2>/dev/null || true
+  sysctl -e -p /etc/sysctl.d/99-ansgo-tune.conf >/dev/null 2>&1 || true
   # 不再设置所有用户的 nofile；旧项目 limits 文件由 unit drop-in 取代。
   if [ -f /etc/security/limits.d/99-ansgo.conf ] &&
      grep -q '1048576' /etc/security/limits.d/99-ansgo.conf; then
@@ -205,7 +271,7 @@ PY
 
 ansgo_migrate(){
   python3 - "$1" "$2" <<'PY'
-import base64, json, os, random, sys, tempfile
+import base64, json, os, random, sys, tempfile, uuid
 conf, secrets = sys.argv[1:]
 d = json.load(open(conf))
 def atomic(path, data):
@@ -217,6 +283,33 @@ def atomic(path, data):
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
+def norm_ss2022_key(method, key):
+    want = 16 if method.startswith('2022-blake3-aes-128') else (32 if method.startswith('2022-blake3-aes-256') or method == '2022-blake3-chacha20-poly1305' else 0)
+    if not want:
+        return key, True
+    s = (key or '').strip().replace('-', '+').replace('_', '/')
+    if not s:
+        return '', False
+    for pad in ('', '=', '==', '==='):
+        try:
+            raw = base64.b64decode((s + pad).encode(), validate=True)
+            if len(raw) == want:
+                return base64.b64encode(raw).decode(), True
+        except (ValueError, TypeError):
+            pass
+    return key, False
+def valid_remote(rtype, host, port, method, user, password):
+    host = (host or '').strip()
+    if not host or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in host):
+        return False
+    if not (1 <= port <= 65535):
+        return False
+    if rtype == 'socks':
+        return bool(user and password and not any(c == ':' or c.isspace() for c in user + password))
+    if not method or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in method) or not password:
+        return False
+    _, ok = norm_ss2022_key(method, password)
+    return ok
 if not isinstance(d.get('landings'), list):
     d['landings'] = []
     if d.get('anytls2_port'):
@@ -230,18 +323,151 @@ if not isinstance(d.get('landings'), list):
             remote_method=d.get('ss_landing_method') or '2022-blake3-aes-128-gcm',
             remote_password=d.get('ss_landing_password', ''), remote_user=''))
 for k in list(d):
-    if k in ('group2_enabled','anytls2_port','naive2_port') or k.startswith('ss_landing_'):
+    if k in ('group2_enabled','anytls2_port','naive2_port','dynu_client_id','dynu_secret') or k.startswith('ss_landing_'):
         d.pop(k)
-# 新 schema 的一次性迁移由 Go 面板完成，此处不写 landings_schema。
 for k, v in dict(auto_upgrade='false', backup_keep=5, server_ip='',
                  panel_title='ANS-GO 管理面板', svc_socks_enabled='false',
-                 dynu_api_key='', dynu_client_id='', dynu_secret='', acme_email='',
+                 dynu_api_key='', acme_email='',
                  cert_host_fullchain='', cert_host_privkey='').items():
     d.setdefault(k, v)
 if not d.get('socks_port'):
     used = {d.get(k) for k in ('panel_port','ss_port','anytls_port','naive_port')}
     used.update(x.get('port') for x in d['landings'])
     d['socks_port'] = random.choice([p for p in range(10000,65536) if p not in used])
+
+# 自动拆分旧版内联 failover_remotes[] 为独立备用落地服务（enabled=false）并合并进 failover_ids[]。
+# 纯 v1 旧配置（无 landings_schema 且无 failover_remotes/failover_id）保持不写 landings_schema，交由 Go 面板完成 v1->v2 远端自动启用。
+schema_ver = int(d.get('landings_schema') or 0)
+has_legacy_failover = any(
+    isinstance(x, dict) and (x.get('failover_remotes') or str(x.get('failover_id') or '').strip())
+    for x in d['landings']
+)
+split_ids = []
+if schema_ver >= 2 or has_legacy_failover:
+    next_id = int(d.get('landing_next_id') or 1)
+    for x in d['landings']:
+        if isinstance(x, dict):
+            try:
+                n = int(str(x.get('id') or '').strip())
+                if n >= next_id:
+                    next_id = n + 1
+            except ValueError:
+                pass
+    if next_id < 1:
+        next_id = 1
+    used_ports = {22, 80, 443}
+    for k in ('panel_port', 'ss_port', 'anytls_port', 'socks_port', 'naive_port', 'singbox_api_port'):
+        try:
+            p = int(d.get(k) or 0)
+            if p > 0:
+                used_ports.add(p)
+        except (ValueError, TypeError):
+            pass
+    for x in d['landings']:
+        if isinstance(x, dict):
+            try:
+                p = int(x.get('port') or 0)
+                if p > 0:
+                    used_ports.add(p)
+            except (ValueError, TypeError):
+                pass
+    for svc in (d.get('services') or []):
+        if isinstance(svc, dict):
+            try:
+                p = int(svc.get('port') or 0)
+                if p > 0:
+                    used_ports.add(p)
+            except (ValueError, TypeError):
+                pass
+    def pick_port():
+        avail = [p for p in range(10000, 65536) if p not in used_ports]
+        p = random.choice(avail) if avail else 23461
+        used_ports.add(p)
+        return p
+    split_by_fp = {}
+    orig_len = len(d['landings'])
+    for i in range(orig_len):
+        L = d['landings'][i]
+        if not isinstance(L, dict):
+            continue
+        lid = str(L.get('id') or '').strip()
+        old_frs = L.get('failover_remotes') or []
+        old_fid = str(L.get('failover_id') or '').strip()
+        if schema_ver >= 3 and not old_frs and not old_fid:
+            continue
+        merged = []
+        seen = set()
+        def add_merged(fid):
+            fid = str(fid or '').strip()
+            if not fid or fid == lid or fid in seen or len(merged) >= 16:
+                return
+            seen.add(fid)
+            merged.append(fid)
+        for idx, fr in enumerate(old_frs):
+            if not isinstance(fr, dict):
+                continue
+            ftype = str(fr.get('type') or 'ss').strip().lower()
+            if ftype != 'socks':
+                ftype = 'ss'
+            fhost = str(fr.get('host') or '').strip()
+            try:
+                fport = int(fr.get('port') or 0)
+            except (ValueError, TypeError):
+                fport = 0
+            fmethod = str(fr.get('method') or '').strip()
+            fuser = str(fr.get('user') or '').strip()
+            fpass = str(fr.get('password') or '')
+            if not fhost and fport <= 0 and not fpass and not fuser:
+                continue
+            if ftype == 'ss':
+                if not fmethod:
+                    fmethod = '2022-blake3-aes-128-gcm'
+                norm_p, ok_p = norm_ss2022_key(fmethod, fpass)
+                if ok_p:
+                    fpass = norm_p
+                fuser = ''
+            else:
+                fmethod = ''
+            fp = (ftype, fhost, fport, fmethod, fuser, fpass)
+            if fp in split_by_fp:
+                ex_id, ex_ready = split_by_fp[fp]
+                if ex_ready:
+                    add_merged(ex_id)
+                continue
+            new_id = str(next_id)
+            next_id += 1
+            base_name = str(L.get('name') or '').strip() or ('落地 #' + lid)
+            fname = str(fr.get('name') or '').replace('\r', '').replace('\n', '').strip()
+            if not fname:
+                fname = f'{base_name}-备{idx + 1}'
+            fname = fname[:64]
+            ready = valid_remote(ftype, fhost, fport, fmethod, fuser, fpass)
+            nl = dict(
+                id=new_id, name=fname, enabled=False, port=pick_port(),
+                remote_enabled=ready, remote_type=ftype,
+                remote_ss=dict(host=fhost, port=fport, method=fmethod, password=fpass) if ftype == 'ss' else dict(host='', port=0, method='', password=''),
+                remote_socks=dict(host=fhost, port=fport, user=fuser, password=fpass) if ftype == 'socks' else dict(host='', port=0, user='', password=''),
+            )
+            d['landings'].append(nl)
+            split_by_fp[fp] = (new_id, ready)
+            split_ids.append(new_id)
+            if ready:
+                add_merged(new_id)
+        for fid in (L.get('failover_ids') or []):
+            add_merged(fid)
+        if old_fid:
+            add_merged(old_fid)
+        if merged:
+            L['failover_ids'] = merged
+        else:
+            L.pop('failover_ids', None)
+        L.pop('failover_id', None)
+        L.pop('failover_remotes', None)
+    d['landing_next_id'] = next_id
+    d['landings_schema'] = 3
+    if split_ids:
+        print(f"已将旧版内联兜底节点自动拆分为 {len(split_ids)} 个独立备用落地服务（ID: {','.join(split_ids)}）")
+
 if os.path.exists(secrets):
     lines = open(secrets).read().splitlines()
     data = {}
@@ -257,6 +483,11 @@ if os.path.exists(secrets):
         old, new = 'ANYTLS2_'+suffix, 'LANDING_1_'+suffix
         if old in data:
             data.setdefault(new, data.pop(old))
+    for new_id in split_ids:
+        data.setdefault(f'LANDING_{new_id}_PASS', os.urandom(12).hex())
+        data.setdefault(f'LANDING_{new_id}_UUID', str(uuid.uuid4()))
+    if any(isinstance(x, dict) and (x.get('failover_ids') or x.get('failover_id')) for x in d['landings']):
+        data.setdefault('SINGBOX_API_SECRET', os.urandom(24).hex())
     data.setdefault('SOCKS_USER', os.urandom(6).hex())
     data.setdefault('SOCKS_PASS', os.urandom(12).hex())
     method = data.get('SS_METHOD', d.get('ss_method','2022-blake3-aes-128-gcm'))

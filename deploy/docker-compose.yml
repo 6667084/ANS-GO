@@ -16,7 +16,7 @@
 #
 # 手动首次部署需先准备 ansgo.env，至少包含：
 #   DOMAIN=your-domain.com
-#   DYNU_API_KEY=...                 # 路径 A（或用 DYNU_CLIENT_ID+DYNU_SECRET 路径 B）
+#   DYNU_API_KEY=...                 # Dynu API Key（DNS-01 自动签发必填）
 #   PANEL_PASS=...                   # 管理员密码（仅首次生效）
 #   URL_PATH=/xxxx/                  # 面板随机 URL 路径（仅首次生效）
 # =============================================================================
@@ -42,11 +42,11 @@ services:
     #                   可用 --docker-mem <MB> 覆盖；手动部署可按机器规格自行调整。
     #   memswap_limit : 内存+swap 总上限（比 mem_limit 多 256m swap 缓冲，防过早 OOM）。
     #   pids_limit    : 进程数上限（防 fork 炸弹；正常业务约 30-60 进程）。
+    #   cpu_shares    : CPU 竞争时软权重（不设硬 cpus 配额，避免多核 KVM 出现 CFS 节流尾延迟）。
     mem_limit: 512m
     memswap_limit: 768m
     pids_limit: 512
     cpu_shares: 512
-    cpus: 1.0
     # ---- v1.5.36: 容器日志限制（json-file 轮转，防长期运行日志写满小盘）----
     logging:
       driver: json-file

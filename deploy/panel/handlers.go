@@ -134,6 +134,14 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(nodeHandler)(w, r)
 	case rel == "api/service":
 		requireAuth(serviceHandler)(w, r)
+	case rel == "api/services":
+		requireAuth(servicesHandler)(w, r)
+	case rel == "api/services/update":
+		requireAuth(serviceUpdateHandler)(w, r)
+	case rel == "api/services/delete":
+		requireAuth(serviceDeleteHandler)(w, r)
+	case rel == "api/services/regen":
+		requireAuth(serviceRegenHandler)(w, r)
 	case rel == "api/port":
 		requireAuth(portHandler)(w, r)
 	case rel == "api/regen":
@@ -278,21 +286,52 @@ func logoutHandler(w http.ResponseWriter, r *http.Request) {
 
 // ===================== 仪表盘 =====================
 
+func coreUnitsActive() (sbActive, caddyActive, panelActive bool) {
+	out, _ := command("systemctl", "is-active", "sing-box", "caddy", "ansgo-panel").Output()
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) >= 3 {
+		return strings.TrimSpace(lines[0]) == "active",
+			strings.TrimSpace(lines[1]) == "active",
+			strings.TrimSpace(lines[2]) == "active"
+	}
+	return svcActive("sing-box") == "active",
+		svcActive("caddy") == "active",
+		svcActive("ansgo-panel") == "active"
+}
+
 func dashboardHandler(w http.ResponseWriter, r *http.Request) {
 	c := configGet()
-	sbActive := svcActive("sing-box") == "active"
-	caddyActive := svcActive("caddy") == "active"
-	panelActive := svcActive("ansgo-panel") == "active"
+	sbActive, caddyActive, panelActive := coreUnitsActive()
 	ssEnabled := c.SvcSSEnabled == "true"
 	anytlsEnabled := c.SvcAnyTLSEnabled == "true"
 	socksEnabled := c.SvcSocksEnabled == "true"
 	naiveEnabled := c.SvcNaiveEnabled == "true"
-	caddyNeeded := c.CaddyEnable == "true" || naiveEnabled
+	caddyNeeded := needCaddy(c)
+	sbNeeded := needSingBox(c)
 	svcStatus := func(enabled, carrierActive bool) string {
 		if enabled && carrierActive {
 			return "active"
 		}
 		return "inactive"
+	}
+	svcs := effectiveServices(c)
+	items := make([]map[string]any, 0, len(svcs))
+	for _, s := range svcs {
+		unit := serviceUnit(s.Type)
+		carrier := sbActive
+		if unit == "caddy" {
+			carrier = caddyActive
+		}
+		items = append(items, map[string]any{
+			"id":         s.ID,
+			"type":       s.Type,
+			"name":       s.Name,
+			"enabled":    s.Enabled,
+			"active":     svcStatus(s.Enabled, carrier),
+			"port":       s.Port,
+			"unit":       unit,
+			"is_default": isDefaultServiceID(s.ID),
+		})
 	}
 	resp := map[string]any{
 		"services": map[string]string{
@@ -302,13 +341,18 @@ func dashboardHandler(w http.ResponseWriter, r *http.Request) {
 			"socks":    svcStatus(socksEnabled, sbActive),
 			"panel":    map[bool]string{true: "active", false: "inactive"}[panelActive],
 			"caddy":    svcStatus(caddyNeeded, caddyActive),
-			"sing-box": svcStatus(ssEnabled || anytlsEnabled || socksEnabled || len(enabledLandings(c)) > 0, sbActive),
+			"sing-box": svcStatus(sbNeeded, sbActive),
 		},
-		"svc_enabled": map[string]bool{"ss": ssEnabled, "anytls": anytlsEnabled, "socks": socksEnabled, "naive": naiveEnabled},
-		"ports":       map[string]int{"naive": c.NaivePort, "anytls": c.AnyTLSPort, "socks": c.SocksPort, "ss": c.SSPort, "panel": c.PanelPort},
-		"domain":      c.Domain,
-		"url":         fmt.Sprintf("https://%s:%d%s", c.Domain, c.PanelPort, c.URLPath),
-		"mem":         memInfo(), "load": loadAvg(), "uptime": uptimeHours(), "tcp": tcpEstabCount(), "cert": certInfoFull(c),
+		"service_items":    items,
+		"svc_enabled":      map[string]bool{"ss": ssEnabled, "anytls": anytlsEnabled, "socks": socksEnabled, "naive": naiveEnabled},
+		"ports":            map[string]int{"naive": c.NaivePort, "anytls": c.AnyTLSPort, "socks": c.SocksPort, "ss": c.SSPort, "panel": c.PanelPort},
+		"domain":           c.Domain,
+		"url":              fmt.Sprintf("https://%s:%d%s", c.Domain, c.PanelPort, c.URLPath),
+		"mem":              memInfo(),
+		"load":             loadAvg(),
+		"uptime":           uptimeHours(),
+		"tcp":              tcpEstabCount(),
+		"cert":             certInfoFull(c),
 		"landings_enabled": len(enabledLandings(c)),
 	}
 	jwrite(w, 200, resp)
@@ -410,20 +454,60 @@ func bracketIPv6Host(host string) string {
 }
 
 func nodeHandler(w http.ResponseWriter, r *http.Request) {
-	configChangeMu.Lock()
-	defer configChangeMu.Unlock()
 	c := configGet()
-	sec := readSecrets()
-	uris := buildURIs(c, sec)
+	secMap := readAllSecretsMap()
+	sec := secretsFromMap(secMap)
+	uris := buildURIsFromMap(c, sec, secMap)
 	ip, hint := resolveServerIP(c)
 	// host 字段与 URI 连接主机对齐（优先连接 IP，回退域名）；naive 保留域名；
 	// sni 字段始终为域名（与 URI 的 sni= 参数一致）。
 	connHost := nodeConnectHost(c)
+	bracketHost := bracketIPv6Host(connHost)
+	svcs := effectiveServices(c)
+	svcList := make([]map[string]any, 0, len(svcs))
+	for _, s := range svcs {
+		creds := readServiceCredsFromMap(s, secMap)
+		host := connHost
+		if s.Type == "naive" {
+			host = c.Domain
+		}
+		entry := map[string]any{
+			"id":         s.ID,
+			"type":       s.Type,
+			"name":       s.Name,
+			"enabled":    s.Enabled,
+			"port":       s.Port,
+			"host":       host,
+			"uri":        buildServiceURI(c, s, creds, bracketHost),
+			"is_default": isDefaultServiceID(s.ID),
+		}
+		switch s.Type {
+		case "ss":
+			entry["method"] = creds.Method
+			entry["key"] = creds.Key
+			entry["password"] = creds.Key
+		case "anytls":
+			entry["pass"] = creds.Pass
+			entry["password"] = creds.Pass
+			entry["sni"] = c.Domain
+		case "socks":
+			entry["user"] = creds.User
+			entry["pass"] = creds.Pass
+			entry["password"] = creds.Pass
+		case "naive":
+			entry["user"] = creds.User
+			entry["pass"] = creds.Pass
+			entry["password"] = creds.Pass
+			entry["sni"] = c.Domain
+			entry["disguise"] = s.Disguise
+		}
+		svcList = append(svcList, entry)
+	}
 	// v1.5.26: 落地服务列表（替代旧 anytls2 单条）
 	landings := []map[string]any{}
 	for _, L := range c.Landings {
 		normalizeLanding(&L)
-		pass, _, _ := readLandingSecrets(L.ID)
+		pass := secMap["LANDING_"+L.ID+"_PASS"]
 		via := "direct"
 		if L.RemoteEnabled && L.RemoteHost != "" && L.RemotePort != 0 {
 			if L.RemoteType == "socks" {
@@ -432,19 +516,27 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 				via = "ss-landing"
 			}
 		}
+		fids := effectiveFailoverIDs(L)
+		if fids == nil {
+			fids = []string{}
+		}
+		firstFailover := ""
+		if len(fids) > 0 {
+			firstFailover = fids[0]
+		}
 		entry := map[string]any{
-			"id":                     L.ID,
-			"name":                   L.Name,
-			"uri":                    uris["landing-"+L.ID],
-			"port":                   L.Port,
-			"password":               pass,
-			"sni":                    c.Domain,
-			"enabled":                L.Enabled,
-			"host":                   connHost,
-			"via":                    via,
-			"remote_type":            L.RemoteType,
-			"failover_id":            L.FailoverID,
-			"failover_remotes_count": len(L.FailoverRemotes),
+			"id":           L.ID,
+			"name":         L.Name,
+			"uri":          uris["landing-"+L.ID],
+			"port":         L.Port,
+			"password":     pass,
+			"sni":          c.Domain,
+			"enabled":      L.Enabled,
+			"host":         connHost,
+			"via":          via,
+			"remote_type":  L.RemoteType,
+			"failover_ids": fids,
+			"failover_id":  firstFailover,
 		}
 		if st := failoverMgr.Snapshot(c, L); st != nil {
 			entry["failover_state"] = st
@@ -462,6 +554,7 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 		"anytls":         map[string]any{"uri": uris["anytls"], "port": c.AnyTLSPort, "password": sec.AnyTLSPass, "sni": c.Domain, "enabled": c.SvcAnyTLSEnabled == "true", "host": connHost},
 		"socks":          map[string]any{"uri": uris["socks"], "port": c.SocksPort, "user": sec.SocksUser, "pass": sec.SocksPass, "password": sec.SocksPass, "enabled": c.SvcSocksEnabled == "true", "host": connHost},
 		"naive":          map[string]any{"uri": uris["naive"], "port": c.NaivePort, "user": sec.NaiveUser, "pass": sec.NaivePass, "password": sec.NaivePass, "sni": c.Domain, "enabled": c.SvcNaiveEnabled == "true", "host": c.Domain},
+		"services":       svcList,
 		"landings":       landings,
 	}
 	jwrite(w, 200, resp)
@@ -470,7 +563,15 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 // ===================== 服务控制 =====================
 
 func needCaddy(c Config) bool {
-	return c.CaddyEnable == "true" || c.SvcNaiveEnabled == "true"
+	if c.CaddyEnable == "true" {
+		return true
+	}
+	for _, s := range effectiveServices(c) {
+		if s.Enabled && s.Type == "naive" {
+			return true
+		}
+	}
+	return false
 }
 
 func applyCaddyState(need bool) (string, error) {
@@ -509,8 +610,63 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "action 必须为 start/stop/restart")
 		return
 	}
+	if strings.HasPrefix(b.Target, "svc-") {
+		sid := strings.TrimPrefix(b.Target, "svc-")
+		c := cloneConfig(configGet())
+		migrateServices(&c)
+		idx := -1
+		for i := range c.Services {
+			if c.Services[i].ID == sid {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			jerr(w, 404, "未找到代理服务: "+sid)
+			return
+		}
+		svc := c.Services[idx]
+		if b.Action == "restart" {
+			unit := serviceUnit(svc.Type)
+			if err := systemctl("restart", unit); err != nil {
+				jwrite(w, 500, map[string]any{"ok": false, "errors": []string{unit + ": " + err.Error()}})
+				return
+			}
+			jwrite(w, 200, map[string]any{"ok": true, "target": b.Target, "action": b.Action})
+			return
+		}
+		original := cloneConfig(c)
+		c.Services[idx].Enabled = b.Action == "start"
+		syncLegacyServiceFields(&c)
+		if b.Action == "start" {
+			if msg := portConflicts(c); msg != "" {
+				jerr(w, 400, "端口冲突: "+msg)
+				return
+			}
+		}
+		if err := configSet(c); err != nil {
+			jerr(w, 500, "保存配置失败: "+err.Error())
+			return
+		}
+		applyErr := applyServiceProcess(svc.Type, c)
+		if applyErr != nil {
+			restoreErr := configSet(original)
+			var svcRestoreErr error
+			if restoreErr == nil {
+				svcRestoreErr = applyServiceProcess(svc.Type, original)
+			}
+			if rerr := errors.Join(restoreErr, svcRestoreErr); rerr != nil {
+				jerr(w, 500, fmt.Sprintf("%v；旧配置恢复未完全成功: %v", applyErr, rerr))
+				return
+			}
+			jerr(w, 500, fmt.Sprintf("%v；已回滚服务开关与旧配置", applyErr))
+			return
+		}
+		jwrite(w, 200, map[string]any{"ok": true, "target": b.Target, "action": b.Action})
+		return
+	}
 	if (b.Target == "ss" || b.Target == "anytls" || b.Target == "socks" || b.Target == "naive") && (b.Action == "stop" || b.Action == "start") {
-		c := configGet()
+		c := cloneConfig(configGet())
 		original := cloneConfig(c)
 		en := boolStr(b.Action == "start")
 		switch b.Target {
@@ -523,6 +679,7 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 		case "naive":
 			c.SvcNaiveEnabled = en
 		}
+		syncLegacyChangeToServices(&c, b.Target)
 		if b.Action == "start" {
 			if msg := portConflicts(c); msg != "" {
 				jerr(w, 400, "端口冲突: "+msg)
@@ -632,6 +789,7 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 		} else {
 			c.SocksPort = b.Port
 		}
+		syncLegacyChangeToServices(&c, b.Target)
 		if msg := portConflicts(c); msg != "" {
 			jerr(w, 400, "端口冲突: "+msg)
 			return
@@ -643,6 +801,7 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 		jwrite(w, 200, map[string]bool{"ok": true})
 	case "naive":
 		c.NaivePort = b.Port
+		syncLegacyChangeToServices(&c, "naive")
 		if msg := portConflicts(c); msg != "" {
 			jerr(w, 400, "端口冲突: "+msg)
 			return
@@ -823,9 +982,15 @@ func setLandingPassword(id, pass string) error {
 
 func cloneConfig(c Config) Config {
 	out := c
+	if c.Services != nil {
+		out.Services = append([]ProxyService{}, c.Services...)
+	}
 	if c.Landings != nil {
 		out.Landings = make([]LandingService, len(c.Landings))
 		for i, l := range c.Landings {
+			if l.FailoverIDs != nil {
+				l.FailoverIDs = append([]string{}, l.FailoverIDs...)
+			}
 			if l.FailoverRemotes != nil {
 				l.FailoverRemotes = append([]FailoverRemote{}, l.FailoverRemotes...)
 			}
@@ -888,6 +1053,7 @@ func keyHandler(w http.ResponseWriter, r *http.Request) {
 		)
 		if nextCfg.SSMethod != method {
 			nextCfg.SSMethod = method
+			syncLegacyChangeToServices(&nextCfg, "ss")
 			cfgChanged = true
 		}
 		confTarget = "sing-box"
@@ -1005,10 +1171,9 @@ func keyHandler(w http.ResponseWriter, r *http.Request) {
 
 // ===================== 证书 =====================
 
-// dynuConfigured 报告当前是否已配置 Dynu 凭证（任一路径齐全即视为可签发）。
-// 路径 A：dynu_api_key；路径 B：dynu_client_id + dynu_secret。
+// dynuConfigured 报告当前是否已配置 Dynu API Key。
 func dynuConfigured(c Config) bool {
-	return c.DynuAPIKey != "" || (c.DynuClientID != "" && c.DynuSecret != "")
+	return c.DynuAPIKey != ""
 }
 
 // acmeEmailOrDefault 返回 acme 注册邮箱，缺省回退 admin@<域名>（与 cert-issue.sh 一致）。
@@ -1083,12 +1248,6 @@ func writeAcmeAccountConf(c Config) error {
 	if v := strings.TrimSpace(c.DynuAPIKey); v != "" {
 		kv["DYNU_API_KEY"] = v
 	}
-	if v := strings.TrimSpace(c.DynuClientID); v != "" {
-		kv["Dynu_ClientId"] = v
-	}
-	if v := strings.TrimSpace(c.DynuSecret); v != "" {
-		kv["Dynu_Secret"] = v
-	}
 	if len(kv) == 0 {
 		return nil
 	}
@@ -1113,8 +1272,8 @@ func writeAcmeAccountConf(c Config) error {
 		}
 		out = append(out, ln)
 	}
-	// 追加新增键（稳定顺序：ACCOUNT_EMAIL, DYNU_API_KEY, Dynu_ClientId, Dynu_Secret）
-	order := []string{"ACCOUNT_EMAIL", "DYNU_API_KEY", "Dynu_ClientId", "Dynu_Secret"}
+	// 追加新增键（稳定顺序：ACCOUNT_EMAIL, DYNU_API_KEY）
+	order := []string{"ACCOUNT_EMAIL", "DYNU_API_KEY"}
 	seen := map[string]bool{}
 	for _, k := range order {
 		if _, ok := kv[k]; ok && !written[k] && !seen[k] {
@@ -1203,12 +1362,12 @@ func restoreCertSnapshots(saved []fileSnapshot) error {
 // manual 的源配置一直生效到签发、密钥对校验及配置应用全部成功。
 func issueAndActivateCert(w http.ResponseWriter, c Config) {
 	if !dynuConfigured(c) {
-		jerr(w, 400, "尚未配置 Dynu 凭证，请填写 API Key 或完整 OAuth 凭证")
+		jerr(w, 400, "尚未配置 Dynu API Key，请先填写后再签发")
 		return
 	}
 	// 先保存凭证，失败重试时仍可使用；保留当前证书模式与路径。
 	current := configGet()
-	current.DynuAPIKey, current.DynuClientID, current.DynuSecret, current.AcmeEmail = c.DynuAPIKey, c.DynuClientID, c.DynuSecret, c.AcmeEmail
+	current.DynuAPIKey, current.AcmeEmail = c.DynuAPIKey, c.AcmeEmail
 	if err := configSet(current); err != nil {
 		jerr(w, 500, err.Error())
 		return
@@ -1255,8 +1414,6 @@ func runCertIssue(c Config) (string, error) {
 		"DOMAIN="+c.Domain,
 		"EMAIL="+acmeEmailOrDefault(c),
 		"DYNU_API_KEY="+c.DynuAPIKey,
-		"DYNU_CLIENT_ID="+c.DynuClientID,
-		"DYNU_SECRET="+c.DynuSecret,
 		"ANSGO_SKIP_PANEL_RESTART=1",
 		"ANSGO_SKIP_PROXY_RESTART=1",
 	)
@@ -1370,24 +1527,21 @@ func certReloadHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// certConfigHandler 读取/设置证书来源模式（acme | manual）+ Dynu 凭证（v1.5.27）
+// certConfigHandler 读取/设置证书来源模式（acme | manual）+ Dynu API Key
 //
 // GET  -> {mode, fullchain, privkey, cert_info, domain,
 //
-//	       dynu:{has_api_key, has_oauth, email}, dynu_configured}
+//	       dynu:{has_api_key}, dynu_configured, acme_email}
 //	Dynu 凭证绝不回传明文（敏感），只回传是否存在（boolean），前端据此显示「已配置/未配置」。
 //
-// POST -> {mode?, fullchain?, privkey?, dynu_api_key?, dynu_client_id?, dynu_secret?, acme_email?}
+// POST -> {mode?, fullchain?, privkey?, dynu_api_key?, acme_email?}
 //   - 仅当字段非 nil 时更新；传空串可清除该字段。
 //   - manual 模式校验两文件可读。
-//   - 切到 acme 或更新了 Dynu 凭证时，把凭证写进 acme.sh account.conf（供续期 cron 使用）。
+//   - 切到 acme 或更新了 Dynu API Key 时，把凭证写进 acme.sh account.conf（供续期 cron 使用）。
 //   - 保存后重生成配置 + 重启 caddy/sing-box/面板。
 func certConfigHandler(w http.ResponseWriter, r *http.Request) {
-	configChangeMu.Lock()
-	defer configChangeMu.Unlock()
-	c := configGet()
-	original := cloneConfig(c)
 	if r.Method == "GET" {
+		c := configGet()
 		runtimeFullchain, runtimePrivkey := certPaths(c)
 		jwrite(w, 200, map[string]any{
 			"mode":              c.CertMode,
@@ -1402,7 +1556,6 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 			"domain":            c.Domain,
 			"dynu": map[string]bool{
 				"has_api_key": c.DynuAPIKey != "",
-				"has_oauth":   c.DynuClientID != "" && c.DynuSecret != "",
 			},
 			"dynu_configured": dynuConfigured(c),
 			"acme_email":      c.AcmeEmail,
@@ -1413,6 +1566,10 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 405, "方法不允许")
 		return
 	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
+	c := configGet()
+	original := cloneConfig(c)
 	// POST
 	var b struct {
 		Mode          *string `json:"mode"`
@@ -1421,8 +1578,6 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 		HostFullchain *string `json:"host_fullchain"`
 		HostPrivkey   *string `json:"host_privkey"`
 		DynuAPIKey    *string `json:"dynu_api_key"`
-		DynuClientID  *string `json:"dynu_client_id"`
-		DynuSecret    *string `json:"dynu_secret"`
 		AcmeEmail     *string `json:"acme_email"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
@@ -1460,28 +1615,6 @@ func certConfigHandler(w http.ResponseWriter, r *http.Request) {
 			acmeAccountChanged = true
 		}
 		c.DynuAPIKey = v
-	}
-	if b.DynuClientID != nil {
-		v := strings.TrimSpace(*b.DynuClientID)
-		if msg := validateAcmeCred("dynu_client_id", v); msg != "" {
-			jerr(w, 400, msg)
-			return
-		}
-		if v != c.DynuClientID {
-			acmeAccountChanged = true
-		}
-		c.DynuClientID = v
-	}
-	if b.DynuSecret != nil {
-		v := strings.TrimSpace(*b.DynuSecret)
-		if msg := validateAcmeCred("dynu_secret", v); msg != "" {
-			jerr(w, 400, msg)
-			return
-		}
-		if v != c.DynuSecret {
-			acmeAccountChanged = true
-		}
-		c.DynuSecret = v
 	}
 	if b.AcmeEmail != nil {
 		v := strings.TrimSpace(*b.AcmeEmail)
@@ -1583,10 +1716,8 @@ func certIssueHandler(w http.ResponseWriter, r *http.Request) {
 	c := configGet()
 	// 兼容空请求；manual 模式可直接提交凭证并签发，无需先改用尚不存在的证书。
 	var body struct {
-		DynuAPIKey   *string `json:"dynu_api_key"`
-		DynuClientID *string `json:"dynu_client_id"`
-		DynuSecret   *string `json:"dynu_secret"`
-		AcmeEmail    *string `json:"acme_email"`
+		DynuAPIKey *string `json:"dynu_api_key"`
+		AcmeEmail  *string `json:"acme_email"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && err != io.EOF {
 		jerr(w, 400, "请求格式错误")
@@ -1599,22 +1730,6 @@ func certIssueHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.DynuAPIKey = v
-	}
-	if body.DynuClientID != nil {
-		v := strings.TrimSpace(*body.DynuClientID)
-		if msg := validateAcmeCred("dynu_client_id", v); msg != "" {
-			jerr(w, 400, msg)
-			return
-		}
-		c.DynuClientID = v
-	}
-	if body.DynuSecret != nil {
-		v := strings.TrimSpace(*body.DynuSecret)
-		if msg := validateAcmeCred("dynu_secret", v); msg != "" {
-			jerr(w, 400, msg)
-			return
-		}
-		c.DynuSecret = v
 	}
 	if body.AcmeEmail != nil {
 		v := strings.TrimSpace(*body.AcmeEmail)
@@ -1675,11 +1790,8 @@ func validateDisguise(v string) bool {
 }
 
 func settingsHandler(w http.ResponseWriter, r *http.Request) {
-	configChangeMu.Lock()
-	defer configChangeMu.Unlock()
-	c := configGet()
-	originalPanelPort := c.PanelPort
 	if r.Method == "GET" {
+		c := configGet()
 		ip, hint := resolveServerIP(c)
 		jwrite(w, 200, map[string]any{
 			"domain":               c.Domain,
@@ -1707,6 +1819,10 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 405, "方法不允许")
 		return
 	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
+	c := configGet()
+	originalPanelPort := c.PanelPort
 	var b struct {
 		URLPath            *string `json:"url_path"`
 		PanelTitle         *string `json:"panel_title"`
@@ -2086,16 +2202,17 @@ func currentTimeDiag() *timeDiag {
 		Offset:          formatUTCOffset(offset),
 		NTPSynchronized: "unknown",
 	}
+	// Docker 容器共享宿主机内核时钟且镜像中已精简 timedatectl，直接返回避免无效 fork 超时。
+	if isDockerMode() {
+		d.NTPSynchronized = "host"
+		d.Detail = "当前为 Docker 容器，容器共享宿主内核时间；NTP 同步状态请在宿主机检查"
+		return d
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 	defer cancel()
 	out, err := commandContext(ctx, "timedatectl", "show", "-p", "Timezone", "-p", "NTPSynchronized", "--value").Output()
 	if err != nil {
-		if isDockerMode() {
-			d.NTPSynchronized = "host"
-			d.Detail = "当前为 Docker 容器，容器共享宿主内核时间；NTP 同步状态请在宿主机检查"
-		} else {
-			d.Detail = "timedatectl 不可用、超时或当前环境不支持，无法确认 NTP 同步状态"
-		}
+		d.Detail = "timedatectl 不可用、超时或当前环境不支持，无法确认 NTP 同步状态"
 		return d
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -2656,88 +2773,69 @@ func collectLandingEndpointSpecs(c Config, L LandingService) []remoteEndpointSpe
 	if primaryTag != "" {
 		seenTags[primaryTag] = true
 	}
-	appendInline := func(owner LandingService, role string) {
-		for idx, fr := range owner.FailoverRemotes {
-			if len(specs) >= 64 {
-				break
-			}
-			tag := ""
-			if owner.ID != "" && owner.ID != "draft" && fr.ID != "" {
-				tag = landingFailoverRemoteTag(owner.ID, fr.ID)
-				if seenTags[tag] {
-					continue
-				}
-				seenTags[tag] = true
-			}
-			id := fr.ID
-			if owner.ID != "" && owner.ID != "draft" {
-				id = owner.ID + "-fb-" + fr.ID
-			}
-			specs = append(specs, remoteEndpointSpec{
-				Role:     role,
-				ID:       id,
-				Name:     failoverRemoteDisplayName(fr, idx),
-				Tag:      tag,
-				Protocol: fr.Type,
-				Host:     fr.Host,
-				Port:     fr.Port,
-				Method:   fr.Method,
-				User:     fr.User,
-				Password: fr.Password,
-			})
-		}
-	}
-	appendInline(L, "backup")
-
 	visited := map[string]bool{}
 	if L.ID != "" && L.ID != "draft" {
 		visited[L.ID] = true
 	}
-	cur := strings.TrimSpace(L.FailoverID)
-	for cur != "" && len(specs) < 64 {
-		if cur == "direct" {
-			if !seenTags["direct"] {
-				seenTags["direct"] = true
-				specs = append(specs, remoteEndpointSpec{
-					Role:     "fallback",
-					ID:       "direct",
-					Name:     "本机直连",
-					Tag:      "direct",
-					Protocol: "direct",
-				})
+	queue := []LandingService{}
+	hitDirect := false
+
+	appendTargets := func(ids []string) {
+		for _, fid := range ids {
+			if len(specs) >= 64 || hitDirect {
+				return
 			}
-			break
+			if fid == "direct" {
+				if !seenTags["direct"] {
+					seenTags["direct"] = true
+					specs = append(specs, remoteEndpointSpec{
+						Role:     "fallback",
+						ID:       "direct",
+						Name:     "本机直连",
+						Tag:      "direct",
+						Protocol: "direct",
+					})
+				}
+				hitDirect = true
+				return
+			}
+			if visited[fid] {
+				continue
+			}
+			target, ok := byID[fid]
+			if !ok || !target.RemoteEnabled {
+				continue
+			}
+			visited[fid] = true
+			name := strings.TrimSpace(target.Name)
+			if name == "" {
+				name = "落地 #" + target.ID
+			}
+			ttag := landingOutboundTag(target.ID)
+			if !seenTags[ttag] {
+				seenTags[ttag] = true
+				specs = append(specs, remoteEndpointSpec{
+					Role:     "backup",
+					ID:       target.ID,
+					Name:     name,
+					Tag:      ttag,
+					Protocol: target.RemoteType,
+					Host:     target.RemoteHost,
+					Port:     target.RemotePort,
+					Method:   target.RemoteMethod,
+					User:     target.RemoteUser,
+					Password: target.RemotePassword,
+				})
+				queue = append(queue, target)
+			}
 		}
-		if visited[cur] {
-			break
-		}
-		target, ok := byID[cur]
-		if !ok || !target.RemoteEnabled {
-			break
-		}
-		visited[cur] = true
-		name := strings.TrimSpace(target.Name)
-		if name == "" {
-			name = "落地 #" + target.ID
-		}
-		ttag := landingOutboundTag(target.ID)
-		if !seenTags[ttag] {
-			seenTags[ttag] = true
-			specs = append(specs, remoteEndpointSpec{
-				Role:     "backup",
-				ID:       target.ID,
-				Name:     name,
-				Tag:      ttag,
-				Protocol: target.RemoteType,
-				Host:     target.RemoteHost,
-				Port:     target.RemotePort,
-				Method:   target.RemoteMethod,
-				User:     target.RemoteUser,
-				Password: target.RemotePassword,
-			})
-		}
-		appendInline(target, "backup")
-		cur = strings.TrimSpace(target.FailoverID)
+	}
+
+	appendTargets(effectiveFailoverIDs(L))
+	for !hitDirect && len(queue) > 0 && len(specs) < 64 {
+		cur := queue[0]
+		queue = queue[1:]
+		appendTargets(effectiveFailoverIDs(cur))
 	}
 	return specs
 }
@@ -2995,10 +3093,12 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	info := svcInfo{}
 	var landingForProbe *LandingService
-	caddyActive := c.CaddyEnable == "true" || c.SvcNaiveEnabled == "true"
+	isSS2022Target := false
+	caddyActive := needCaddy(c)
 	switch b.Target {
 	case "ss":
 		info = svcInfo{"sing-box", strconv.Itoa(c.SSPort), c.SvcSSEnabled == "true"}
+		isSS2022Target = strings.HasPrefix(c.SSMethod, "2022-")
 	case "anytls":
 		info = svcInfo{"sing-box", strconv.Itoa(c.AnyTLSPort), c.SvcAnyTLSEnabled == "true"}
 	case "socks":
@@ -3009,8 +3109,13 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 		info = svcInfo{"ansgo-panel", strconv.Itoa(c.PanelPort), true}
 	case "caddy":
 		port := "443"
-		if c.CaddyEnable != "true" && c.SvcNaiveEnabled == "true" {
-			port = strconv.Itoa(c.NaivePort)
+		if c.CaddyEnable != "true" {
+			for _, s := range effectiveServices(c) {
+				if s.Enabled && s.Type == "naive" && validPort(s.Port) {
+					port = strconv.Itoa(s.Port)
+					break
+				}
+			}
 		}
 		info = svcInfo{"caddy", port, caddyActive}
 	case "anytls2":
@@ -3022,8 +3127,18 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 			info = svcInfo{"sing-box", "0", false}
 		}
 	default:
-		// v1.5.26: target=landing-<id> 形式
-		if strings.HasPrefix(b.Target, "landing-") {
+		if strings.HasPrefix(b.Target, "svc-") {
+			sid := strings.TrimPrefix(b.Target, "svc-")
+			svc, ok := findServiceByID(c, sid)
+			if !ok {
+				jerr(w, 400, "未找到代理服务: "+sid)
+				return
+			}
+			info = svcInfo{serviceUnit(svc.Type), strconv.Itoa(svc.Port), svc.Enabled}
+			if svc.Type == "ss" && strings.HasPrefix(ssMethodOrDefault(svc.Method), "2022-") {
+				isSS2022Target = true
+			}
+		} else if strings.HasPrefix(b.Target, "landing-") {
 			lid := strings.TrimPrefix(b.Target, "landing-")
 			var L *LandingService
 			for i := range c.Landings {
@@ -3039,23 +3154,19 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 			landingForProbe = L
 			info = svcInfo{"sing-box", strconv.Itoa(L.Port), L.Enabled}
 		} else {
-			jerr(w, 400, "target 必须为 ss/anytls/socks/naive/panel/caddy/landing-<id>")
+			jerr(w, 400, "target 必须为 ss/anytls/socks/naive/panel/caddy/svc-<id>/landing-<id>")
 			return
 		}
 	}
 	var serviceTimeDiag *timeDiag
-	if b.Target == "ss" && strings.HasPrefix(c.SSMethod, "2022-") {
+	if isSS2022Target {
 		serviceTimeDiag = currentTimeDiag()
 	}
 	active := svcActive(info.unit)
 	portListening := "no"
-	if port := info.port; port != "" && port != "0" {
-		out, _ := command("sh", "-c", "ss -tln 2>/dev/null | awk 'NR>1{print $4}'").Output()
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.HasSuffix(strings.TrimSpace(line), ":"+port) {
-				portListening = "yes"
-				break
-			}
+	if pNum, err := strconv.Atoi(info.port); err == nil && pNum > 0 {
+		if isTCPPortListening(pNum) {
+			portListening = "yes"
 		}
 	}
 	tcpConnect := "no"
@@ -3125,7 +3236,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 		summary = "端口监听但 TCP 握手失败（防火墙或服务异常）"
 	} else if landingForProbe != nil && landingForProbe.RemoteEnabled && len(landingNodes) > 0 {
 		summary = summarizeLandingEndpoints(landingNodes, landingFailover)
-	} else if b.Target == "ss" && serviceTimeDiag != nil && serviceTimeDiag.NTPSynchronized == "no" {
+	} else if isSS2022Target && serviceTimeDiag != nil && serviceTimeDiag.NTPSynchronized == "no" {
 		summary = "端口/TCP 正常；但 Shadowsocks 2022 依赖系统时间/NTP，当前显示未同步，如无法使用请先同步服务器时间"
 	}
 	timeForResp := landingProbe.Time
@@ -3183,12 +3294,19 @@ func landingProbeHandler(w http.ResponseWriter, r *http.Request) {
 	if p.RemoteType != nil {
 		draft.RemoteType = strings.ToLower(strings.TrimSpace(*p.RemoteType))
 	}
-	if p.FailoverID != nil {
-		draft.FailoverID = strings.TrimSpace(*p.FailoverID)
+	if p.FailoverIDs != nil {
+		draft.FailoverIDs = normalizeFailoverIDs(*p.FailoverIDs)
+		draft.FailoverID = ""
+	} else if p.FailoverID != nil {
+		fid := strings.TrimSpace(*p.FailoverID)
+		if fid == "" {
+			draft.FailoverIDs = nil
+		} else {
+			draft.FailoverIDs = []string{fid}
+		}
+		draft.FailoverID = ""
 	}
-	if p.FailoverRemotes != nil {
-		draft.FailoverRemotes = normalizeFailoverRemotes(*p.FailoverRemotes)
-	}
+	draft.FailoverRemotes = nil
 	if p.SS != nil {
 		if p.SS.Host != nil {
 			draft.RemoteSS.Host = *p.SS.Host
@@ -3249,22 +3367,21 @@ func landingProbeHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "remote_type 必须为 ss 或 socks")
 		return
 	}
-	if len(draft.FailoverRemotes) > maxFailoverRemotes {
-		jerr(w, 400, fmt.Sprintf("每个落地最多配置 %d 个故障转移远端地址", maxFailoverRemotes))
+	if len(effectiveFailoverIDs(draft)) > maxFailoverIDs {
+		jerr(w, 400, fmt.Sprintf("每个落地最多选择 %d 个兜底节点", maxFailoverIDs))
 		return
 	}
 	if !draft.RemoteEnabled {
 		jwrite(w, 200, map[string]any{
-			"ok":            true,
+			"ok":             true,
 			"remote_enabled": false,
-			"nodes":         []landingNodeProbeResult{},
-			"summary":       "当前为 direct 直连模式，无需检测远端出口",
+			"nodes":          []landingNodeProbeResult{},
+			"summary":        "当前为 direct 直连模式，无需检测远端出口",
 		})
 		return
 	}
 	// 草稿预检测不触发运行中故障转移状态机变更
 	draftForProbe := draft
-	draftForProbe.ID = "draft"
 	nodes, _ := probeLandingAllEndpoints(r.Context(), c, draftForProbe, 4*time.Second, false)
 	var timeForResp *timeDiag
 	for _, nd := range nodes {
@@ -3400,17 +3517,15 @@ func portConflicts(c Config) string {
 		add(443, ":443 伪装站")
 		add(80, ":80 跳转")
 	}
-	if c.SvcNaiveEnabled == "true" {
-		add(c.NaivePort, "naive(caddy)")
-	}
-	if c.SvcSSEnabled == "true" {
-		add(c.SSPort, "ss(sing-box)")
-	}
-	if c.SvcAnyTLSEnabled == "true" {
-		add(c.AnyTLSPort, "anytls(sing-box)")
-	}
-	if c.SvcSocksEnabled == "true" {
-		add(c.SocksPort, "socks(sing-box)")
+	for _, s := range effectiveServices(c) {
+		if !s.Enabled {
+			continue
+		}
+		label := fmt.Sprintf("%s(%s)", s.Type, serviceUnit(s.Type))
+		if !isDefaultServiceID(s.ID) {
+			label = fmt.Sprintf("svc-%s(%s)(%s)", s.ID, s.Name, serviceUnit(s.Type))
+		}
+		add(s.Port, label)
 	}
 	// v1.5.26: 多落地服务端口（每个启用落地的 anytls 端口）
 	for _, L := range c.Landings {
@@ -3460,41 +3575,16 @@ func secretValue(v string) string {
 	return v
 }
 
-func readSecrets() secretData {
-	var s secretData
-	data, err := os.ReadFile(secretsPath)
-	if err != nil {
-		return s
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
-		}
-		kv := strings.SplitN(line, "=", 2)
-		if len(kv) != 2 {
-			continue
-		}
-		k := strings.TrimSpace(kv[0])
-		v := secretValue(kv[1])
-		switch k {
-		case "SS_METHOD":
-			s.SSMethod = v
-		case "SS_KEY":
-			s.SSKey = v
-		case "ANYTLS_PASS":
-			s.AnyTLSPass = v
-		case "ANYTLS_UUID":
-			s.AnyTLSUUID = v
-		case "SOCKS_USER":
-			s.SocksUser = v
-		case "SOCKS_PASS":
-			s.SocksPass = v
-		case "NAIVE_USER":
-			s.NaiveUser = v
-		case "NAIVE_PASS":
-			s.NaivePass = v
-		}
+func secretsFromMap(m map[string]string) secretData {
+	s := secretData{
+		SSMethod:   m["SS_METHOD"],
+		SSKey:      m["SS_KEY"],
+		AnyTLSPass: m["ANYTLS_PASS"],
+		AnyTLSUUID: m["ANYTLS_UUID"],
+		SocksUser:  m["SOCKS_USER"],
+		SocksPass:  m["SOCKS_PASS"],
+		NaiveUser:  m["NAIVE_USER"],
+		NaivePass:  m["NAIVE_PASS"],
 	}
 	if s.SSMethod == "" {
 		s.SSMethod = "2022-blake3-aes-128-gcm"
@@ -3502,35 +3592,18 @@ func readSecrets() secretData {
 	return s
 }
 
+func readSecrets() secretData {
+	return secretsFromMap(readAllSecretsMap())
+}
+
 // readLandingSecrets 读取单个落地服务的 anytls 凭证（v1.5.26）。
 // secrets.env 里存为 LANDING_<id>_PASS / LANDING_<id>_UUID。
 // 返回 (pass, uuid, found)；found=false 表示凭证尚未生成。
 func readLandingSecrets(id string) (pass, uuid string, found bool) {
-	data, err := os.ReadFile(secretsPath)
-	if err != nil {
-		return "", "", false
-	}
-	wantPass := "LANDING_" + id + "_PASS"
-	wantUUID := "LANDING_" + id + "_UUID"
-	gotPass, gotUUID := false, false
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.TrimSpace(line) == "" || strings.HasPrefix(strings.TrimSpace(line), "#") || !strings.Contains(line, "=") {
-			continue
-		}
-		kv := strings.SplitN(line, "=", 2)
-		k := strings.TrimSpace(kv[0])
-		v := secretValue(kv[1])
-		switch k {
-		case wantPass:
-			pass = v
-			gotPass = v != ""
-		case wantUUID:
-			uuid = v
-			gotUUID = v != ""
-		}
-	}
-	found = gotPass && gotUUID
+	m := readAllSecretsMap()
+	pass = m["LANDING_"+id+"_PASS"]
+	uuid = m["LANDING_"+id+"_UUID"]
+	found = pass != "" && uuid != ""
 	return
 }
 
@@ -3546,6 +3619,10 @@ func enabledLandings(c Config) []LandingService {
 }
 
 func buildURIs(c Config, s secretData) map[string]string {
+	return buildURIsFromMap(c, s, readAllSecretsMap())
+}
+
+func buildURIsFromMap(c Config, s secretData, secMap map[string]string) map[string]string {
 	u := map[string]string{}
 	// 连接主机：优先连接 IP（IPv6 需加 [] 括号），解析不出回退域名。
 	// SNI 参数始终保留域名（证书按域名签发）；NaiveProxy 整体保留域名
@@ -3564,13 +3641,19 @@ func buildURIs(c Config, s secretData) map[string]string {
 	if s.NaiveUser != "" {
 		u["naive"] = fmt.Sprintf("naive+https://%s:%s@%s:%d#%s", url.QueryEscape(s.NaiveUser), url.QueryEscape(s.NaivePass), c.Domain, c.NaivePort, nodeFragment(c, "NV"))
 	}
+	for _, svc := range effectiveServices(c) {
+		if uri := buildServiceURI(c, svc, readServiceCredsFromMap(svc, secMap), host); uri != "" {
+			u["svc-"+svc.ID] = uri
+		}
+	}
 	// v1.5.26: 多落地服务 URI（key=landing-<id>）
 	for _, L := range c.Landings {
 		if !L.Enabled || L.Port == 0 {
 			continue
 		}
-		pass, _, ok := readLandingSecrets(L.ID)
-		if !ok {
+		pass := secMap["LANDING_"+L.ID+"_PASS"]
+		uuid := secMap["LANDING_"+L.ID+"_UUID"]
+		if pass == "" || uuid == "" {
 			continue
 		}
 		// 名称做 URL fragment 安全处理（# 后的字符），去掉空白
@@ -3599,6 +3682,44 @@ func sanitizeLandingName(name string) string {
 		}
 	}
 	return b.String()
+}
+
+// isTCPPortListening 优先直接解析 /proc/net/tcp{,6} 中的 TCP_LISTEN (0A) 记录，
+// 零子进程开销；仅当 procfs 不可读时（如非 Linux 环境）回退 ss -tln。
+func isTCPPortListening(port int) bool {
+	if port <= 0 || port > 65535 {
+		return false
+	}
+	wantHex := fmt.Sprintf(":%04X", port)
+	readAny := false
+	for _, p := range procNetTCPPaths {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		readAny = true
+		sc := bufio.NewScanner(f)
+		sc.Scan() // 跳过表头
+		for sc.Scan() {
+			fields := strings.Fields(sc.Text())
+			if len(fields) >= 4 && fields[3] == "0A" && strings.HasSuffix(strings.ToUpper(fields[1]), wantHex) {
+				f.Close()
+				return true
+			}
+		}
+		f.Close()
+	}
+	if readAny {
+		return false
+	}
+	portStr := strconv.Itoa(port)
+	out, _ := command("sh", "-c", "ss -tln 2>/dev/null | awk 'NR>1{print $4}'").Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasSuffix(strings.TrimSpace(line), ":"+portStr) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- 系统指标 ----
@@ -3799,30 +3920,34 @@ func landingToMapForConfig(c Config, L LandingService) map[string]any {
 			remoteVia = "ss-landing"
 		}
 	}
-	failoverRemotes := L.FailoverRemotes
-	if failoverRemotes == nil {
-		failoverRemotes = []FailoverRemote{}
+	failoverIDs := effectiveFailoverIDs(L)
+	if failoverIDs == nil {
+		failoverIDs = []string{}
+	}
+	firstFailover := ""
+	if len(failoverIDs) > 0 {
+		firstFailover = failoverIDs[0]
 	}
 	out := map[string]any{
-		"id":               L.ID,
-		"name":             L.Name,
-		"enabled":          L.Enabled,
-		"port":             L.Port,
-		"has_keys":         found,
-		"password":         pass,
-		"uuid":             uuid,
-		"remote_enabled":   L.RemoteEnabled,
-		"remote_type":      L.RemoteType,
-		"remote_ss":        L.RemoteSS,
-		"remote_socks":     L.RemoteSocks,
-		"remote_host":      L.RemoteHost,
-		"remote_port":      L.RemotePort,
-		"remote_method":    L.RemoteMethod,
-		"remote_password":  L.RemotePassword,
-		"remote_user":      L.RemoteUser,
-		"remote_via":       remoteVia,
-		"failover_id":      L.FailoverID,
-		"failover_remotes": failoverRemotes,
+		"id":              L.ID,
+		"name":            L.Name,
+		"enabled":         L.Enabled,
+		"port":            L.Port,
+		"has_keys":        found,
+		"password":        pass,
+		"uuid":            uuid,
+		"remote_enabled":  L.RemoteEnabled,
+		"remote_type":     L.RemoteType,
+		"remote_ss":       L.RemoteSS,
+		"remote_socks":    L.RemoteSocks,
+		"remote_host":     L.RemoteHost,
+		"remote_port":     L.RemotePort,
+		"remote_method":   L.RemoteMethod,
+		"remote_password": L.RemotePassword,
+		"remote_user":     L.RemoteUser,
+		"remote_via":      remoteVia,
+		"failover_ids":    failoverIDs,
+		"failover_id":     firstFailover,
 	}
 	if chain := resolveLandingFailoverChain(c, L); len(chain) >= 2 {
 		out["failover_chain"] = chain
@@ -3959,6 +4084,7 @@ func svcInstallHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "service 必须为 ss/anytls/socks/naive")
 		return
 	}
+	syncLegacyChangeToServices(&c, b.Service)
 	if msg := portConflicts(c); msg != "" {
 		jerr(w, 400, "端口冲突: "+msg)
 		return
@@ -3974,9 +4100,9 @@ func svcInstallHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	needProc := false
 	if procName == "sing-box" {
-		needProc = c.SvcSSEnabled == "true" || c.SvcAnyTLSEnabled == "true" || c.SvcSocksEnabled == "true" || len(enabledLandings(c)) > 0
+		needProc = needSingBox(c)
 	} else if procName == "caddy" {
-		needProc = c.CaddyEnable == "true" || c.SvcNaiveEnabled == "true"
+		needProc = needCaddy(c)
 	}
 	if b.Action == "install" || needProc {
 		_ = command("systemctl", "enable", procName).Run()
@@ -3996,9 +4122,9 @@ func svcInstallHandler(w http.ResponseWriter, r *http.Request) {
 			_ = command(binGenConf, confTarget).Run()
 			oldNeedProc := false
 			if procName == "sing-box" {
-				oldNeedProc = original.SvcSSEnabled == "true" || original.SvcAnyTLSEnabled == "true" || original.SvcSocksEnabled == "true" || len(enabledLandings(original)) > 0
+				oldNeedProc = needSingBox(original)
 			} else if procName == "caddy" {
-				oldNeedProc = original.CaddyEnable == "true" || original.SvcNaiveEnabled == "true"
+				oldNeedProc = needCaddy(original)
 			}
 			if oldNeedProc {
 				_ = systemctl("restart", procName)
