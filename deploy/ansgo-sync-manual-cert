@@ -62,8 +62,8 @@ ansgo_log_trim "$SYNC_LOG" || exit 1
 # 持跨进程证书锁并校验当前证书模式，防止从 manual 切到 ACME 后旧宿主机 cron 覆盖运行证书。
 CERT_LOCK="${ANSGO_ROOT:-}/run/ansgo-cert.lock"
 mkdir -p "$(dirname "$CERT_LOCK")" 2>/dev/null || true
-if command -v flock >/dev/null 2>&1; then
-  exec 9>"$CERT_LOCK" 2>/dev/null && flock -w 30 9 || die "获取证书同步锁超时" 1
+if command -v flock >/dev/null 2>&1 && [ -w "$(dirname "$CERT_LOCK")" ]; then
+  exec 9>"$CERT_LOCK" && flock -w 30 9 || die "获取证书同步锁超时" 1
 fi
 
 PANEL_CONF="${ANSGO_ROOT:-}/etc/ansgo/panel.json"
