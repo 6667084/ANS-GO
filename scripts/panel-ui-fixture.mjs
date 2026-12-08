@@ -14,7 +14,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     { id: '2', name: '备用线路', enabled: false, port: 0, has_keys: false, password: '', uuid: '', remote_enabled: true, remote_type: 'socks', failover_ids: [], failover_id: '', remote_ss: { host: '', port: 0, method: '2022-blake3-aes-128-gcm', password: '' }, remote_socks: { host: '203.0.113.22', port: 1080, user: 'bk-user', password: 'bk-password' }, remote_via: 'socks5-landing' },
   ];
   const data = {
-    auth: { authed: true, user: 'admin', version: '1.12.0-dev' },
+    auth: { authed: true, user: 'admin', version: '1.13.0-dev' },
     dashboard: {
       deploy_mode: docker ? 'docker' : 'metal',
       services: { anytls: 'active', naive: 'active', ss: 'active', socks: 'inactive', panel: 'active', caddy: 'active', 'sing-box': 'active' },
@@ -34,7 +34,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     'cert/config': { mode: certMode, docker_mode: docker, domain, fullchain: '/etc/ssl/ansgo/fullchain.pem', privkey: '/etc/ssl/ansgo/privkey.pem', host_fullchain: '/etc/letsencrypt/live/your-domain.com/fullchain.pem', host_privkey: '/etc/letsencrypt/live/your-domain.com/privkey.pem', runtime_fullchain: '/etc/ssl/ansgo/fullchain.pem', runtime_privkey: '/etc/ssl/ansgo/privkey.pem', cert_info: cert, dynu: { has_api_key: dynu === 'apikey' }, acme_email: 'admin@your-domain.com' },
     'detect-public-ip': { ok: true, ip, source: 'fixture' },
     logs: { logs: 'Oct 24 12:00:01 ansgo-panel: 面板已启动（本地假数据）\nOct 24 12:00:02 sing-box: AnyTLS inbound ready\nOct 24 12:00:03 caddy: TLS certificate loaded' },
-    'system/info': { version: 'v1.12.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
+    'system/info': { version: 'v1.13.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
     'system/upgrade-status': { running: false, result: '', log: '' },
     notify: {
       configured: true, enabled: true, on_failover: true, on_service: true, on_cert_expiry: true, on_login_lock: true, on_upgrade: true, cert_days_warn: 14,
@@ -46,6 +46,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
   let nextId = 3, nextSvcId = 1, upgradeStep = -1;
   const activeDefaults = new Set(['anytls', 'naive', 'ss', 'socks']);
   const extraServices = [];
+  let serviceOrder = ['anytls', 'naive', 'ss', 'socks'];
   const fwState = {
     auto_sync: true,
     auto_cleanup: true,
@@ -302,26 +303,34 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       else if (key === 'anytls') n.uri = `anytls://${secret}@${host}:${n.port}/?sni=${domain}#Demo-AT`;
       else n.uri = `${key === 'socks' ? 'socks5' : 'naive+https'}://${user}:${secret}@${host}:${n.port}#Demo-${key === 'socks' ? 'SK' : 'NV'}`;
     }
-    const defaultOrder = [['anytls', 'AnyTLS'], ['naive', 'NaiveProxy'], ['ss', 'Shadowsocks'], ['socks', 'SOCKS5']].filter(([key]) => activeDefaults.has(key));
-    data.dashboard.services_schema = 1;
-    data.dashboard.service_items = [
-      ...defaultOrder.map(([key, name]) => {
-        const lf = buildServiceLandingFields({ ...data.node[key], id: key, type: key });
-        return {
-          id: key, type: key, name: data.node[key].name || name, enabled: !!data.dashboard.svc_enabled[key],
-          active: data.dashboard.services[key] || 'inactive', port: data.dashboard.ports[key],
-          unit: key === 'naive' ? 'caddy' : 'sing-box', is_default: true, ...lf,
-        };
-      }),
-      ...extraServices.map(s => {
-        const lf = buildServiceLandingFields(s);
-        return {
-          id: s.id, type: s.type, name: s.name, enabled: s.enabled,
-          active: s.enabled ? 'active' : 'inactive', port: s.port,
-          unit: s.type === 'naive' ? 'caddy' : 'sing-box', is_default: false, ...lf,
-        };
-      }),
+    const defaultMeta = { anytls: 'AnyTLS', naive: 'NaiveProxy', ss: 'Shadowsocks', socks: 'SOCKS5' };
+    const availIDs = [
+      ...['anytls', 'naive', 'ss', 'socks'].filter(k => activeDefaults.has(k)),
+      ...extraServices.map(s => String(s.id)),
     ];
+    const availSet = new Set(availIDs);
+    serviceOrder = [
+      ...serviceOrder.filter(id => availSet.has(id)),
+      ...availIDs.filter(id => !serviceOrder.includes(id)),
+    ];
+    data.dashboard.services_schema = 1;
+    data.dashboard.service_items = serviceOrder.map(id => {
+      if (defaultMeta[id]) {
+        const lf = buildServiceLandingFields({ ...data.node[id], id, type: id });
+        return {
+          id, type: id, name: data.node[id].name || defaultMeta[id], enabled: !!data.dashboard.svc_enabled[id],
+          active: data.dashboard.services[id] || 'inactive', port: data.dashboard.ports[id],
+          unit: id === 'naive' ? 'caddy' : 'sing-box', is_default: true, ...lf,
+        };
+      }
+      const s = extraServices.find(x => String(x.id) === id);
+      const lf = buildServiceLandingFields(s);
+      return {
+        id: s.id, type: s.type, name: s.name, enabled: s.enabled,
+        active: s.enabled ? 'active' : 'inactive', port: s.port,
+        unit: s.type === 'naive' ? 'caddy' : 'sing-box', is_default: false, ...lf,
+      };
+    });
     for (const s of extraServices) {
       const host = s.type === 'naive' ? domain : ip;
       s.host = host;
@@ -332,13 +341,16 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       else s.uri = `${s.type === 'socks' ? 'socks5' : 'naive+https'}://${user}:${secret}@${host}:${s.port}#Demo-${s.type === 'socks' ? 'SK' : 'NV'}-${encodeURIComponent(s.name)}`;
     }
     data.node.services_schema = 1;
-    data.node.services = [
-      ...defaultOrder.map(([key, name]) => ({
-        ...data.node[key], id: key, type: key, name: data.node[key].name || name, is_default: true,
-        ...buildServiceLandingFields({ ...data.node[key], id: key, type: key }),
-      })),
-      ...extraServices.map(s => ({ ...s, is_default: false, ...buildServiceLandingFields(s) })),
-    ];
+    data.node.services = serviceOrder.map(id => {
+      if (defaultMeta[id]) {
+        return {
+          ...data.node[id], id, type: id, name: data.node[id].name || defaultMeta[id], is_default: true,
+          ...buildServiceLandingFields({ ...data.node[id], id, type: id }),
+        };
+      }
+      const s = extraServices.find(x => String(x.id) === id);
+      return { ...s, is_default: false, ...buildServiceLandingFields(s) };
+    });
     for (const l of landings) {
       l.remote_via = l.remote_enabled ? (l.remote_type === 'ss' ? 'ss-landing' : 'socks5-landing') : 'direct';
       l.host = ip;
@@ -385,7 +397,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
           has_uri: Boolean(l.enabled && l.port),
         }));
         return response({
-          version: '1.12.0-dev',
+          version: '1.13.0-dev',
           deploy_mode: docker ? 'docker' : 'metal',
           domain,
           server_ip: ip,
@@ -506,6 +518,17 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
           restarted = (cur.used_by || []).length > 0 && Object.keys(body).some(k => k !== 'id' && k !== 'name');
         }
         syncNodes(); return response({ ok: true, restarted, landing: landings[index] });
+      }
+      case 'landings/reorder': {
+        const ids = Array.isArray(body.ids) ? body.ids.map(x => String(x).trim()) : [];
+        if (ids.length !== landings.length || new Set(ids).size !== ids.length || ids.some(id => !landings.some(l => l.id === id))) {
+          return response({ error: '排序列表必须包含全部现有落地节点，请刷新页面后重试' }, 400);
+        }
+        const byID = new Map(landings.map(l => [l.id, l]));
+        const changed = ids.some((id, i) => landings[i].id !== id);
+        landings.splice(0, landings.length, ...ids.map(id => byID.get(id)));
+        syncNodes();
+        return response({ ok: true, changed, ids });
       }
       case 'landings/failover-switch': {
         const cur = landings.find(l => l.id === String(body.id));
@@ -668,6 +691,16 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
         syncNodes();
         return response({ ok: true, service: { ...data.node.services.find(x => x.id === sid), active: s.active } });
       }
+      case 'services/reorder': {
+        const ids = Array.isArray(body.ids) ? body.ids.map(x => String(x).trim()) : [];
+        if (ids.length !== serviceOrder.length || new Set(ids).size !== ids.length || ids.some(id => !serviceOrder.includes(id))) {
+          return response({ error: '排序列表必须包含全部现有代理服务，请刷新页面后重试' }, 400);
+        }
+        const changed = ids.some((id, i) => serviceOrder[i] !== id);
+        serviceOrder = [...ids];
+        syncNodes();
+        return response({ ok: true, changed, ids });
+      }
       case 'services/delete': {
         const sid = String(body.id);
         if (activeDefaults.has(sid)) {
@@ -778,7 +811,26 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       case 'svc-install': data.dashboard.svc_enabled[body.service] = body.action === 'install'; data.dashboard.services[body.service] = body.action === 'install' ? 'active' : 'inactive'; data.node[body.service].enabled = body.action === 'install'; break;
       case 'regen': data.node[body.target].password = 'fake-regenerated-password'; break;
       case 'repair': return response({ ok: true, results: { 'sing-box': { ok: true, active: 'active' }, caddy: { ok: true, active: 'active' } } });
-      case 'health': return response({ ok: true, target: body.target, unit: body.target === 'naive' ? 'caddy' : 'sing-box', enabled: !body.target.startsWith('landing-'), active: 'active', port: '23458', port_listening: 'yes', tcp_connect: 'yes', tcp_ms: 3, firewall: docker ? { backend: 'docker-host', allowed: 'unknown' } : { backend: 'ufw', allowed: 'yes' }, landing_remote: body.target.startsWith('landing-') ? 'yes' : '', landing_nodes: body.target.startsWith('landing-') ? [{ role: 'primary', name: '远端出口', protocol: 'ss', addr: '203.0.113.20:8388', status: 'yes', ms: 25 }] : [], time_diag: { now_local: '2026-10-24 12:00:00', now_utc: '2026-10-24 04:00:00', timezone: 'Asia/Singapore', offset: '+08:00', ntp_synchronized: docker ? 'host' : 'yes' }, summary: '假数据：入口与 TCP 握手正常' });
+      case 'health': {
+        const isLanding = String(body.target || '').startsWith('landing-');
+        if (isLanding) {
+          const lid = String(body.target).slice(8);
+          const l = landings.find(x => x.id === lid) || landings[0];
+          const proto = l?.remote_type === 'socks' ? 'socks' : 'ss';
+          const r = proto === 'socks' ? l?.remote_socks : l?.remote_ss;
+          const addr = r?.host && r?.port ? `${r.host}:${r.port}` : '203.0.113.20:8388';
+          return response({
+            ok: true, target: body.target, unit: 'sing-box', enabled: false, active: 'active',
+            port: '0', port_listening: 'no', tcp_connect: 'no', tcp_ms: 0, pure_outbound: true,
+            landing_remote: 'yes', landing_remote_protocol: proto, landing_remote_addr: addr, landing_remote_ms: 25,
+            landing_remote_reason: `远端 ${proto === 'socks' ? 'SOCKS5' : 'Shadowsocks'} 协议代理成功`,
+            landing_nodes: [{ role: 'primary', name: l?.name || '远端出口', protocol: proto, addr, status: 'yes', ms: 25 }],
+            time_diag: { now_local: '2026-10-24 12:00:00', now_utc: '2026-10-24 04:00:00', timezone: 'Asia/Singapore', offset: '+08:00', ntp_synchronized: docker ? 'host' : 'yes' },
+            summary: `远端 ${proto === 'socks' ? 'SOCKS5' : 'Shadowsocks'} 协议代理成功`,
+          });
+        }
+        return response({ ok: true, target: body.target, unit: body.target === 'naive' ? 'caddy' : 'sing-box', enabled: true, active: 'active', port: '23458', port_listening: 'yes', tcp_connect: 'yes', tcp_ms: 3, firewall: docker ? { backend: 'docker-host', allowed: 'unknown' } : { backend: 'ufw', allowed: 'yes' }, landing_remote: '', landing_nodes: [], time_diag: { now_local: '2026-10-24 12:00:00', now_utc: '2026-10-24 04:00:00', timezone: 'Asia/Singapore', offset: '+08:00', ntp_synchronized: docker ? 'host' : 'yes' }, summary: '假数据：入口与 TCP 握手正常' });
+      }
       case 'config/export': {
         const includeSecrets = body.include_secrets !== false;
         const secSet = new Set(body.sections || []);
@@ -791,7 +843,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
           format: 'ansgo-config-bundle',
           schema_version: 1,
           exported_at: '2026-12-02T07:00:00Z',
-          source_version: '1.12.0-dev',
+          source_version: '1.13.0-dev',
           includes_secrets: includeSecrets,
           source_meta: { domain, server_ip: ip, panel_title: data.settings.panel_title, deploy_mode: docker ? 'docker' : 'metal' },
           sections: [],
@@ -939,7 +991,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
         }
         return response({ ok: true, mode, port_changes: portChanges, warnings, impact, summary, msg: '配置与节点已导入并生效。' });
       }
-      case 'system/check-update': return response({ ok: true, current: 'v1.12.0-dev', latest: 'v1.12.0', has_update: true, url: '' });
+      case 'system/check-update': return response({ ok: true, current: 'v1.13.0-dev', latest: 'v1.13.0', has_update: true, url: '' });
       case 'system/upgrade': if (docker) return response({ ok: false, error: 'Docker 请在宿主升级', hint: '使用宿主升级命令' }); upgradeStep = 0; return response({ ok: true, started: true });
       case 'system/auto-upgrade': if (docker) return response({ ok: false, error: 'Docker 不支持自动升级' }); data['system/info'].auto_upgrade = body.enabled; return response({ ok: true, enabled: body.enabled });
       case 'system/cleanup': data['system/info'].usage.backups_bytes = 20 * 1024 ** 2; return response({ ok: true, freed_bytes: 22 * 1024 ** 2, log: 'fixture：清理旧备份和过期日志完成' });
@@ -964,7 +1016,7 @@ export function startFixture(port = Number(process.env.PORT || 8788)) {
     req.on('data', c => { body += c; if (body.length > 2 * 1024 * 1024) req.destroy(); });
     req.on('end', () => { try { const r = fixture.request(path.slice(5), req.method, body ? JSON.parse(body) : {}); send(r.status, r.body); } catch { send(400, { error: '无效 JSON' }); } });
   });
-  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.12.0 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
+  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.13.0 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
   return server;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) startFixture();

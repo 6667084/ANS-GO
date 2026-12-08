@@ -28,7 +28,7 @@ class DOMEvent {
 class Node {
   constructor(tag = '', doc = null, text = null) {
     this.tagName = tag.toUpperCase(); this.ownerDocument = doc; this.childNodes = []; this.parentNode = null;
-    this.attributes = new Map(); this.dataset = {}; this.style = {}; this.listeners = new Map(); this._text = text;
+    this.attributes = new Map(); this.dataset = {}; this.style = { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } }; this.listeners = new Map(); this._text = text;
     this.value = ''; this.hidden = false; this.disabled = false; this.open = false; this.checked = false;
     this.tabIndex = 0; this.returnValue = '';
     this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0;
@@ -45,6 +45,7 @@ class Node {
   get lastChild() { return this.childNodes.at(-1); }
   get firstChild() { return this.childNodes[0]; }
   get nextElementSibling() { const siblings = this.parentNode?.children || []; return siblings[siblings.indexOf(this) + 1] || null; }
+  get previousElementSibling() { const siblings = this.parentNode?.children || []; const i = siblings.indexOf(this); return i > 0 ? siblings[i - 1] : null; }
   get isConnected() { return this === this.ownerDocument?.documentElement || !!this.parentNode?.isConnected; }
   get className() { return this.attributes.get('class') || ''; }
   set className(v) { this.attributes.set('class', v); }
@@ -59,10 +60,15 @@ class Node {
   replaceWith(node) { const parent = this.parentNode; if (!parent) return; const index = parent.childNodes.indexOf(this); node.remove(); parent.childNodes[index] = node; node.parentNode = parent; this.parentNode = null; }
   remove() { if (this.parentNode) { const p = this.parentNode; p.childNodes.splice(p.childNodes.indexOf(this), 1); this.parentNode = null; } }
   after(node) { const p = this.parentNode; if (!p) return; node.remove(); p.childNodes.splice(p.childNodes.indexOf(this) + 1, 0, node); node.parentNode = p; }
+  before(node) { const p = this.parentNode; if (!p) return; node.remove(); p.childNodes.splice(p.childNodes.indexOf(this), 0, node); node.parentNode = p; }
+  insertBefore(node, ref) { if (!ref) { this.append(node); return node; } node.remove(); const i = this.childNodes.indexOf(ref); this.childNodes.splice(i >= 0 ? i : this.childNodes.length, 0, node); node.parentNode = this; return node; }
+  moveBefore(node, ref) { return this.insertBefore(node, ref); }
+  closest(selector) { let cur = this; while (cur) { if (cur.tagName && cur.matches(selector)) return cur; cur = cur.parentNode; } return null; }
   setAttribute(k, v) { this.attributes.set(k, String(v)); if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v); }
   getAttribute(k) { return this.attributes.get(k) ?? null; }
   removeAttribute(k) { this.attributes.delete(k); }
   addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(fn); }
+  removeEventListener(type, fn) { const arr = this.listeners.get(type); if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); } }
   dispatchEvent(e) { e.target ??= this; for (const fn of this.listeners.get(e.type) || []) fn(e); if (e.bubbles && !e.propagationStopped) this.parentNode?.dispatchEvent(e); return !e.defaultPrevented; }
   click() { if (!this.disabled) this.dispatchEvent(new DOMEvent('click')); }
   focus() { this.ownerDocument.activeElement = this; this.dispatchEvent(new DOMEvent('focus')); }
@@ -87,7 +93,8 @@ function documentStub() {
     createTextNode: t => new Node('', doc, String(t)),
     createElementNS: (ns, tag) => { const n = new Node(tag, doc); n.namespaceURI = ns; return n; },
     addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
-    dispatchEvent(e) { for (const fn of listeners.get(e.type) || []) fn(e); },
+    removeEventListener(type, fn) { const arr = listeners.get(type); if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); } },
+    dispatchEvent(e) { for (const fn of [...(listeners.get(e.type) || [])]) fn(e); },
     title: '',
     visibilityState: 'visible',
     activeElement: null,
@@ -106,7 +113,7 @@ function documentStub() {
 }
 const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
 async function boot(options = {}) {
-  const fixture = createFixture(options), posts = [], requests = [], document = documentStub(), storage = new Map(), timeouts = new Map(), qr = [], copies = [], events = new Map(); let timerId = 0;
+  const fixture = createFixture(options), posts = [], requests = [], document = documentStub(), storage = new Map(), session = new Map(), timeouts = new Map(), qr = [], copies = [], events = new Map(); let timerId = 0;
   const lightMedia = { matches: Boolean(options.systemLight), listeners: [], addEventListener(t, fn) { if (t === 'change') this.listeners.push(fn); } };
   const otherMedia = { matches: false, addEventListener() {} };
   const context = {
@@ -114,13 +121,15 @@ async function boot(options = {}) {
     navigator: { clipboard: { writeText: async v => { if (context.clipboardFail) throw new Error('denied'); copies.push(v); } } },
     location: { href: 'http://localhost/fixture01/' },
     localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) },
+    sessionStorage: { getItem: k => session.get(k) ?? null, setItem: (k, v) => session.set(k, String(v)), removeItem: k => session.delete(k) },
     setTimeout: (fn, ms) => { timeouts.set(++timerId, { fn, ms }); return timerId; }, clearTimeout: id => timeouts.delete(id), setInterval: () => 0, clearInterval() {},
     QRCode: class { constructor(_, o) { qr.push(o.text); } },
     fetch: async (url, opts = {}) => {
       const key = String(url).replace(/^api\//, ''), method = opts.method || 'GET', body = opts.body ? JSON.parse(opts.body) : {};
       requests.push({ key, method, signal: opts.signal }); if (method === 'POST') posts.push({ key, body });
       const r = await (context.intercept?.(key, method, body, opts) ?? fixture.request(key, method, body));
-      return { status: r.status, ok: r.status >= 200 && r.status < 300, text: async () => JSON.stringify(r.body) };
+      const hdrs = new Map(Object.entries(r.headers || {}));
+      return { status: r.status, ok: r.status >= 200 && r.status < 300, headers: { get: k => hdrs.get(k) ?? null }, text: async () => JSON.stringify(r.body) };
     },
   };
   context.window = {
@@ -130,7 +139,7 @@ async function boot(options = {}) {
   context.globalThis = context;
   vm.createContext(context); vm.runInContext(script, context); await settle();
   const setSystemLight = v => { lightMedia.matches = Boolean(v); for (const fn of lightMedia.listeners) fn({ matches: lightMedia.matches }); };
-  return { ctx: context, fixture, posts, requests, document, storage, timeouts, qr, copies, events, setSystemLight, get: expr => vm.runInContext(expr, context), tab: async (t, opts = {}) => { await context.showTab(t, { force: true, ...opts }); await settle(); } };
+  return { ctx: context, fixture, posts, requests, document, storage, session, timeouts, qr, copies, events, setSystemLight, get: expr => vm.runInContext(expr, context), tab: async (t, opts = {}) => { await context.showTab(t, { force: true, ...opts }); await settle(); } };
 }
 function input(n, value) { n.value = String(value); n.dispatchEvent(new DOMEvent('input', { bubbles: true })); }
 function change(n, value) { n.value = String(value); n.dispatchEvent(new DOMEvent('change', { bubbles: true })); }
@@ -291,6 +300,123 @@ await test('所有代理服务（含默认 4 服务）均支持弹窗编辑、�
   // 刷新节点页后仍保持空态，不回退为旧 4 服务
   await b.tab('nodes', { refresh: true });
   assert.equal(b.get('state.serviceList.length'), 0);
+});
+
+await test('代理服务与落地节点均支持图标 / 列表 / 分栏三视图切换与自定义拖拽/键盘排序持久化', async () => {
+  const b = await boot();
+  b.fixture.syncNodes();
+  await b.tab('nodes', { refresh: true });
+
+  const svcSec = b.document.querySelector('#sec-services');
+  const svcList = b.document.querySelector('#serviceList');
+
+  // 1. 代理服务默认列表视图，切换为图标视图、分栏视图均持久化到 localStorage
+  assert.equal(svcList.dataset.view, 'list');
+  await click(svcSec.querySelector('[data-view="icon"]'));
+  assert.equal(svcList.dataset.view, 'icon');
+  assert.equal(b.storage.get('ansgo_view_services'), 'icon');
+  assert.equal(svcList.querySelectorAll('.view-icon-card').length, 4);
+
+  await click(svcSec.querySelector('[data-view="split"]'));
+  assert.equal(svcList.dataset.view, 'split');
+  assert.equal(b.storage.get('ansgo_view_services'), 'split');
+  assert.equal(svcList.querySelectorAll('.split-item').length, 4);
+  assert.match(svcList.querySelector('.split-detail').textContent, /AnyTLS/);
+  // 分栏视图点击左侧 NaiveProxy -> 右侧详情即时切换
+  const naiveBtn = svcList.querySelectorAll('.split-item-btn').find(x => x.textContent.includes('NaiveProxy'));
+  await click(naiveBtn);
+  assert.match(svcList.querySelector('.split-detail').textContent, /NaiveProxy.*your-domain\.com/);
+
+  // 2. 分栏左侧通过键盘抓取移动将 AnyTLS 下移两位并提交保存
+  const firstHandle = svcList.querySelector('.split-list').querySelector('.drag-handle');
+  firstHandle.dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  assert.equal(firstHandle.getAttribute('aria-pressed'), 'true');
+  firstHandle.dispatchEvent(new DOMEvent('keydown', { key: 'ArrowDown' }));
+  firstHandle.dispatchEvent(new DOMEvent('keydown', { key: 'ArrowDown' }));
+  firstHandle.dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  await settle();
+  assert.equal(b.posts.at(-1).key, 'services/reorder');
+  assert.deepEqual(b.posts.at(-1).body.ids, ['naive', 'ss', 'anytls', 'socks']);
+  // 刷新节点页后保留用户自定义顺序与分栏视图
+  await b.tab('nodes', { refresh: true });
+  assert.equal(b.document.querySelector('#serviceList').dataset.view, 'split');
+  assert.deepEqual([...b.get('state.serviceList.map(x => x.id)')], ['naive', 'ss', 'anytls', 'socks']);
+
+  // 3. 切回列表视图并在「运行/已启用」筛选下排序：不丢失被筛选隐藏的 socks
+  await click(b.document.querySelector('#sec-services').querySelector('[data-view="list"]'));
+  await click(b.document.querySelector('#sec-services').querySelector('[data-filter="enabled"]'));
+  const visibleHandles = b.document.querySelector('#serviceList').querySelectorAll('.drag-handle');
+  assert.equal(visibleHandles.length, 3);
+  visibleHandles[0].dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  visibleHandles[0].dispatchEvent(new DOMEvent('keydown', { key: 'ArrowDown' }));
+  visibleHandles[0].dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  await settle();
+  assert.equal(b.posts.at(-1).key, 'services/reorder');
+  assert.deepEqual(b.posts.at(-1).body.ids, ['ss', 'naive', 'anytls', 'socks']);
+
+  // 4. 排序接口报错时自动回滚旧顺序
+  b.ctx.intercept = key => key === 'services/reorder' ? { status: 500, body: { error: '模拟保存失败' } } : null;
+  const hErr = b.document.querySelector('#serviceList').querySelectorAll('.drag-handle')[0];
+  hErr.dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  hErr.dispatchEvent(new DOMEvent('keydown', { key: 'ArrowDown' }));
+  hErr.dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  await settle();
+  b.ctx.intercept = null;
+  assert.deepEqual([...b.get('state.serviceList.map(x => x.id)')], ['ss', 'naive', 'anytls', 'socks']);
+
+  // 5. 落地节点切换图标 / 分栏 / 列表与拖拽排序 + Esc 取消 + 纯出站健康检测不显示入站端口
+  await click(findTab(b.document, 'landings'));
+  const ldSec = b.document.querySelector('#sec-landings');
+  const ldList = b.document.querySelector('#landingList');
+  await click(ldSec.querySelector('[data-view="icon"]'));
+  assert.equal(ldList.dataset.view, 'icon');
+  assert.equal(b.storage.get('ansgo_view_landings'), 'icon');
+  assert.equal(ldList.querySelectorAll('.view-icon-card').length, 2);
+
+  await click(ldSec.querySelector('[data-view="split"]'));
+  assert.equal(ldList.dataset.view, 'split');
+  assert.match(ldList.querySelector('.split-detail').textContent, /远端出口.*203\.0\.113\.20:8388/);
+  // 纯出站落地健康检测不展示误导性入站端口行
+  await click(findButton(ldList.querySelector('.split-detail'), '测试连通性'));
+  const dlg = b.document.querySelector('#modalDialog');
+  assert.equal(dlg.open, true);
+  assert.match(dlg.textContent, /远端正常/);
+  assert.ok(!dlg.textContent.includes('端口监听'), '纯出站落地连通性检测不应显示入站端口监听');
+  b.ctx.closeOverlay(true);
+
+  // 落地键盘抓取按 Esc 取消 -> 不发 reorder 请求
+  const postsBeforeEsc = b.posts.length;
+  const ldHandle = ldList.querySelector('.split-list').querySelector('.drag-handle');
+  ldHandle.dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  ldHandle.dispatchEvent(new DOMEvent('keydown', { key: 'ArrowDown' }));
+  ldHandle.dispatchEvent(new DOMEvent('keydown', { key: 'Escape' }));
+  await settle();
+  assert.equal(b.posts.length, postsBeforeEsc);
+
+  // 落地正式重排并持久化
+  ldHandle.dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  ldHandle.dispatchEvent(new DOMEvent('keydown', { key: 'ArrowDown' }));
+  ldHandle.dispatchEvent(new DOMEvent('keydown', { key: ' ' }));
+  await settle();
+  assert.equal(b.posts.at(-1).key, 'landings/reorder');
+  assert.deepEqual(b.posts.at(-1).body.ids, ['2', '1']);
+  await b.tab('nodes', { refresh: true, subTab: 'landings' });
+  assert.deepEqual([...b.get('state.landingList.map(x => x.id)')], ['2', '1']);
+});
+
+await test('面板升级成功后自动弹出刷新加载新版界面弹窗，避免浏览器继续运行旧版内存 JS', async () => {
+  const b = await boot();
+  await b.tab('system', { subTab: 'upgrade' });
+  const upg = b.document.querySelector('#sec-upgrade');
+  await click(findButton(upg, '一键升级'));
+  // fixture 在第 3 次轮询返回 result: 'success'
+  for (let i = 0; i < 4; i++) {
+    await b.ctx.pollUpgrade();
+    await settle();
+  }
+  const dlg = b.document.querySelector('#modalDialog');
+  assert.equal(dlg.open, true, '升级成功后应弹出自动刷新遮罩加载新版前端');
+  assert.match(dlg.textContent, /正在自动刷新加载新版管理面板/);
 });
 
 await test('服务编辑弹窗内就近提示（不被遮挡）、重置凭证保留草稿、SS256 校验与绑定主/备落地', async () => {
@@ -682,6 +808,131 @@ await test('401 登出与旧会话迟到 401 隔离；默认跟随系统主题�
   const err = await staleP;
   assert.equal(err.staleAuth, true);
   assert.equal(bl.document.querySelector('#app').hidden, false);
+});
+
+await test('升级草稿保护、版本防循环、排序按钮/失败重载、纯出站零端口与旧入站兼容', async () => {
+  const b = await boot();
+
+  // 1. 升级成功但用户正在编辑弹窗草稿时，不覆盖弹窗、改为顶部非阻塞版本横幅
+  await click(findButton(b.document.querySelector('#sec-services'), '+ 新增代理服务'));
+  const dlg = b.document.querySelector('#modalDialog');
+  assert.equal(dlg.open, true);
+  input(dlg.querySelector('input[type="text"]'), '未保存草稿');
+  const st = b.get('state');
+  st.upgrading = true;
+  st.upgradeSeen = true;
+  b.ctx.intercept = key => {
+    if (key === 'system/upgrade-status') return { status: 200, body: { running: false, result: 'success', log: 'done' } };
+    if (key === 'auth') return { status: 200, body: { authed: true, user: 'admin', version: '1.13.0' } };
+    if (key === 'system/info') return { status: 500, body: { error: 'transient' } };
+    return null;
+  };
+  await b.ctx.pollUpgrade();
+  await settle();
+  assert.equal(dlg.open, true, '有草稿弹窗时升级完成绝不强制替换弹窗');
+  assert.match(dlg.textContent, /新增代理服务/);
+  const banner = b.document.querySelector('#uiVersionBanner');
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /1\.13\.0.*先保存/);
+  b.ctx.intercept = null;
+  b.ctx.closeOverlay(true);
+
+  // 2. 反向代理缓存旧 HTML 防循环：自动刷新达到上限后显示手动刷新横幅而非无限弹窗
+  st.uiVersion = '1.12.0';
+  b.session.set('ansgo_ui_reload_ver', '1.13.0');
+  b.session.set('ansgo_ui_reload_cnt', '1');
+  const triggered = b.ctx.checkUIVersionMismatch('1.13.0', { allowAutoOverlay: true });
+  assert.equal(triggered, false);
+  assert.equal(dlg.open, false);
+  assert.match(banner.textContent, /反向代理或浏览器缓存/);
+
+  // 3. 会话过期且存在未保存表单时重新登录，先恢复 #app 再提示刷新，避免卡在隐藏态
+  await b.tab('panel', { subTab: 'access' });
+  const titleInput = b.document.querySelector('#sec-access').querySelector('input');
+  input(titleInput, '草稿标题');
+  b.ctx.showLogin(true);
+  b.ctx.intercept = key => key === 'auth' ? { status: 200, body: { authed: true, user: 'admin', version: '1.14.0' } } : null;
+  await b.ctx.doLogin();
+  await settle();
+  assert.equal(b.document.querySelector('#app').hidden, false, '重登录后必须恢复 #app 以便取回草稿');
+  assert.equal(banner.hidden, false);
+  b.ctx.intercept = null;
+
+  // 4. 单点 ↑/↓ 按钮排序 + 失败时从服务端重载权威状态（不复活已删除服务）
+  await b.tab('nodes', { force: true });
+  const svcList = b.document.querySelector('#serviceList');
+  const firstDown = svcList.querySelectorAll('.reorder-down')[0];
+  assert.ok(firstDown && !firstDown.disabled);
+  await click(firstDown);
+  assert.deepEqual([...b.get('state.serviceList.map(x => x.id)')].slice(0, 2), ['naive', 'anytls']);
+
+  // 排序进行中并发删除服务 + 排序失败 -> 重载服务端状态，不复活已删除服务
+  let resolveSlow;
+  b.ctx.intercept = key => key === 'services/reorder' ? new Promise(r => { resolveSlow = r; }) : null;
+  const secondDown = b.document.querySelector('#serviceList').querySelectorAll('.reorder-down')[0];
+  secondDown.click();
+  await settle();
+  assert.ok(resolveSlow);
+  assert.equal(b.fixture.request('services/delete', 'POST', { id: 'anytls' }).status, 200);
+  b.ctx.removeServiceFromState('anytls');
+  b.ctx.intercept = null;
+  resolveSlow({ status: 500, body: { error: 'boom' } });
+  await settle();
+  assert.ok(!b.get('state.serviceList.some(x => x.id === "anytls")'), '排序失败重载不应复活已删除服务');
+
+  // 5. 未配置远端的纯出站落地 health 诊断不显示 :0；最后一个服务解绑后清空绑定提示
+  const box = b.ctx.buildHealthDiagnosticBox({
+    ok: true, target: 'landing-1', enabled: false, port: '0', port_listening: 'no', tcp_connect: 'no',
+    pure_outbound: true, landing_remote: 'skip', summary: '落地节点未启用远端出口',
+  });
+  assert.ok(!box.textContent.includes(':0'), '纯出站无远端落地不应显示 :0');
+  st.landingList[0].used_by = [{ id: 'ghost', name: '旧服务', role: 'primary' }];
+  assert.deepEqual([...b.ctx.landingUsedByList(st.landingList[0])], [], '已加载服务列表时不再回退陈旧 used_by');
+
+  // 6. 兼容旧入站落地（enabled=true && port>0）在视图中保留旧入站徽标与 URI 操作
+  const legacyCard = b.ctx.renderLandingRow({
+    id: '9', name: '旧兼容落地', enabled: true, port: 31009, uri: 'anytls://pw@203.0.113.7:31009#legacy',
+    remote_enabled: true, remote_type: 'socks', remote_socks: { host: '203.0.113.9', port: 1080, user: 'u', password: 'p' },
+  }, st.nodesCtx);
+  assert.match(legacyCard.root.textContent, /旧入站 :31009/);
+  assert.ok(findButton(legacyCard.root, '复制 URI'));
+
+  // 7. 会话过期暂存弹窗草稿并在重登录后恢复，不被新版自动刷新覆盖
+  await click(findButton(b.document.querySelector('#sec-services'), '+ 新增代理服务'));
+  assert.equal(dlg.open, true);
+  input(dlg.querySelector('input'), '弹窗暂存草稿');
+  b.ctx.showLogin(true);
+  assert.equal(st.suspendedModal, true);
+  b.ctx.intercept = key => key === 'auth' ? { status: 200, body: { authed: true, user: 'admin', version: '1.15.0' } } : null;
+  await b.ctx.doLogin();
+  await settle();
+  assert.equal(dlg.open, true, '重登录后应恢复被暂存的编辑弹窗');
+  assert.equal(dlg.querySelector('input').value, '弹窗暂存草稿');
+  assert.equal(banner.hidden, false);
+  b.ctx.intercept = null;
+  b.ctx.closeOverlay(true);
+
+  // 8. sessionStorage 不可用时不触发无限自动刷新；切换页面不累积断开的拖拽回调；排序失败且离线重载失败时恢复原序
+  const origSS = b.ctx.sessionStorage;
+  b.ctx.sessionStorage = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); }, removeItem() { throw new Error('blocked'); } };
+  st.uiVersion = '1.12.0';
+  assert.equal(b.ctx.checkUIVersionMismatch('1.16.0', { allowAutoOverlay: true }), false);
+  assert.equal(dlg.open, false);
+  b.ctx.sessionStorage = origSS;
+
+  for (let i = 0; i < 6; i++) {
+    await b.tab('panel', { force: true });
+    await b.tab('nodes', { force: true });
+  }
+  assert.ok(st.activeDragCancels.size <= 2, '断开的拖拽回调应自动清理，避免内存累积: ' + st.activeDragCancels.size);
+
+  const beforeFailIDs = [...b.get('state.serviceList.map(x => x.id)')];
+  b.ctx.intercept = key => (key === 'services/reorder' || key === 'dashboard' || key === 'node' || key === 'landings')
+    ? { status: 500, body: { error: 'offline' } } : null;
+  const dnBtn = b.document.querySelector('#serviceList').querySelectorAll('.reorder-down')[0];
+  await click(dnBtn);
+  b.ctx.intercept = null;
+  assert.deepEqual([...b.get('state.serviceList.map(x => x.id)')], beforeFailIDs, '排序及重载均失败时应恢复原顺序');
 });
 
 console.log(`ALL ${passed} UI TESTS PASSED`);

@@ -826,30 +826,28 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 在 replace 模式下：保留 4 个默认槽位（未选中项关闭），清空并替换其余扩展服务
+		// 在 replace 模式下：按配置包中的原始排序重建已选代理服务，未选中的默认槽位以停用态补在末尾，
+		// 既兼容旧版 4 槽位字段，又能完整恢复用户的自定义排序。
+		replaceDefaultByID := map[string]ProxyService{}
 		if mode == "replace" {
-			base := make([]ProxyService, 0, len(defaultServiceOrder)+len(selectedSvcs))
-			defaultByID := map[string]ProxyService{}
 			for _, s := range next.Services {
 				if isDefaultServiceID(s.ID) {
 					s.Enabled = false
-					defaultByID[s.ID] = s
+					replaceDefaultByID[s.ID] = s
 				}
 			}
 			for _, defID := range defaultServiceOrder {
-				if s, ok := defaultByID[defID]; ok {
-					base = append(base, s)
-				} else {
+				if _, ok := replaceDefaultByID[defID]; !ok {
 					for _, ds := range legacyDefaultServices(old) {
 						if ds.ID == defID {
 							ds.Enabled = false
-							base = append(base, ds)
+							replaceDefaultByID[defID] = ds
 							break
 						}
 					}
 				}
 			}
-			next.Services = base
+			next.Services = make([]ProxyService, 0, len(selectedSvcs)+len(defaultServiceOrder))
 			next.ServiceNextID = 1
 		}
 
@@ -896,7 +894,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			targetID := origID
 			// 仅在 replace 模式下原地恢复默认槽位；merge 模式严格保留本机已有默认服务，
 			// 将来源默认槽位作为新扩展实例追加，不覆盖本机现有端口与凭证。
-			isDefaultSlot := mode == "replace" && isDefaultServiceID(origID) && origID == svcType
+			isDefaultSlot := mode == "replace" && isDefaultServiceID(origID) && origID == svcType && !usedSvcIDs[origID]
 			if !isDefaultSlot {
 				if mode == "merge" || !validServiceID(targetID) || isDefaultServiceID(targetID) || usedSvcIDs[targetID] {
 					targetID = strconv.Itoa(next.ServiceNextID)
@@ -982,25 +980,14 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				svc.Method = nm
 			}
 
+			if len(next.Services) >= maxServices {
+				jerr(w, 400, fmt.Sprintf("导入后代理服务总数超过上限（最多 %d 个）", maxServices))
+				return
+			}
+			next.Services = append(next.Services, svc)
 			if isDefaultSlot {
-				replaced := false
-				for i := range next.Services {
-					if next.Services[i].ID == targetID {
-						next.Services[i] = svc
-						replaced = true
-						break
-					}
-				}
-				if !replaced {
-					next.Services = append(next.Services, svc)
-				}
 				impactUpdatedSvc = append(impactUpdatedSvc, fmt.Sprintf("%s (:%d)", svc.Name, svc.Port))
 			} else {
-				if len(next.Services) >= maxServices {
-					jerr(w, 400, fmt.Sprintf("导入后代理服务总数超过上限（最多 %d 个）", maxServices))
-					return
-				}
-				next.Services = append(next.Services, svc)
 				impactAddedSvc = append(impactAddedSvc, fmt.Sprintf("%s (:%d)", svc.Name, svc.Port))
 			}
 			usedSvcIDs[targetID] = true
@@ -1027,6 +1014,16 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if mode == "replace" {
+			// 未在配置包中选中的默认槽位以停用态保留在末尾，不打乱已选服务的导出顺序
+			for _, defID := range defaultServiceOrder {
+				if importedSvcIDs[defID] {
+					continue
+				}
+				if s, ok := replaceDefaultByID[defID]; ok && len(next.Services) < maxServices {
+					s.Enabled = false
+					next.Services = append(next.Services, s)
+				}
+			}
 			for _, osSvc := range oldServicesSnapshot {
 				if isDefaultServiceID(osSvc.ID) {
 					if osSvc.Enabled && !importedSvcIDs[osSvc.ID] {
@@ -1242,12 +1239,42 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		appliedSections = append(appliedSections, "landings")
 	}
 
+	var rebindConflicts []string
 	// ---- 4.5 代理服务落地引用重映射 ----
 	if len(rawSvcLandingRef) > 0 || (wantLandings && mode == "replace") {
 		ldByID := make(map[string]LandingService, len(next.Landings))
 		for _, l := range next.Landings {
 			normalizeLanding(&l)
 			ldByID[l.ID] = l
+		}
+		oldLdByID := make(map[string]LandingService, len(oldLandingsSnapshot))
+		for _, l := range oldLandingsSnapshot {
+			normalizeLanding(&l)
+			oldLdByID[l.ID] = l
+		}
+		sameLandingRemote := func(a, b LandingService) bool {
+			normalizeLanding(&a)
+			normalizeLanding(&b)
+			if a.RemoteEnabled != b.RemoteEnabled || a.RemoteType != b.RemoteType {
+				return false
+			}
+			if a.RemoteType == "socks" {
+				return a.RemoteSocks.Host == b.RemoteSocks.Host &&
+					a.RemoteSocks.Port == b.RemoteSocks.Port &&
+					a.RemoteSocks.User == b.RemoteSocks.User &&
+					a.RemoteSocks.Password == b.RemoteSocks.Password
+			}
+			return a.RemoteSS.Host == b.RemoteSS.Host &&
+				a.RemoteSS.Port == b.RemoteSS.Port &&
+				ssMethodOrDefault(a.RemoteSS.Method) == ssMethodOrDefault(b.RemoteSS.Method) &&
+				a.RemoteSS.Password == b.RemoteSS.Password
+		}
+		remoteDesc := func(l LandingService) string {
+			normalizeLanding(&l)
+			if l.RemoteType == "socks" {
+				return fmt.Sprintf("SOCKS5 %s:%d", l.RemoteSocks.Host, l.RemoteSocks.Port)
+			}
+			return fmt.Sprintf("SS %s:%d", l.RemoteSS.Host, l.RemoteSS.Port)
 		}
 		resolveRef := func(orig string) (string, bool) {
 			if orig == "direct" {
@@ -1298,25 +1325,85 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				s.FailoverIDs = remapped
 				normalizeProxyService(s)
 				reloadSB = true
-			} else if wantLandings && mode == "replace" && s.LandingID != "" {
-				// 仅覆盖导入了落地列表，原有代理服务若指向已不存在的落地则安全回退 direct
+			} else if wantLandings && !wantServices && mode == "replace" && s.LandingID != "" {
+				// 仅覆盖导入了落地列表：核验完整生效链路（主落地 + 直接兜底 + BFS 级联下游落地），
+				// 任何被引用落地远端发生变化均阻止静默改道；若主落地已不存在则安全回退 direct。
 				if t, ok := ldByID[s.LandingID]; !ok || !t.RemoteEnabled {
 					warnings = append(warnings, fmt.Sprintf("原有代理服务「%s」原绑定的落地 #%s 在新落地列表中不存在，已自动回退为 direct 直连", s.Name, s.LandingID))
 					s.LandingID = ""
 					s.FailoverIDs = nil
 					reloadSB = true
-				} else if len(s.FailoverIDs) > 0 {
-					kept := make([]string, 0, len(s.FailoverIDs))
-					for _, fid := range s.FailoverIDs {
-						if fid == "direct" {
-							kept = append(kept, "direct")
-							continue
+				} else {
+					checkedIDs := map[string]bool{}
+					checkLandingRebind := func(cid, role string) {
+						if cid == "" || cid == "direct" || checkedIDs[cid] {
+							return
 						}
-						if bt, ok2 := ldByID[fid]; ok2 && bt.RemoteEnabled {
-							kept = append(kept, fid)
+						checkedIDs[cid] = true
+						newL, hasNew := ldByID[cid]
+						if !hasNew || !newL.RemoteEnabled {
+							return
+						}
+						if oldL, hadOld := oldLdByID[cid]; hadOld && !sameLandingRemote(oldL, newL) {
+							rebindConflicts = append(rebindConflicts, fmt.Sprintf("原有代理服务「%s」的%s落地 #%s（原 %s）在覆盖导入后远端将静默改为 %s；请同时导入「代理服务」、改用「合并导入」，或先调整该服务绑定", s.Name, role, cid, remoteDesc(oldL), remoteDesc(newL)))
 						}
 					}
-					s.FailoverIDs = kept
+					checkLandingRebind(s.LandingID, "主出口")
+					if len(s.FailoverIDs) > 0 {
+						kept := make([]string, 0, len(s.FailoverIDs))
+						for _, fid := range s.FailoverIDs {
+							if fid == "direct" {
+								kept = append(kept, "direct")
+								continue
+							}
+							if bt, ok2 := ldByID[fid]; ok2 && bt.RemoteEnabled {
+								checkLandingRebind(fid, "兜底")
+								kept = append(kept, fid)
+							}
+						}
+						s.FailoverIDs = kept
+					}
+					// 进一步展开替换前后的完整 BFS 级联链路，防止间接级联节点被静默替换远端
+					oldSvcProbe := *s
+					oldSvcProbe.Enabled = true
+					for _, cand := range resolveServiceFailoverChain(old, oldSvcProbe) {
+						checkLandingRebind(cand.ID, "级联兜底")
+					}
+					newSvcProbe := *s
+					newSvcProbe.Enabled = true
+					for _, cand := range resolveServiceFailoverChain(next, newSvcProbe) {
+						checkLandingRebind(cand.ID, "级联兜底")
+					}
+				}
+			}
+		}
+		if wantLandings && !wantServices && mode == "replace" {
+			// 若存在未迁移的历史落地入站（enabled && port>0），同样核验其直接及级联兜底链路，防止静默改道
+			for _, oldL := range oldLandingsSnapshot {
+				if !oldL.Enabled || !validPort(oldL.Port) || !oldL.RemoteEnabled {
+					continue
+				}
+				newL, ok := ldByID[oldL.ID]
+				if !ok || !newL.Enabled || !validPort(newL.Port) {
+					continue
+				}
+				checked := map[string]bool{}
+				checkChainNode := func(cid string) {
+					if cid == "" || cid == "direct" || cid == oldL.ID || checked[cid] {
+						return
+					}
+					checked[cid] = true
+					oB, hadO := oldLdByID[cid]
+					nB, hadN := ldByID[cid]
+					if hadO && hadN && nB.RemoteEnabled && !sameLandingRemote(oB, nB) {
+						rebindConflicts = append(rebindConflicts, fmt.Sprintf("历史落地入站「%s」(#%s)的级联兜底落地 #%s（原 %s）在覆盖导入后远端将静默改为 %s；请确认并完整同步后再导入", oldL.Name, oldL.ID, cid, remoteDesc(oB), remoteDesc(nB)))
+					}
+				}
+				for _, cand := range resolveLandingFailoverChain(old, oldL) {
+					checkChainNode(cand.ID)
+				}
+				for _, cand := range resolveLandingFailoverChain(next, newL) {
+					checkChainNode(cand.ID)
 				}
 			}
 		}
@@ -1522,11 +1609,14 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	conflictMsg := portConflicts(next)
+	allConflicts := []string{}
+	if conflictMsg != "" {
+		allConflicts = append(allConflicts, strings.Split(conflictMsg, "; ")...)
+	}
+	if len(rebindConflicts) > 0 {
+		allConflicts = append(allConflicts, rebindConflicts...)
+	}
 	if req.DryRun {
-		conflicts := []string{}
-		if conflictMsg != "" {
-			conflicts = strings.Split(conflictMsg, "; ")
-		}
 		if warnings == nil {
 			warnings = []string{}
 		}
@@ -1536,9 +1626,9 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		jwrite(w, 200, map[string]any{
 			"ok":           true,
 			"dry_run":      true,
-			"can_apply":    conflictMsg == "",
+			"can_apply":    len(allConflicts) == 0,
 			"mode":         mode,
-			"conflicts":    conflicts,
+			"conflicts":    allConflicts,
 			"port_changes": portChanges,
 			"warnings":     warnings,
 			"impact":       impact,
@@ -1554,6 +1644,10 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(rebindConflicts) > 0 {
+		jerr(w, 400, strings.Join(rebindConflicts, "；"))
+		return
+	}
 	if conflictMsg != "" {
 		jerr(w, 400, "端口冲突: "+conflictMsg+"（可勾选「端口冲突时自动避让」或修改后再导入）")
 		return

@@ -129,42 +129,57 @@ func resolveServiceFailoverChain(c Config, s ProxyService) []failoverCandidate {
 	}}
 	seenTags := map[string]bool{primaryTag: true}
 	visited := map[string]bool{primary.ID: true}
-	for _, fid := range s.FailoverIDs {
-		if len(chain) >= 64 {
-			break
-		}
-		if fid == "direct" {
-			if !seenTags["direct"] {
-				seenTags["direct"] = true
-				chain = append(chain, failoverCandidate{ID: "direct", Name: "本机直连", Tag: "direct"})
+	queue := []LandingService{}
+	hitDirect := false
+
+	appendTargets := func(ids []string) {
+		for _, fid := range ids {
+			if len(chain) >= 64 || hitDirect {
+				return
 			}
-			break
+			if fid == "direct" {
+				if !seenTags["direct"] {
+					seenTags["direct"] = true
+					chain = append(chain, failoverCandidate{ID: "direct", Name: "本机直连", Tag: "direct"})
+				}
+				hitDirect = true
+				return
+			}
+			if visited[fid] {
+				continue
+			}
+			target, ok := byID[fid]
+			if !ok || !target.RemoteEnabled {
+				continue
+			}
+			trial := target
+			if validateLandingRemote(&trial) != "" {
+				continue
+			}
+			visited[fid] = true
+			name := strings.TrimSpace(target.Name)
+			if name == "" {
+				name = "落地 #" + target.ID
+			}
+			ttag := landingOutboundTag(target.ID)
+			if !seenTags[ttag] {
+				seenTags[ttag] = true
+				chain = append(chain, failoverCandidate{
+					ID:   target.ID,
+					Name: name,
+					Tag:  ttag,
+				})
+				queue = append(queue, target)
+			}
 		}
-		if visited[fid] {
-			continue
-		}
-		target, ok := byID[fid]
-		if !ok || !target.RemoteEnabled {
-			continue
-		}
-		trial := target
-		if validateLandingRemote(&trial) != "" {
-			continue
-		}
-		visited[fid] = true
-		name := strings.TrimSpace(target.Name)
-		if name == "" {
-			name = "落地 #" + target.ID
-		}
-		ttag := landingOutboundTag(target.ID)
-		if !seenTags[ttag] {
-			seenTags[ttag] = true
-			chain = append(chain, failoverCandidate{
-				ID:   target.ID,
-				Name: name,
-				Tag:  ttag,
-			})
-		}
+	}
+
+	// 与 ansgo-genconf 保持一致：先展开服务显式 failover_ids[]，再按 BFS 级联备节点下游兜底（防环，遇 direct 终止）
+	appendTargets(s.FailoverIDs)
+	for !hitDirect && len(queue) > 0 && len(chain) < 64 {
+		cur := queue[0]
+		queue = queue[1:]
+		appendTargets(effectiveFailoverIDs(cur))
 	}
 	if len(chain) < 2 {
 		return nil

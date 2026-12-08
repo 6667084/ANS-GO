@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.12.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.13.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.12.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.12.0` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.13.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.13.0` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.12.0
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.13.0
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.12.0
+  | bash -s -- --docker --yes --ver v1.13.0
 
 # 查询并升级至最新稳定版（含同版本修复重装）
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
@@ -411,6 +411,19 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.13.0
+
+- **代理服务与落地节点三视图切换（图标 / 列表 / 分栏）与自定义排序持久化**：
+  - 「代理服务」与「落地节点」均新增 **`图标` / `列表` / `分栏`** 三种展示方式一键切换并持久化偏好（`localStorage`），满足批量概览、紧凑清单与主从详情工作台三种操作场景。
+  - 全面支持 **自定义拖拽排序**（Pointer Capture 真实条目抬起、间隙落点指示线、边缘自动滚动、FLIP 动效、窄屏单列纵向自适应、`Esc` 取消）、**键盘抓取移动**（`Space`/`Enter` + 方向键 / `Home` / `End`）以及 **单点 `↑`/`↓` 排序按钮**，通过 `POST /api/services/reorder` 与 `POST /api/landings/reorder` 在跨进程文件锁内原子落盘且零进程重启；导出与覆盖导入同步保留代理服务自定义排序。
+- **纯出站落地彻底净化与升级后前端版本一致性保障**：
+  - 后端 `POST /api/landings` 省略 `enabled/port/password` 时默认创建纯出站落地，不生成冗余入站密钥；纯出站落地健康检测显式标记 `pure_outbound` 且隐藏误导性 `:0` 监听诊断行；兼容旧版保留入站的落地条目仍保留对应徽标与 URI/故障转移入口。
+  - 修复面板在线升级后浏览器不刷新继续运行旧版内存 JS 的根因：升级完成自动弹出可延后刷新弹窗（存在未保存草稿或弹窗时改为顶部非阻塞横幅绝不丢草稿），新增 `<meta name="ansgo-ui-version">` 与 `X-ANSGO-Version` 响应头版本偏移检测及防循环保护，会话过期暂存并恢复弹窗草稿，宿主机升级指引自动携带 `--latest --yes`。
+- **深度安全与一致性加固**：
+  - 历史落地入站迁移前校验代理服务上限、平铺完整级联链并在启动期 `sing-box` 应用失败时完整回滚；统一 `ansgo-genconf` 与 Go 故障转移管理器的 BFS 级联展开；覆盖导入仅替换落地列表时校验完整生效链路阻止静默改道；旧接口主槽位镜像按严格稳定 ID 选取且不随展示排序或启停漂移；`ansgo-admin panel-port` 补齐跨进程配置锁。
+
+详见 [v1.13.0 release notes](docs/release-v1.13.0.md)。
 
 ### v1.12.0
 

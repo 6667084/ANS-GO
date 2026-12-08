@@ -173,7 +173,7 @@ var (
 	txInFlight         bool
 	txCommittedSecrets map[string]string
 	db                 *sql.DB
-	version            = "1.12.0"
+	version            = "1.13.0"
 	configChangeMu     sync.Mutex
 	loginSlots         = make(chan struct{}, 4)
 	credEpoch          atomic.Int64
@@ -788,13 +788,17 @@ func main() {
 		log.Printf("代理服务已迁移至多端口模型（共 %d 项）", len(c.Services))
 	}
 	migratedLandingSvcs := 0
+	preLandingMigCfg := cloneConfig(c)
+	preLandingMigSec, _ := snapshot(secretsPath)
+	preLandingMigSB, _ := snapshot(serviceSingBoxPath)
+	preLandingSchema := c.LandingsSchema
 	if promoted, err := migrateLegacyLandingInbounds(&c); err != nil {
 		log.Printf("警告: 历史落地入站迁移至代理服务失败: %v", err)
 	} else if len(promoted) > 0 {
 		migratedLandingSvcs = len(promoted)
 		needSave = true
 		log.Printf("已将 %d 个历史落地入站平滑迁移至代理服务并保留原端口与凭证", len(promoted))
-	} else if c.LandingsSchema < 4 {
+	} else if c.LandingsSchema != preLandingSchema || c.LandingsSchema < 4 {
 		c.LandingsSchema = 4
 		needSave = true
 	}
@@ -809,7 +813,12 @@ func main() {
 				_ = saveConfig(c)
 			}
 			if _, err := applySingBoxState(needSingBox(c)); err != nil {
-				log.Printf("警告: 落地迁移后重新应用 sing-box 配置失败: %v", err)
+				log.Printf("警告: 落地迁移后重新应用 sing-box 配置失败，正在回滚至迁移前配置与运行状态: %v", err)
+				c = preLandingMigCfg
+				_ = saveConfig(c)
+				_ = preLandingMigSec.restore()
+				_ = preLandingMigSB.restore()
+				_, _ = applySingBoxState(needSingBox(c))
 			}
 		}
 	}

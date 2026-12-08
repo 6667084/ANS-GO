@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -875,7 +877,7 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 			jerr(w, 400, fmt.Sprintf("落地服务最多 %d 个", maxLandings))
 			return
 		}
-		pureOutbound := p.Enabled != nil && !*p.Enabled && p.Password == nil && (p.Port == nil || *p.Port == 0)
+		pureOutbound := (p.Enabled == nil || !*p.Enabled) && p.Password == nil && (p.Port == nil || *p.Port == 0)
 		wantSecrets := !pureOutbound
 		if !pureOutbound && (p.Port == nil || *p.Port == 0) {
 			autoPort, err := pickAvailableLandingPort(c)
@@ -1068,4 +1070,135 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		resp["landing"] = landingToMapForConfigWithSecrets(cur, cur.Landings[idx], freshSec, sbActive)
 	}
 	jwrite(w, 200, resp)
+}
+
+type httpStatusError struct {
+	code int
+	msg  string
+}
+
+func (e httpStatusError) Error() string { return e.msg }
+
+// decodeStrictJSON 严格解析单个 JSON 对象，拒绝未知字段、尾随多余字节与超大请求体。
+func decodeStrictJSON(r *http.Request, maxBytes int64, dst any) error {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) > maxBytes {
+		return errors.New("请求体过大")
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("请求体包含多余数据")
+	}
+	return nil
+}
+
+// applyConfigNoRestartLocked 在跨进程文件锁内读取最新磁盘配置、执行修改并原子落盘（不重启代理进程），
+// 防止覆盖 ansgo-admin 等离线工具刚刚写入 panel.json 的字段。
+func applyConfigNoRestartLocked(mutate func(*Config) (bool, error)) (bool, error) {
+	unlockProc := acquireProcessConfigLock()
+	defer unlockProc()
+
+	base := cloneConfig(configGet())
+	if confPath != "" {
+		if _, err := os.Stat(confPath); err == nil {
+			diskCfg, err := loadConfig()
+			if err != nil {
+				return false, fmt.Errorf("读取最新磁盘配置失败: %w", err)
+			}
+			base = diskCfg
+		}
+	}
+	next := cloneConfig(base)
+	changed, err := mutate(&next)
+	if err != nil {
+		return false, err
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := saveConfig(next); err != nil {
+		return false, err
+	}
+	cfgMu.Lock()
+	cfg = cloneConfig(next)
+	cfgMu.Unlock()
+	return true, nil
+}
+
+func landingReorderHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		jerr(w, 405, "方法不允许")
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeStrictJSON(r, 64*1024, &req); err != nil || req.IDs == nil {
+		jerr(w, 400, "请求格式错误：需提交非空 JSON 数组 ids，且不能包含多余内容")
+		return
+	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
+
+	var outIDs []string
+	changed, err := applyConfigNoRestartLocked(func(next *Config) (bool, error) {
+		if len(next.Landings) == 0 {
+			if len(req.IDs) == 0 {
+				outIDs = []string{}
+				return false, nil
+			}
+			return false, httpStatusError{code: 400, msg: "当前没有可排序的落地节点"}
+		}
+		if len(req.IDs) != len(next.Landings) {
+			return false, httpStatusError{code: 400, msg: "排序列表必须包含全部现有落地节点，请刷新页面后重试"}
+		}
+		byID := make(map[string]LandingService, len(next.Landings))
+		for _, l := range next.Landings {
+			byID[l.ID] = l
+		}
+		reordered := make([]LandingService, 0, len(next.Landings))
+		ids := make([]string, 0, len(next.Landings))
+		seen := make(map[string]bool, len(next.Landings))
+		diff := false
+		for i, raw := range req.IDs {
+			id := strings.TrimSpace(raw)
+			if id == "" || seen[id] {
+				return false, httpStatusError{code: 400, msg: "排序列表包含空或重复的落地节点 ID"}
+			}
+			item, ok := byID[id]
+			if !ok {
+				return false, httpStatusError{code: 400, msg: "排序列表包含不存在的落地节点 ID: " + id}
+			}
+			seen[id] = true
+			reordered = append(reordered, item)
+			ids = append(ids, id)
+			if next.Landings[i].ID != id {
+				diff = true
+			}
+		}
+		outIDs = ids
+		if !diff {
+			return false, nil
+		}
+		next.Landings = reordered
+		return true, nil
+	})
+	if err != nil {
+		var hErr httpStatusError
+		if errors.As(err, &hErr) {
+			jerr(w, hErr.code, hErr.msg)
+			return
+		}
+		jerr(w, 500, "保存落地节点排序失败: "+err.Error())
+		return
+	}
+	jwrite(w, 200, map[string]any{"ok": true, "changed": changed, "ids": outIDs})
 }

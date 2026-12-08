@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -297,19 +298,58 @@ func migrateLegacyLandingInbounds(c *Config) ([]string, error) {
 		}
 	}
 
+	// 迁移前先核算代理服务容量上限，避免部分迁移并丢失超出容量的旧落地入站。
+	needPromote := 0
+	for i := range c.Landings {
+		tmp := c.Landings[i]
+		normalizeLanding(&tmp)
+		if tmp.Enabled && validPort(tmp.Port) {
+			needPromote++
+		}
+	}
+	if len(c.Services)+needPromote > maxServices {
+		return nil, fmt.Errorf("历史落地入站共 %d 个，迁移后代理服务总数将达 %d 超过上限 %d；已保留原落地入站未做部分迁移，请先清理多余代理服务后重启面板", needPromote, len(c.Services)+needPromote, maxServices)
+	}
+
+	trial := cloneConfig(*c)
+
+	// 先将存量代理服务（含暂未启用项）通过落地级联展开的完整故障转移链平铺到服务自身，
+	// 防止后续清空落地 failover_ids 时截断已有级联链；若展开长度超限则整体中止。
+	for i := range trial.Services {
+		s := &trial.Services[i]
+		if s.Type == "naive" || strings.TrimSpace(s.LandingID) == "" {
+			continue
+		}
+		probeSvc := *s
+		probeSvc.Enabled = true
+		if full := resolveServiceFailoverChain(trial, probeSvc); len(full) >= 2 {
+			backups := make([]string, 0, len(full)-1)
+			for _, cand := range full[1:] {
+				if cand.ID != "" && cand.ID != s.LandingID {
+					backups = append(backups, cand.ID)
+				}
+			}
+			if len(backups) > maxFailoverIDs {
+				return nil, fmt.Errorf("代理服务「%s」级联兜底展开后共 %d 个（上限 %d），已保留原配置未做迁移", s.Name, len(backups), maxFailoverIDs)
+			}
+			s.FailoverIDs = backups
+			normalizeProxyService(s)
+		}
+	}
+
 	secMap := readAllSecretsMap()
 	usedNames := map[string]bool{}
-	for _, s := range c.Services {
+	for _, s := range trial.Services {
 		usedNames[s.Name] = true
 	}
 	var promoted []string
 	var secretOps []secretKV
-	for i := range c.Landings {
-		l := &c.Landings[i]
+	for i := range trial.Landings {
+		l := &trial.Landings[i]
 		normalizeLanding(l)
-		if l.Enabled && validPort(l.Port) && len(c.Services) < maxServices {
-			newID := strconv.Itoa(c.ServiceNextID)
-			c.ServiceNextID++
+		if l.Enabled && validPort(l.Port) {
+			newID := strconv.Itoa(trial.ServiceNextID)
+			trial.ServiceNextID++
 			name := strings.TrimSpace(l.Name)
 			if name == "" {
 				name = "落地-" + l.ID
@@ -331,10 +371,13 @@ func migrateLegacyLandingInbounds(c *Config) ([]string, error) {
 				Port:    l.Port,
 			}
 			if l.RemoteEnabled {
-				trial := *l
-				if validateLandingRemote(&trial) == "" {
+				checkL := *l
+				if validateLandingRemote(&checkL) == "" {
 					svc.LandingID = l.ID
 					if backups := chains[l.ID]; len(backups) > 0 {
+						if len(backups) > maxFailoverIDs {
+							return nil, fmt.Errorf("历史落地 #%s「%s」故障转移链展开后共 %d 个（上限 %d），已保留原配置未做迁移", l.ID, l.Name, len(backups), maxFailoverIDs)
+						}
 						svc.FailoverIDs = backups
 					}
 				}
@@ -361,7 +404,7 @@ func migrateLegacyLandingInbounds(c *Config) ([]string, error) {
 				secretKV{k: "SVC_" + newID + "_PASS", v: pass},
 				secretKV{k: "SVC_" + newID + "_UUID", v: uuidStr},
 			)
-			c.Services = append(c.Services, svc)
+			trial.Services = append(trial.Services, svc)
 			promoted = append(promoted, newID)
 		}
 		l.Enabled = false
@@ -369,13 +412,17 @@ func migrateLegacyLandingInbounds(c *Config) ([]string, error) {
 		l.FailoverIDs = nil
 		l.FailoverID = ""
 	}
+	if msg := validateAllServicesFailover(trial); msg != "" {
+		return nil, errors.New("落地迁移校验失败: " + msg)
+	}
 	if len(secretOps) > 0 {
 		if err := writeSecretsBatch(nil, nil, secretOps); err != nil {
 			return nil, err
 		}
 	}
-	syncLegacyServiceFields(c)
-	c.LandingsSchema = 4
+	syncLegacyServiceFields(&trial)
+	trial.LandingsSchema = 4
+	*c = trial
 	return promoted, nil
 }
 
@@ -419,27 +466,58 @@ func migrateServices(c *Config) bool {
 	return string(before) != string(after)
 }
 
+// stableIDLess 按稳定 ID 顺序严格全序比较（纯数字按数值升序优先，同值按字典序破平局，其次按字典序），与展示排序无关。
+func stableIDLess(a, b string) bool {
+	if a == b {
+		return false
+	}
+	na, erra := strconv.Atoi(a)
+	nb, errb := strconv.Atoi(b)
+	if erra == nil && errb == nil {
+		if na != nb {
+			return na < nb
+		}
+		return a < b
+	}
+	if erra == nil {
+		return true
+	}
+	if errb == nil {
+		return false
+	}
+	return a < b
+}
+
+// pickStableServiceIndex 按稳定 ID 选出某协议的主槽位索引（默认槽位 ID 优先，其次最小稳定 ID），
+// 不随展示排序或启停状态切换而漂移到其他实例。
+func pickStableServiceIndex(services []ProxyService, proto string) int {
+	for i, s := range services {
+		if s.ID == proto && s.Type == proto {
+			return i
+		}
+	}
+	best := -1
+	for i, s := range services {
+		if s.Type != proto {
+			continue
+		}
+		if best < 0 || stableIDLess(s.ID, services[best].ID) {
+			best = i
+		}
+	}
+	return best
+}
+
 // syncLegacyServiceFields 将 Services[] 中各协议的主槽位反向镜像到顶层旧字段，
-// 保证只读旧字段的脚本或 API（如 panel.json 里的 ss_port/svc_ss_enabled）始终保持一致。
+// 保证只读旧字段的脚本或 API（如 panel.json 里的 ss_port/svc_ss_enabled）始终保持一致，
+// 且不因用户拖动展示顺序而漂移。
 func syncLegacyServiceFields(c *Config) {
 	if c == nil || (c.ServicesSchema < 1 && len(c.Services) == 0) {
 		return
 	}
 	pick := func(proto string) (ProxyService, bool) {
-		for _, s := range c.Services {
-			if s.ID == proto && s.Type == proto {
-				return s, true
-			}
-		}
-		for _, s := range c.Services {
-			if s.Type == proto && s.Enabled {
-				return s, true
-			}
-		}
-		for _, s := range c.Services {
-			if s.Type == proto {
-				return s, true
-			}
+		if idx := pickStableServiceIndex(c.Services, proto); idx >= 0 {
+			return c.Services[idx], true
 		}
 		return ProxyService{}, false
 	}
@@ -484,29 +562,7 @@ func syncLegacyChangeToServices(c *Config, proto string) {
 	if c == nil || (c.ServicesSchema < 1 && len(c.Services) == 0) {
 		return
 	}
-	idx := -1
-	for i, s := range c.Services {
-		if s.ID == proto && s.Type == proto {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		for i, s := range c.Services {
-			if s.Type == proto && s.Enabled {
-				idx = i
-				break
-			}
-		}
-	}
-	if idx < 0 {
-		for i, s := range c.Services {
-			if s.Type == proto {
-				idx = i
-				break
-			}
-		}
-	}
+	idx := pickStableServiceIndex(c.Services, proto)
 	if idx < 0 {
 		// 若默认槽位之前被删除，而旧 API 重新启用了该协议，则重建默认槽位。
 		var s ProxyService
@@ -1716,4 +1772,76 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		jwrite(w, 200, resp)
 		return
 	}
+}
+
+func serviceReorderHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		jerr(w, 405, "方法不允许")
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+	}
+	if err := decodeStrictJSON(r, 64*1024, &req); err != nil || req.IDs == nil {
+		jerr(w, 400, "请求格式错误：需提交非空 JSON 数组 ids，且不能包含多余内容")
+		return
+	}
+	configChangeMu.Lock()
+	defer configChangeMu.Unlock()
+
+	var outIDs []string
+	changed, err := applyConfigNoRestartLocked(func(next *Config) (bool, error) {
+		migrateServices(next)
+		if len(next.Services) == 0 {
+			if len(req.IDs) == 0 {
+				outIDs = []string{}
+				return false, nil
+			}
+			return false, httpStatusError{code: 400, msg: "当前没有可排序的代理服务"}
+		}
+		if len(req.IDs) != len(next.Services) {
+			return false, httpStatusError{code: 400, msg: "排序列表必须包含全部现有代理服务，请刷新页面后重试"}
+		}
+		byID := make(map[string]ProxyService, len(next.Services))
+		for _, s := range next.Services {
+			byID[s.ID] = s
+		}
+		reordered := make([]ProxyService, 0, len(next.Services))
+		ids := make([]string, 0, len(next.Services))
+		seen := make(map[string]bool, len(next.Services))
+		diff := false
+		for i, raw := range req.IDs {
+			id := strings.TrimSpace(raw)
+			if id == "" || seen[id] {
+				return false, httpStatusError{code: 400, msg: "排序列表包含空或重复的代理服务 ID"}
+			}
+			item, ok := byID[id]
+			if !ok {
+				return false, httpStatusError{code: 400, msg: "排序列表包含不存在的代理服务 ID: " + id}
+			}
+			seen[id] = true
+			reordered = append(reordered, item)
+			ids = append(ids, id)
+			if next.Services[i].ID != id {
+				diff = true
+			}
+		}
+		outIDs = ids
+		if !diff {
+			return false, nil
+		}
+		next.Services = reordered
+		syncLegacyServiceFields(next)
+		return true, nil
+	})
+	if err != nil {
+		var hErr httpStatusError
+		if errors.As(err, &hErr) {
+			jerr(w, hErr.code, hErr.msg)
+			return
+		}
+		jerr(w, 500, "保存代理服务排序失败: "+err.Error())
+		return
+	}
+	jwrite(w, 200, map[string]any{"ok": true, "changed": changed, "ids": outIDs})
 }

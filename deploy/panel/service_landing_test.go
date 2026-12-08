@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -375,5 +376,423 @@ func TestTransferExportImportServiceLandingRemap(t *testing.T) {
 	importedSvc := after.Services[1]
 	if importedSvc.LandingID != "2" || strings.Join(importedSvc.FailoverIDs, ",") != "3,direct" {
 		t.Fatalf("merge 导入后服务的落地引用应重映射为 2 -> [3, direct]，实际 landing_id=%q failover_ids=%v", importedSvc.LandingID, importedSvc.FailoverIDs)
+	}
+}
+
+func TestLandingDefaultPureOutboundWithoutEnabledFlag(t *testing.T) {
+	landingFixture(t)
+	c := configGet()
+	c.Landings = nil
+	c.LandingsSchema = 4
+	c.LandingNextID = 1
+	_ = configSet(c)
+	_ = os.WriteFile(secretsPath, []byte(""), 0600)
+
+	// 仅传名称、协议与远端节点信息（不传 enabled / port / password）应默认创建纯出站落地
+	w := fwReq(landingsHandler, "POST", `{
+		"name":"纯出站默认",
+		"remote_type":"socks",
+		"remote_socks":{"host":"203.0.113.55","port":1080,"user":"u","password":"p"}
+	}`)
+	if w.Code != 200 {
+		t.Fatalf("默认纯出站落地创建失败: %d %s", w.Code, w.Body.String())
+	}
+	cur := configGet()
+	if len(cur.Landings) != 1 {
+		t.Fatalf("预期 1 条落地，got %d", len(cur.Landings))
+	}
+	l := cur.Landings[0]
+	if l.Enabled || l.Port != 0 || !l.RemoteEnabled || l.RemoteType != "socks" {
+		t.Fatalf("默认纯出站落地属性不符: %+v", l)
+	}
+	rawSec, _ := os.ReadFile(secretsPath)
+	if strings.Contains(string(rawSec), "LANDING_1_PASS=") {
+		t.Fatalf("默认纯出站落地不应写入多余入站密钥: %s", string(rawSec))
+	}
+}
+
+func TestServiceAndLandingReorderPersistence(t *testing.T) {
+	landingFixture(t)
+	c := configGet()
+	c.ServicesSchema = 1
+	c.ServiceNextID = 2
+	c.Services = []ProxyService{
+		{ID: "anytls", Type: "anytls", Name: "AnyTLS", Enabled: true, Port: 23458},
+		{ID: "naive", Type: "naive", Name: "NaiveProxy", Enabled: true, Port: 23460},
+		{ID: "ss", Type: "ss", Name: "Shadowsocks", Enabled: true, Port: 23457, Method: "2022-blake3-aes-128-gcm"},
+		{ID: "socks", Type: "socks", Name: "SOCKS5", Enabled: false, Port: 23459},
+	}
+	c.LandingsSchema = 4
+	c.LandingNextID = 4
+	c.Landings = []LandingService{
+		{ID: "1", Name: "示例落地A", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "ss", RemoteSS: RemoteSS{Host: "203.0.113.10", Port: 8388, Method: "2022-blake3-aes-128-gcm", Password: "AAAAAAAAAAAAAAAAAAAAAA=="}},
+		{ID: "2", Name: "示例落地B", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.20", Port: 1080, User: "u2", Password: "p2"}},
+		{ID: "3", Name: "示例落地C", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.30", Port: 1080, User: "u3", Password: "p3"}},
+	}
+	_ = configSet(c)
+
+	// 1. 代理服务重排
+	wSvc := fwReq(serviceReorderHandler, "POST", `{"ids":["ss","socks","anytls","naive"]}`)
+	if wSvc.Code != 200 {
+		t.Fatalf("代理服务重排失败: %d %s", wSvc.Code, wSvc.Body.String())
+	}
+	var svcResp struct {
+		OK      bool     `json:"ok"`
+		Changed bool     `json:"changed"`
+		IDs     []string `json:"ids"`
+	}
+	_ = json.Unmarshal(wSvc.Body.Bytes(), &svcResp)
+	if !svcResp.OK || !svcResp.Changed || strings.Join(svcResp.IDs, ",") != "ss,socks,anytls,naive" {
+		t.Fatalf("代理服务重排响应异常: %+v", svcResp)
+	}
+	reloaded, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSvcIDs := []string{}
+	for _, s := range reloaded.Services {
+		gotSvcIDs = append(gotSvcIDs, s.ID)
+	}
+	if strings.Join(gotSvcIDs, ",") != "ss,socks,anytls,naive" {
+		t.Fatalf("panel.json 未持久化代理服务排序: %v", gotSvcIDs)
+	}
+
+	// 同顺序重复提交 -> changed=false
+	wSvcNoop := fwReq(serviceReorderHandler, "POST", `{"ids":["ss","socks","anytls","naive"]}`)
+	if wSvcNoop.Code != 200 || !strings.Contains(wSvcNoop.Body.String(), `"changed":false`) {
+		t.Fatalf("同顺序重排应返回 changed=false: %d %s", wSvcNoop.Code, wSvcNoop.Body.String())
+	}
+	// 非法输入：缺少/重复/未知 ID 均应 400
+	for _, bad := range []string{`{"ids":["ss","socks"]}`, `{"ids":["ss","ss","anytls","naive"]}`, `{"ids":["ss","socks","anytls","ghost"]}`} {
+		if wb := fwReq(serviceReorderHandler, "POST", bad); wb.Code != 400 {
+			t.Fatalf("非法代理排序 %s 应返回 400，got %d %s", bad, wb.Code, wb.Body.String())
+		}
+	}
+
+	// 2. 落地节点重排
+	wLd := fwReq(landingReorderHandler, "POST", `{"ids":["3","1","2"]}`)
+	if wLd.Code != 200 || !strings.Contains(wLd.Body.String(), `"changed":true`) {
+		t.Fatalf("落地重排失败: %d %s", wLd.Code, wLd.Body.String())
+	}
+	reloaded2, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotLdIDs := []string{}
+	for _, l := range reloaded2.Landings {
+		gotLdIDs = append(gotLdIDs, l.ID)
+	}
+	if strings.Join(gotLdIDs, ",") != "3,1,2" {
+		t.Fatalf("panel.json 未持久化落地排序: %v", gotLdIDs)
+	}
+	for _, bad := range []string{`{"ids":["3","1"]}`, `{"ids":["3","3","2"]}`, `{"ids":["3","1","99"]}`} {
+		if wb := fwReq(landingReorderHandler, "POST", bad); wb.Code != 400 {
+			t.Fatalf("非法落地排序 %s 应返回 400，got %d %s", bad, wb.Code, wb.Body.String())
+		}
+	}
+}
+
+func TestRootHandlerInjectsUIVersionMeta(t *testing.T) {
+	landingFixture(t)
+	c := configGet()
+	c.URLPath = "/panel/"
+	_ = configSet(c)
+
+	req := httptest.NewRequest("GET", "/panel/", nil)
+	w := httptest.NewRecorder()
+	rootHandler(w, req)
+	if w.Code != 200 {
+		t.Fatalf("GET /panel/ 失败: %d", w.Code)
+	}
+	body := w.Body.String()
+	wantMeta := `<meta name="ansgo-ui-version" content="` + version + `">`
+	if !strings.Contains(body, wantMeta) {
+		t.Fatalf("HTML 未注入当前版本号 meta 标签，期望包含 %q", wantMeta)
+	}
+	if strings.Contains(body, "__ANSGO_VERSION__") {
+		t.Fatalf("HTML 不应残留未替换的 __ANSGO_VERSION__ 占位符")
+	}
+	// API 响应应携带 X-ANSGO-Version 头，便于浏览器被动检测服务端版本更新
+	apiReq := httptest.NewRequest("GET", "/panel/api/auth", nil)
+	apiW := httptest.NewRecorder()
+	rootHandler(apiW, apiReq)
+	if got := apiW.Header().Get("X-ANSGO-Version"); got != version {
+		t.Fatalf("API 响应缺少 X-ANSGO-Version=%q，实际 %q", version, got)
+	}
+}
+
+func TestMigrateLegacyLandingInboundsCapacityAtomic(t *testing.T) {
+	landingFixture(t)
+	c := configGet()
+	c.ServicesSchema = 1
+	c.Services = make([]ProxyService, 0, maxServices-1)
+	for i := 1; i < maxServices; i++ {
+		c.Services = append(c.Services, ProxyService{
+			ID:      strconv.Itoa(i),
+			Type:    "anytls",
+			Name:    fmt.Sprintf("svc-%d", i),
+			Enabled: true,
+			Port:    20000 + i,
+		})
+	}
+	c.ServiceNextID = maxServices
+	c.LandingsSchema = 3
+	c.Landings = []LandingService{
+		{ID: "1", Name: "旧落地1", Enabled: true, Port: 31001, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.11", Port: 1080, User: "u1", Password: "p1"}},
+		{ID: "2", Name: "旧落地2", Enabled: true, Port: 31002, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.12", Port: 1080, User: "u2", Password: "p2"}},
+	}
+	promoted, err := migrateLegacyLandingInbounds(&c)
+	if err == nil {
+		t.Fatalf("容量不足时不应成功部分迁移，promoted=%v", promoted)
+	}
+	if c.LandingsSchema != 3 {
+		t.Fatalf("容量不足报错时不应修改 LandingsSchema，got %d", c.LandingsSchema)
+	}
+	if len(c.Services) != maxServices-1 {
+		t.Fatalf("容量不足报错时不应新增部分代理服务，got %d", len(c.Services))
+	}
+	if !c.Landings[0].Enabled || c.Landings[0].Port != 31001 || !c.Landings[1].Enabled || c.Landings[1].Port != 31002 {
+		t.Fatalf("容量不足报错时应完整保留全部旧落地入站: %+v", c.Landings)
+	}
+}
+
+func TestReorderDiskLockedStrictJSONAndStableLegacyMirror(t *testing.T) {
+	landingFixture(t)
+	c := configGet()
+	c.PanelPort = 15608
+	c.ServicesSchema = 1
+	c.ServiceNextID = 3
+	c.Services = []ProxyService{
+		{ID: "1", Type: "ss", Name: "SS-1", Enabled: true, Port: 25001, Method: "2022-blake3-aes-128-gcm"},
+		{ID: "2", Type: "ss", Name: "SS-2", Enabled: true, Port: 25002, Method: "2022-blake3-aes-128-gcm"},
+	}
+	syncLegacyServiceFields(&c)
+	c.LandingsSchema = 4
+	c.LandingNextID = 3
+	c.Landings = []LandingService{
+		{ID: "1", Name: "落地1", Enabled: false, Port: 0, RemoteEnabled: false},
+		{ID: "2", Name: "落地2", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.20", Port: 1080, User: "u", Password: "p"}},
+	}
+	if err := configSet(c); err != nil {
+		t.Fatal(err)
+	}
+	if c.SSPort != 25001 {
+		t.Fatalf("默认应镜像最小稳定 ID 的 SS 端口 25001，got %d", c.SSPort)
+	}
+
+	// 1. 严格 JSON 校验：拒绝 null、缺 ids、未知字段、尾随多余字节
+	for _, bad := range []string{`{}`, `null`, `{"ids":null}`, `{"ids":["1","2"],"extra":1}`, `{"ids":["1","2"]}{"extra":1}`} {
+		if wb := fwReq(serviceReorderHandler, "POST", bad); wb.Code != 400 {
+			t.Fatalf("serviceReorder 应拒绝非法 JSON %s，got %d %s", bad, wb.Code, wb.Body.String())
+		}
+		if wb := fwReq(landingReorderHandler, "POST", bad); wb.Code != 400 {
+			t.Fatalf("landingReorder 应拒绝非法 JSON %s，got %d %s", bad, wb.Code, wb.Body.String())
+		}
+	}
+
+	// 2. 模拟离线工具 ansgo-admin 修改磁盘 panel_port 后，面板再执行排序，不应覆盖磁盘新端口
+	diskCfg, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	diskCfg.PanelPort = 29876
+	if err := saveConfig(diskCfg); err != nil {
+		t.Fatal(err)
+	}
+	wSvc := fwReq(serviceReorderHandler, "POST", `{"ids":["2","1"]}`)
+	if wSvc.Code != 200 {
+		t.Fatalf("代理服务重排失败: %d %s", wSvc.Code, wSvc.Body.String())
+	}
+	after, err := loadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.PanelPort != 29876 {
+		t.Fatalf("排序不应覆盖磁盘中离线写入的 panel_port=29876，实际 %d", after.PanelPort)
+	}
+	if after.SSPort != 25001 {
+		t.Fatalf("重排扩展 SS 服务顺序不应改变顶层 ss_port 稳定镜像 25001，实际 %d", after.SSPort)
+	}
+
+	// 3. 落地重排不改变 legacyPrimaryLanding 目标，且未配置远端的纯出站落地 health 返回 pure_outbound=true
+	wLd := fwReq(landingReorderHandler, "POST", `{"ids":["2","1"]}`)
+	if wLd.Code != 200 {
+		t.Fatalf("落地重排失败: %d %s", wLd.Code, wLd.Body.String())
+	}
+	prim, ok := legacyPrimaryLanding(configGet().Landings)
+	if !ok || prim.ID != "1" {
+		t.Fatalf("落地重排后 legacyPrimaryLanding 仍应按稳定 ID 选 #1，实际 %+v", prim)
+	}
+	wh := fwReq(healthHandler, "POST", `{"target":"landing-1"}`)
+	if wh.Code != 200 || !strings.Contains(wh.Body.String(), `"pure_outbound":true`) {
+		t.Fatalf("未配置远端的纯出站落地 health 应返回 pure_outbound=true: %d %s", wh.Code, wh.Body.String())
+	}
+}
+
+func TestServiceFailoverCascadeMatchesGenconf(t *testing.T) {
+	c := Config{
+		ServicesSchema: 1,
+		Services: []ProxyService{
+			{ID: "anytls", Type: "anytls", Name: "AnyTLS", Enabled: true, Port: 23458, LandingID: "1", FailoverIDs: []string{"2"}},
+		},
+		LandingsSchema: 4,
+		Landings: []LandingService{
+			{ID: "1", Name: "节点1", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.1", Port: 1080, User: "u", Password: "p"}},
+			{ID: "2", Name: "节点2", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.2", Port: 1080, User: "u", Password: "p"}, FailoverIDs: []string{"3", "direct"}},
+			{ID: "3", Name: "节点3", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.3", Port: 1080, User: "u", Password: "p"}},
+		},
+	}
+	chain := resolveServiceFailoverChain(c, c.Services[0])
+	got := make([]string, 0, len(chain))
+	for _, n := range chain {
+		got = append(got, n.ID)
+	}
+	if strings.Join(got, ",") != "1,2,3,direct" {
+		t.Fatalf("服务级联故障转移链应与 ansgo-genconf 一致为 [1,2,3,direct]，实际 %v", got)
+	}
+}
+
+func TestTransferReplacePreservesServiceOrderAndBlocksSilentLandingRebind(t *testing.T) {
+	setupTransferFixture(t)
+	seedRichServerState(t)
+
+	// 1. 自定义代理服务顺序后导出，再覆盖导入应完整保留自定义顺序
+	c := configGet()
+	c.Services = []ProxyService{c.Services[2], c.Services[4], c.Services[0], c.Services[1], c.Services[3]}
+	wantOrder := []string{c.Services[0].ID, c.Services[1].ID, c.Services[2].ID, c.Services[3].ID, c.Services[4].ID}
+	c.Services[2].LandingID = "1"
+	if err := configSet(c); err != nil {
+		t.Fatal(err)
+	}
+
+	wExp := serviceRequest(configExportHandler, "POST", `{"select_all":true,"include_secrets":true}`)
+	if wExp.Code != 200 {
+		t.Fatalf("导出失败: %d %s", wExp.Code, wExp.Body.String())
+	}
+	var exp struct {
+		Bundle configBundle `json:"bundle"`
+	}
+	_ = json.Unmarshal(wExp.Body.Bytes(), &exp)
+
+	reqBytes, _ := json.Marshal(configImportRequest{
+		Bundle:    &exp.Bundle,
+		Mode:      "replace",
+		SelectAll: true,
+	})
+	wImp := serviceRequest(configImportHandler, "POST", string(reqBytes))
+	if wImp.Code != 200 {
+		t.Fatalf("覆盖导入失败: %d %s", wImp.Code, wImp.Body.String())
+	}
+	gotOrder := []string{}
+	for _, s := range configGet().Services {
+		gotOrder = append(gotOrder, s.ID)
+	}
+	if strings.Join(gotOrder, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("覆盖导入未保留代理服务自定义排序: want=%v got=%v", wantOrder, gotOrder)
+	}
+
+	// 2. 仅覆盖导入 landings 且同 ID #1 远端地址改变时，应阻止静默改道现有代理服务
+	altered := exp.Bundle
+	altered.Landings = append([]exportedLanding(nil), exp.Bundle.Landings...)
+	altered.Landings[0].RemoteSS.Host = "198.51.100.99"
+	dryBytes, _ := json.Marshal(configImportRequest{
+		Bundle:   &altered,
+		Mode:     "replace",
+		Sections: []string{"landings"},
+		DryRun:   true,
+	})
+	wDry := serviceRequest(configImportHandler, "POST", string(dryBytes))
+	if wDry.Code != 200 || !strings.Contains(wDry.Body.String(), `"can_apply":false`) || !strings.Contains(wDry.Body.String(), "静默改为") {
+		t.Fatalf("仅覆盖导入变更远端的落地时 dry_run 应报告冲突: %d %s", wDry.Code, wDry.Body.String())
+	}
+	realBytes, _ := json.Marshal(configImportRequest{
+		Bundle:   &altered,
+		Mode:     "replace",
+		Sections: []string{"landings"},
+	})
+	wReal := serviceRequest(configImportHandler, "POST", string(realBytes))
+	if wReal.Code != 400 {
+		t.Fatalf("仅覆盖导入变更远端的落地应返回 400 阻止静默改道，got %d %s", wReal.Code, wReal.Body.String())
+	}
+}
+
+func TestSecondPassAuditRegressions(t *testing.T) {
+	// 1. 稳定 ID 比较对数值相等但字符串不同的 ID（"1" vs "01"）也保持严格全序，且正反向镜像一致
+	c := Config{
+		ServicesSchema: 1,
+		Services: []ProxyService{
+			{ID: "1", Type: "ss", Name: "SS-1", Enabled: true, Port: 26001, Method: "2022-blake3-aes-128-gcm"},
+			{ID: "01", Type: "ss", Name: "SS-01", Enabled: true, Port: 26002, Method: "2022-blake3-aes-128-gcm"},
+		},
+	}
+	syncLegacyServiceFields(&c)
+	wantPort := c.SSPort
+	// 交换顺序后正向镜像和反向同步仍应选中同一个稳定实例
+	c.Services[0], c.Services[1] = c.Services[1], c.Services[0]
+	syncLegacyServiceFields(&c)
+	if c.SSPort != wantPort {
+		t.Fatalf("数值等价 ID 交换顺序不应改变稳定镜像端口: want=%d got=%d", wantPort, c.SSPort)
+	}
+	c.SSPort = 26999
+	syncLegacyChangeToServices(&c, "ss")
+	if c.Services[0].Port != 26999 || c.Services[1].Port != 26001 {
+		t.Fatalf("syncLegacyChangeToServices 应按稳定 ID 更新 01(26999) 而非按展示顺序误改 1: %+v", c.Services)
+	}
+
+	// 2. 迁移时平铺存量服务的级联链；若展开超过 maxFailoverIDs 则拒绝且不改动原配置
+	mig := Config{
+		ServicesSchema: 1,
+		ServiceNextID:  10,
+		Services: []ProxyService{
+			{ID: "anytls", Type: "anytls", Name: "AT", Enabled: true, Port: 27001, LandingID: "1", FailoverIDs: []string{"2"}},
+		},
+		LandingsSchema: 3,
+		Landings: []LandingService{
+			{ID: "1", Name: "L1", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.1", Port: 1080, User: "u", Password: "p"}},
+			{ID: "2", Name: "L2", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.2", Port: 1080, User: "u", Password: "p"}, FailoverIDs: []string{"3"}},
+			{ID: "3", Name: "L3", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.3", Port: 1080, User: "u", Password: "p"}},
+		},
+	}
+	if _, err := migrateLegacyLandingInbounds(&mig); err != nil {
+		t.Fatalf("存量服务级联链平铺迁移失败: %v", err)
+	}
+	if strings.Join(mig.Services[0].FailoverIDs, ",") != "2,3" {
+		t.Fatalf("迁移清空落地兜底前应平铺保留服务级联链 [2,3]，实际 %v", mig.Services[0].FailoverIDs)
+	}
+
+	// 3. 覆盖导入仅选 landings 且级联后备节点 #3 远端变化时，dry_run 与正式导入均阻止静默改道
+	setupTransferFixture(t)
+	cCasc := configGet()
+	cCasc.ServicesSchema = 1
+	cCasc.Services = []ProxyService{
+		{ID: "anytls", Type: "anytls", Name: "AT", Enabled: true, Port: 28001, LandingID: "1", FailoverIDs: []string{"2"}},
+	}
+	cCasc.LandingsSchema = 4
+	cCasc.Landings = []LandingService{
+		{ID: "1", Name: "L1", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.1", Port: 1080, User: "u", Password: "p"}},
+		{ID: "2", Name: "L2", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.2", Port: 1080, User: "u", Password: "p"}, FailoverIDs: []string{"3"}},
+		{ID: "3", Name: "L3", Enabled: false, Port: 0, RemoteEnabled: true, RemoteType: "socks", RemoteSocks: RemoteSocks{Host: "203.0.113.3", Port: 1080, User: "u", Password: "p"}},
+	}
+	if err := configSet(cCasc); err != nil {
+		t.Fatal(err)
+	}
+	wExp := serviceRequest(configExportHandler, "POST", `{"select_all":true,"include_secrets":true}`)
+	if wExp.Code != 200 {
+		t.Fatalf("导出失败: %d %s", wExp.Code, wExp.Body.String())
+	}
+	var exp struct {
+		Bundle configBundle `json:"bundle"`
+	}
+	_ = json.Unmarshal(wExp.Body.Bytes(), &exp)
+	exp.Bundle.Landings[2].RemoteSocks.Host = "198.51.100.33"
+	dryBytes, _ := json.Marshal(configImportRequest{
+		Bundle:   &exp.Bundle,
+		Mode:     "replace",
+		Sections: []string{"landings"},
+		DryRun:   true,
+	})
+	wDry := serviceRequest(configImportHandler, "POST", string(dryBytes))
+	if wDry.Code != 200 || !strings.Contains(wDry.Body.String(), `"can_apply":false`) {
+		t.Fatalf("级联节点 #3 远端变化时 dry_run 应拦截: %d %s", wDry.Code, wDry.Body.String())
 	}
 }

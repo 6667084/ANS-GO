@@ -94,6 +94,9 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimPrefix(p, c.URLPath)
+	if strings.HasPrefix(rel, "api/") {
+		w.Header().Set("X-ANSGO-Version", version)
+	}
 	maxBody := int64(64 * 1024)
 	if rel == "api/config/import" {
 		maxBody = maxImportBodyBytes
@@ -121,6 +124,7 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Expires", "0")
 		title := panelDisplayTitle(c)
 		page := strings.Replace(string(indexHTML), "<title>ANS-GO 管理面板</title>", "<title>"+html.EscapeString(title)+"</title>", 1)
+		page = strings.Replace(page, "__ANSGO_VERSION__", html.EscapeString(version), 1)
 		w.Write([]byte(page))
 	case rel == "static/qrcode.min.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
@@ -146,6 +150,8 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(serviceDeleteHandler)(w, r)
 	case rel == "api/services/regen":
 		requireAuth(serviceRegenHandler)(w, r)
+	case rel == "api/services/reorder":
+		requireAuth(serviceReorderHandler)(w, r)
 	case rel == "api/services/failover-switch":
 		requireAuth(serviceFailoverSwitchHandler)(w, r)
 	case rel == "api/port":
@@ -180,6 +186,8 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(landingDeleteHandler)(w, r)
 	case rel == "api/landings/regen":
 		requireAuth(landingRegenHandler)(w, r)
+	case rel == "api/landings/reorder":
+		requireAuth(landingReorderHandler)(w, r)
 	case rel == "api/landings/failover-switch":
 		requireAuth(landingFailoverSwitchHandler)(w, r)
 	case rel == "api/landings/probe":
@@ -3438,19 +3446,26 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	case "caddy":
 		port := "443"
 		if c.CaddyEnable != "true" {
+			var chosen ProxyService
+			hasChosen := false
 			for _, s := range effectiveServices(c) {
 				if s.Enabled && s.Type == "naive" && validPort(s.Port) {
-					port = strconv.Itoa(s.Port)
-					break
+					if !hasChosen || s.ID == "naive" || (chosen.ID != "naive" && stableIDLess(s.ID, chosen.ID)) {
+						chosen = s
+						hasChosen = true
+					}
 				}
+			}
+			if hasChosen {
+				port = strconv.Itoa(chosen.Port)
 			}
 		}
 		info = svcInfo{"caddy", port, caddyActive, []string{"tcp", "udp"}}
 	case "anytls2":
-		// v1.5.26 兼容：旧前端书签可能仍用 anytls2，映射到 landings[0]
-		if len(c.Landings) > 0 {
-			landingForProbe = &c.Landings[0]
-			info = svcInfo{"sing-box", strconv.Itoa(c.Landings[0].Port), c.Landings[0].Enabled, []string{"tcp"}}
+		// v1.5.26 兼容：旧前端书签可能仍用 anytls2，按稳定 ID 映射主落地，避免展示排序影响旧接口
+		if L, ok := legacyPrimaryLanding(c.Landings); ok {
+			landingForProbe = &L
+			info = svcInfo{"sing-box", strconv.Itoa(L.Port), L.Enabled, []string{"tcp"}}
 		} else {
 			info = svcInfo{"sing-box", "0", false, []string{"tcp"}}
 		}
@@ -3590,7 +3605,8 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	if timeForResp == nil {
 		timeForResp = serviceTimeDiag
 	}
-	resp := map[string]any{"ok": true, "target": b.Target, "unit": info.unit, "enabled": info.enabled, "active": active, "port": info.port, "port_listening": portListening, "tcp_connect": tcpConnect, "tcp_ms": tcpMs, "landing_remote": landingRemote, "landing_remote_ms": landingRemoteMs, "landing_remote_addr": landingRemoteAddr, "landing_remote_protocol": landingProbe.Protocol, "landing_remote_reason": landingProbe.Reason, "time_diag": timeForResp, "summary": summary}
+	pureOutbound := landingForProbe != nil && !info.enabled && !validPort(landingForProbe.Port)
+	resp := map[string]any{"ok": true, "target": b.Target, "unit": info.unit, "enabled": info.enabled, "active": active, "port": info.port, "port_listening": portListening, "tcp_connect": tcpConnect, "tcp_ms": tcpMs, "pure_outbound": pureOutbound, "landing_remote": landingRemote, "landing_remote_ms": landingRemoteMs, "landing_remote_addr": landingRemoteAddr, "landing_remote_protocol": landingProbe.Protocol, "landing_remote_reason": landingProbe.Reason, "time_diag": timeForResp, "summary": summary}
 	if fwHealth != nil {
 		resp["firewall"] = fwHealth
 	}
@@ -4386,12 +4402,34 @@ func removeSecretsByPrefix(prefix string) error {
 //   - POST 返回 410 Gone，引导用新 api/landings*
 // 新前端不调旧路由，仅为兼容老浏览器缓存/书签。
 
+// legacyPrimaryLanding 按稳定 ID 选出旧兼容接口（anytls2 / api/landing / api/group2）的目标落地，
+// 优先已启用入站，其次最小稳定 ID，不随前端自定义展示排序漂移。
+func legacyPrimaryLanding(landings []LandingService) (LandingService, bool) {
+	var bestEnabled LandingService
+	hasEnabled := false
+	var bestAny LandingService
+	hasAny := false
+	for _, l := range landings {
+		if !hasAny || stableIDLess(l.ID, bestAny.ID) {
+			bestAny = l
+			hasAny = true
+		}
+		if l.Enabled && (!hasEnabled || stableIDLess(l.ID, bestEnabled.ID)) {
+			bestEnabled = l
+			hasEnabled = true
+		}
+	}
+	if hasEnabled {
+		return bestEnabled, true
+	}
+	return bestAny, hasAny
+}
+
 func landingHandler(w http.ResponseWriter, r *http.Request) {
 	c := configGet()
 	if r.Method == "GET" {
 		L0 := map[string]any{"enabled": false, "host": "", "port": 0, "method": "2022-blake3-aes-128-gcm", "password": ""}
-		if len(c.Landings) > 0 {
-			L := c.Landings[0]
+		if L, ok := legacyPrimaryLanding(c.Landings); ok {
 			L0 = map[string]any{
 				"enabled":  L.RemoteEnabled && L.RemoteType == "ss",
 				"host":     L.RemoteHost,
@@ -4417,8 +4455,7 @@ func group2Handler(w http.ResponseWriter, r *http.Request) {
 		port := 0
 		hasKeys := false
 		landingOn := false
-		if len(c.Landings) > 0 {
-			L := c.Landings[0]
+		if L, ok := legacyPrimaryLanding(c.Landings); ok {
 			enabled = L.Enabled
 			port = L.Port
 			_, _, hasKeys = readLandingSecrets(L.ID)

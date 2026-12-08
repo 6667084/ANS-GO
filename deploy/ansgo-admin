@@ -684,6 +684,7 @@ cmd_panel_port(){
     err "端口必须为 1-65535 的整数"
     return 1
   fi
+  _acquire_config_lock || return 1
   python3 - "$CONF" "$p" <<'PYPORT' || return 1
 import json, sys
 c = json.load(open(sys.argv[1]))

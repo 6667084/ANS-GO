@@ -789,7 +789,7 @@ func TestM19_DockerCgroupMemInfoAndTimeDiag(t *testing.T) {
 // ---------- [Low] 默认版本同步 ----------
 
 func TestLow_DefaultVersionIsCurrent(t *testing.T) {
-	if version != "1.12.0" {
-		t.Fatalf("默认 version = %q, want 1.12.0", version)
+	if version != "1.13.0" {
+		t.Fatalf("默认 version = %q, want 1.13.0", version)
 	}
 }

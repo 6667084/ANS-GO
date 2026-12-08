@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
+<meta name="ansgo-ui-version" content="__ANSGO_VERSION__">
 <title>ANS-GO 管理面板</title>
 <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHJlY3Qgd2lkdGg9IjMyIiBoZWlnaHQ9IjMyIiByeD0iOCIgZmlsbD0iIzExMTMxNyIvPjx0ZXh0IHg9IjE2IiB5PSIyMiIgdGV4dC1hbmNob3I9Im1pZGRsZSIgZm9udC1mYW1pbHk9InNhbnMtc2VyaWYiIGZvbnQtc2l6ZT0iMTgiIGZvbnQtd2VpZ2h0PSI3MDAiIGZpbGw9IiNmMmY0ZjciPkE8L3RleHQ+PC9zdmc+">
 <script src="static/qrcode.min.js"></script>
@@ -22,6 +23,9 @@
   --bad: #f87171;
   --warn: #fbbf24;
   --shadow: 0 12px 32px rgba(0, 0, 0, .38);
+  --drop-marker-color: var(--text);
+  --drop-marker-size: 2px;
+  --drop-marker-ring: 8px;
   --r: 10px;
   --r-sm: 6px;
   --r-lg: 14px;
@@ -266,31 +270,248 @@ svg {
   gap: 10px;
   flex-wrap: wrap;
 }
-.filter-pills {
+.list-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.list-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+.filter-pills, .view-switch {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   padding: 3px;
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
   background: var(--surface);
 }
-.filter-pills button {
+.filter-pills button, .view-switch button {
   min-height: 26px;
   padding: 2px 10px;
   font-size: 12px;
   border-color: transparent;
   background: transparent;
   color: var(--muted);
+  transition: none;
 }
-.filter-pills button[aria-pressed="true"] {
+.view-switch button {
+  padding: 2px 9px;
+  gap: 5px;
+}
+.view-switch button svg { width: 13px; height: 13px; }
+.filter-pills button[aria-pressed="true"],
+.view-switch button[aria-pressed="true"] {
   background: var(--raised);
   color: var(--text);
   border-color: var(--line);
 }
 
-/* Item cards (Services & Landings) */
-.item-list { display: flex; flex-direction: column; gap: 10px; }
+/* Visually hidden live region (Modern Web Guidance) */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Protocol icon tile */
+.proto-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  color: var(--text);
+  font: 700 11px/1 var(--mono);
+  letter-spacing: -.02em;
+  flex-shrink: 0;
+}
+.proto-glyph.lg { width: 38px; height: 38px; border-radius: 9px; font-size: 13px; }
+.proto-glyph.sm { width: 24px; height: 24px; border-radius: 6px; font-size: 10px; }
+.proto-glyph.good {
+  color: var(--good);
+  border-color: color-mix(in srgb, var(--good) 35%, var(--line));
+  background: color-mix(in srgb, var(--good) 12%, var(--surface));
+}
+.proto-glyph.warning {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 35%, var(--line));
+  background: color-mix(in srgb, var(--warn) 12%, var(--surface));
+}
+.proto-glyph.bad {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 38%, var(--line));
+  background: color-mix(in srgb, var(--bad) 12%, var(--surface));
+}
+.proto-glyph.off { color: var(--muted); opacity: .78; }
+.proto-glyph.is-landing { border-style: dashed; }
+
+/* Drag-and-drop reorder handle & drop marker (Modern Web Guidance) */
+.version-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 28px;
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line));
+  background: color-mix(in srgb, var(--warn) 10%, var(--surface));
+  color: var(--text);
+  font-size: 12.5px;
+}
+.version-banner[hidden] { display: none; }
+.version-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.drag-handle {
+  min-height: 26px;
+  min-width: 24px;
+  padding: 3px 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  opacity: .68;
+  flex-shrink: 0;
+}
+.drag-handle svg { width: 14px; height: 14px; stroke-width: 2.3; }
+.drag-handle:is(:hover, :focus-visible) {
+  opacity: 1;
+  background: var(--raised);
+  border-color: transparent;
+  color: var(--text);
+}
+.drag-handle:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
+.reorder-arrows {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.reorder-btn {
+  min-height: 24px;
+  min-width: 24px;
+  padding: 3px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  opacity: .72;
+}
+.reorder-btn svg { width: 12px; height: 12px; stroke-width: 2.2; }
+.reorder-btn:hover:not(:disabled),
+.reorder-btn:focus-visible:not(:disabled) {
+  opacity: 1;
+  background: var(--raised);
+  border-color: transparent;
+  color: var(--text);
+}
+.reorder-btn:disabled { opacity: .26; }
+.drag-handle[aria-pressed="true"] {
+  opacity: 1;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.is-dragging-list, .is-dragging-list * { cursor: grabbing !important; }
+.sortable-list { position: relative; }
+.sortable-item { position: relative; scroll-margin: 16px; }
+.sortable-item:has(.drag-handle:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+.sortable-item.is-dragging,
+.sortable-item.is-kb-grabbed {
+  z-index: 30;
+  border-color: var(--text);
+  box-shadow: var(--shadow);
+}
+.sortable-item.is-dragging {
+  pointer-events: none;
+  opacity: .96;
+  scale: 1.015;
+}
+.sortable-item.is-kb-grabbed { scale: 1.01; }
+.kb-hint {
+  display: none;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.sortable-item:has(.drag-handle:focus-visible) .kb-hint,
+.sortable-item.is-kb-grabbed .kb-hint { display: inline-flex; }
+.sortable-list[data-drop]::before,
+.sortable-list[data-drop]::after {
+  content: "";
+  position: fixed;
+  pointer-events: none;
+  z-index: 60;
+}
+.sortable-list[data-drop="vertical"]::after {
+  left: var(--drop-x, 0px);
+  top: calc(var(--drop-y, 0px) - var(--drop-marker-size) / 2);
+  width: var(--drop-w, 0px);
+  height: var(--drop-marker-size);
+  background: var(--drop-marker-color);
+  border-radius: 999px;
+}
+.sortable-list[data-drop="vertical"]::before {
+  left: calc(var(--drop-x, 0px) - var(--drop-marker-ring) / 2);
+  top: calc(var(--drop-y, 0px) - var(--drop-marker-ring) / 2);
+  width: var(--drop-marker-ring);
+  height: var(--drop-marker-ring);
+  border: 2px solid var(--drop-marker-color);
+  background: var(--surface);
+  border-radius: 50%;
+}
+.sortable-list[data-drop="horizontal"]::after {
+  left: calc(var(--drop-x, 0px) - var(--drop-marker-size) / 2);
+  top: var(--drop-y, 0px);
+  width: var(--drop-marker-size);
+  height: var(--drop-h, 0px);
+  background: var(--drop-marker-color);
+  border-radius: 999px;
+}
+.sortable-list[data-drop="horizontal"]::before {
+  left: calc(var(--drop-x, 0px) - var(--drop-marker-ring) / 2);
+  top: calc(var(--drop-y, 0px) - var(--drop-marker-ring) / 2);
+  width: var(--drop-marker-ring);
+  height: var(--drop-marker-ring);
+  border: 2px solid var(--drop-marker-color);
+  background: var(--surface);
+  border-radius: 50%;
+}
+@media (forced-colors: active) {
+  :root { --drop-marker-color: Highlight; }
+}
+
+/* Item cards (Services & Landings: List / Icon Grid / Split Pane) */
+.item-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.item-list.view-icon {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(308px, 100%), 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+.item-list.view-icon > .empty { grid-column: 1 / -1; }
 .item-card {
   border: 1px solid var(--line);
   border-radius: var(--r);
@@ -299,6 +520,7 @@ svg {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  min-width: 0;
   transition: border-color .12s;
 }
 .item-card:hover { border-color: var(--line-strong); }
@@ -308,6 +530,12 @@ svg {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-wrap: wrap;
+}
+.item-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
 }
 .item-id {
@@ -346,6 +574,196 @@ svg {
   border-top: 1px solid var(--line);
 }
 .item-ops-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+/* Icon Grid Tile adjustments */
+.item-card.view-icon-card { padding: 14px; gap: 10px; }
+.icon-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.icon-card-lead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.icon-card-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.icon-card-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.icon-card-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.icon-card-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+}
+.icon-card-meta .item-meta-pair { align-items: baseline; }
+.item-card.view-icon-card .item-ops {
+  margin-top: auto;
+  padding-top: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.item-card.view-icon-card .item-ops-group {
+  gap: 5px;
+}
+.item-card.view-icon-card .item-ops button.sm {
+  padding: 2px 7px;
+  min-height: 26px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+.item-card.view-icon-card .item-ops button.sm svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Split (Master-Detail) View */
+.split-layout {
+  display: grid;
+  grid-template-columns: minmax(256px, 324px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+  min-width: 0;
+}
+.split-master {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+.split-master-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--muted);
+}
+.split-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  max-height: min(640px, 68vh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+.split-list > .sortable-item:last-child { margin-bottom: 4px; }
+.split-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color .12s, background .12s;
+}
+.split-item:hover { border-color: var(--line-strong); background: var(--raised); }
+.split-item.is-off { opacity: .82; }
+.split-item.is-selected {
+  border-color: var(--text);
+  background: var(--raised);
+  opacity: 1;
+}
+.split-item-btn {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+.split-item-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 4px; }
+.split-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.split-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.split-item-sub {
+  font: 11.5px var(--mono);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.split-detail {
+  position: sticky;
+  top: 68px;
+  min-width: 0;
+}
+.split-detail-card {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.split-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.split-detail-lead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.split-detail-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.split-detail-title-wrap h3 { font-size: 16px; overflow-wrap: anywhere; }
 
 /* Responsive Data Table (Modern Web Guidance) */
 .table-wrapper {
@@ -978,8 +1396,13 @@ textarea.json-input:focus { border-color: var(--text); outline: none; }
   .desktop-collapse { display: none; }
   .mobile-close { position: absolute; right: 10px; top: 14px; }
   .topbar { padding: 0 14px; }
+  .version-banner { padding: 9px 14px; }
   .content { padding: 16px 14px 44px; }
-  .grid, .metrics-strip, .check-items { grid-template-columns: minmax(0, 1fr); }
+  .grid, .metrics-strip, .check-items, .split-layout { grid-template-columns: minmax(0, 1fr); }
+  .item-list.view-icon { grid-template-columns: minmax(0, 1fr); }
+  .split-detail { position: static; }
+  .split-list { max-height: 280px; }
+  .list-toolbar-right { margin-inline-start: 0; width: 100%; justify-content: space-between; }
   .card { padding: 14px; }
   .item-card { padding: 12px 14px; }
   .data-list { grid-template-columns: 92px minmax(0, 1fr); }
@@ -1023,10 +1446,12 @@ textarea.json-input:focus { border-color: var(--text); outline: none; }
    <div class="breadcrumb"><button id="menuBtn" class="quiet mobile-menu" aria-label="打开导航" aria-expanded="false"></button><strong id="crumb">节点与服务</strong></div>
    <div class="top-actions"><span id="topuser"></span><span id="panelDot" class="dot" role="status" aria-label="面板状态加载中" title="面板状态加载中"></span><button id="themeBtn" class="quiet" aria-label="切换明暗主题"></button><button id="logoutBtn" class="quiet">退出</button></div>
   </header>
+  <div id="uiVersionBanner" class="version-banner" role="status" hidden></div>
   <main class="content" id="content" tabindex="-1"></main>
  </div>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<p id="reorderStatus" role="status" class="visually-hidden"></p>
 <dialog id="modalDialog" class="modal-dialog" aria-labelledby="dialogTitle"></dialog>
 <script>
 'use strict';
@@ -1046,9 +1471,23 @@ const state = {
   busyOps: 0,
   serviceList: [],
   serviceFilter: 'all',
+  serviceView: 'list',
+  selectedServiceId: '',
   services: new Map(),
   landingList: [],
+  landingView: 'list',
+  selectedLandingId: '',
   landings: new Map(),
+  reordering: false,
+  reorderSeq: 0,
+  nodesLoaded: false,
+  nodesMutationGen: 0,
+  activeDragCancels: new Map(),
+  bypassUnloadPrompt: false,
+  suspendedModal: false,
+  suspendingModal: false,
+  modalGen: 0,
+  uiVersion: '',
   nodesCtx: null,
   renderServicesList: null,
   renderLandingsList: null,
@@ -1139,6 +1578,12 @@ const paths = {
   copy: 'M8 8h12v13H8z M16 8V3H3v13h5',
   dice: 'M4 4h16v16H4z M8 8h.01 M16 8h.01 M12 12h.01 M8 16h.01 M16 16h.01',
   close: 'M6 6l12 12 M18 6L6 18',
+  viewIcon: 'M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z',
+  viewList: 'M4 6h16 M4 12h16 M4 18h16',
+  viewSplit: 'M3 4h18v16H3z M10 4v16',
+  grip: 'M9 5h.01 M9 12h.01 M9 19h.01 M15 5h.01 M15 12h.01 M15 19h.01',
+  arrowUp: 'M12 6l-5 5 M12 6l5 5 M12 6v12',
+  arrowDown: 'M12 18l-5-5 M12 18l5-5 M12 6v12',
 };
 
 function el(tag, cls, text) {
@@ -1227,6 +1672,10 @@ async function api(path, options = {}) {
   }
   try {
     const r = await fetch(path, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...opts });
+    const hdrVer = r.headers?.get?.('X-ANSGO-Version');
+    if (hdrVer && state.authed && !state.upgrading && path !== 'api/auth' && path !== 'api/login') {
+      checkUIVersionMismatch(hdrVer, { allowAutoOverlay: false });
+    }
     const text = await r.text();
     let j;
     try { j = JSON.parse(text); } catch { j = null; }
@@ -1784,6 +2233,7 @@ function createSubTabs(ariaLabel, items, initialKey, options = {}) {
       if (busyForms()) { toast('配置正在应用，请完成后再切换选项卡'); return; }
       if (options.guardDirty && dirtyForms() && !confirm('当前选项卡有未保存修改，切换不会清空已填内容，但请注意及时保存。继续切换？')) return;
     }
+    cancelActiveDrags();
     current = key;
     for (const it of items) {
       const active = it.key === key;
@@ -1884,9 +2334,14 @@ function createSubTabs(ariaLabel, items, initialKey, options = {}) {
 function modalEl() { return $('#modalDialog'); }
 
 function openModal(title, options = {}) {
+  cancelActiveDrags();
+  state.suspendedModal = false;
+  state.suspendingModal = false;
   const opts = typeof options === 'boolean' ? { locked: options } : options;
   const { size = 'sm', locked = false, badgeNode = null, guard = null, onCleanup = null } = opts;
   const dlg = modalEl();
+  const gen = ++state.modalGen;
+  dlg._modalGen = gen;
   if (state.modalCleanup) {
     try { state.modalCleanup(); } catch {}
     state.modalCleanup = null;
@@ -2001,6 +2456,13 @@ function showConfirmModal({ title, message, detail = '', confirmLabel = '确认'
     }
   });
   dlg.addEventListener('close', () => {
+    if (state.suspendingModal) {
+      state.suspendingModal = false;
+      return;
+    }
+    if (dlg._modalGen && dlg._modalGen !== state.modalGen) {
+      return;
+    }
     if (state.modalCleanup) {
       const fn = state.modalCleanup;
       state.modalCleanup = null;
@@ -2052,6 +2514,7 @@ function safeDestination(url) {
 }
 
 function navigateTo(destination) {
+  state.bypassUnloadPrompt = true;
   const cur = new URL(location.href);
   const next = new URL(destination, location.href);
   if (cur.origin === next.origin && cur.pathname === next.pathname && cur.search === next.search) {
@@ -2060,17 +2523,38 @@ function navigateTo(destination) {
   location.href = destination;
 }
 
-function showRestartOverlay(msg, url, sec = 3) {
+function showRestartOverlay(msg, url, sec = 3, opts = {}) {
   const destination = safeDestination(url);
-  const m = openModal('正在重启面板', { size: 'sm', locked: true });
+  let timer = null;
+  let reloaded = false;
+  const clearTimer = () => {
+    if (timer) { clearInterval(timer); timer = null; }
+  };
+  const goNow = () => {
+    reloaded = true;
+    clearTimer();
+    if (opts.onReload) opts.onReload(destination);
+    else navigateTo(destination);
+  };
+  const m = openModal(opts.title || '正在重启面板', {
+    size: 'sm',
+    locked: !opts.allowDefer,
+    onCleanup: () => {
+      clearTimer();
+      if (!reloaded) opts.onDefer?.();
+    },
+  });
   const count = el('div', 'count', sec);
   m.body.append(help(msg), count);
   m.foot.hidden = false;
-  m.foot.append(button('前往新地址', () => navigateTo(destination), 'primary'));
+  if (opts.allowDefer) {
+    m.foot.append(plainButton('稍后刷新', () => { clearTimer(); closeOverlay(true); }, 'secondary'));
+  }
+  m.foot.append(button(opts.actionLabel || '立即刷新', goNow, 'primary'));
   let n = Number(sec) || 3;
-  const timer = setInterval(() => {
+  timer = setInterval(() => {
     count.textContent = String(--n);
-    if (n <= 0) { clearInterval(timer); navigateTo(destination); }
+    if (n <= 0) { goNow(); }
   }, 1000);
 }
 
@@ -2136,6 +2620,9 @@ function fwAllowedLabel(fw) {
 function buildHealthDiagnosticBox(j) {
   const nodes = Array.isArray(j.landing_nodes) ? j.landing_nodes : [];
   const allNodesOK = !nodes.length || nodes.every(n => n.status === 'yes' || n.status === 'skip');
+  const pureOutboundLanding = Boolean(j.pure_outbound)
+    || (String(j.target || '').startsWith('landing-') && !j.enabled && (!j.port || String(j.port) === '0'))
+    || (!j.enabled && (!j.port || String(j.port) === '0') && nodes.length > 0);
   const backupOnlyGood = !j.enabled && nodes.length > 0 && allNodesOK;
   const fwBlocked = j.firewall && (j.firewall.allowed === 'no' || j.firewall.allowed === 'partial');
   const good = !fwBlocked && (backupOnlyGood || (j.enabled && j.active === 'active' && j.port_listening === 'yes' && j.tcp_connect === 'yes' && (!j.landing_remote || ['yes', 'skip'].includes(j.landing_remote)) && allNodesOK));
@@ -2152,17 +2639,20 @@ function buildHealthDiagnosticBox(j) {
   if (j.landing_remote === 'skip') box.append(help('未启用远端出口（走 direct）'));
   const details = el('details');
   details.open = true;
-  details.append(
-    el('summary', '', '检测明细'),
-    dataList([
+  const rows = pureOutboundLanding
+    ? [
+      ['远端出口', j.landing_remote === 'skip' ? '未启用远端出口（走 direct）' : j.landing_remote ? ((j.landing_remote_protocol || '') + ' ' + (j.landing_remote_addr || '') + ' · ' + j.landing_remote + ' · ' + (j.landing_remote_ms || 0) + ' ms') : null],
+      ['远端说明', j.landing_remote_reason],
+    ]
+    : [
       ['进程状态', (j.unit || '') + ' · ' + (j.active || '未知')],
       ['端口监听', ':' + (j.port || '—') + ' · ' + (j.port_listening || '未知')],
       ['TCP 握手', (j.tcp_connect || '未知') + ' · ' + (j.tcp_ms || 0) + ' ms'],
       ['防火墙放行', fwAllowedLabel(j.firewall)],
       ['远端出口', j.landing_remote === 'skip' ? '未启用远端出口（走 direct）' : j.landing_remote ? ((j.landing_remote_protocol || '') + ' ' + (j.landing_remote_addr || '') + ' · ' + j.landing_remote + ' · ' + (j.landing_remote_ms || 0) + ' ms') : null],
       ['远端说明', j.landing_remote_reason],
-    ])
-  );
+    ];
+  details.append(el('summary', '', '检测明细'), dataList(rows));
   appendTimeDiag(details, j.time_diag);
   if (j.landing_remote_protocol === 'ss' || nodes.some(n => n.protocol === 'ss')) {
     details.append(help('远端 SS/SOCKS5 协议探测会访问公共连通性 URL。'));
@@ -2181,7 +2671,7 @@ async function openHealthModal(title, target, options = {}) {
     const j = await post('health', { target });
     if (seq !== state.seq || !host.isConnected) return;
     if (options.onResult) options.onResult(j);
-    host.replaceChildren(buildHealthDiagnosticBox(j));
+    host.replaceChildren(buildHealthDiagnosticBox({ target, ...j }));
   };
   m.foot.hidden = false;
   m.foot.append(
@@ -2227,7 +2717,20 @@ function pageShell(tab, extra = null) {
 }
 
 function showLogin(expired = false) {
-  closeOverlay(true);
+  cancelActiveDrags();
+  const dlg = modalEl();
+  if (expired && (dlg?.open || state.suspendedModal) && !state.modalLocked) {
+    state.suspendedModal = true;
+    if (dlg?.open) {
+      state.suspendingModal = true;
+      if (typeof dlg.close === 'function') dlg.close();
+      else { dlg.open = false; dlg.hidden = true; state.suspendingModal = false; }
+    }
+  } else {
+    state.suspendedModal = false;
+    state.suspendingModal = false;
+    closeOverlay(true);
+  }
   state.authed = false;
   state.authEpoch++;
   state.seq++;
@@ -2245,10 +2748,139 @@ function panelDisplayTitle(v) {
   return (!v || v === 'ANS-GO 管理面板' ? 'Manage' : v) + '_ANS';
 }
 
+function normalizePanelVer(v) {
+  const clean = String(v || '').trim().replace(/^v/, '');
+  if (!clean || clean === '-') return '';
+  return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean) ? clean : '';
+}
+
+function readLoadedUIVersion() {
+  return normalizePanelVer(document.querySelector?.('meta[name="ansgo-ui-version"]')?.getAttribute('content') || '');
+}
+
+function readVersionReloadCount(ver) {
+  let ssCount = 0;
+  let wnCount = 0;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      const prevVer = sessionStorage.getItem('ansgo_ui_reload_ver') || '';
+      if (prevVer === ver) ssCount = Number(sessionStorage.getItem('ansgo_ui_reload_cnt') || '0') || 0;
+    }
+  } catch {}
+  try {
+    const wn = String(window?.name || '');
+    const m = wn.match(/^__ansgo_reload__:([^:]+):(\d+)$/);
+    if (m && m[1] === ver) wnCount = Number(m[2]) || 0;
+  } catch {}
+  return Math.max(ssCount, wnCount);
+}
+
+function writeVersionReloadCount(ver, cnt) {
+  let persisted = false;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (!ver || cnt <= 0) {
+        sessionStorage.removeItem('ansgo_ui_reload_ver');
+        sessionStorage.removeItem('ansgo_ui_reload_cnt');
+        persisted = true;
+      } else {
+        sessionStorage.setItem('ansgo_ui_reload_ver', ver);
+        sessionStorage.setItem('ansgo_ui_reload_cnt', String(cnt));
+        persisted = sessionStorage.getItem('ansgo_ui_reload_ver') === ver;
+      }
+    }
+  } catch {}
+  try {
+    if (window && typeof window === 'object' && 'name' in window) {
+      if (!ver || cnt <= 0) {
+        if (String(window.name || '').startsWith('__ansgo_reload__:')) window.name = '';
+      } else {
+        const tag = '__ansgo_reload__:' + ver + ':' + cnt;
+        window.name = tag;
+        if (window.name === tag) persisted = true;
+      }
+    }
+  } catch {}
+  return persisted;
+}
+
+function hideVersionBanner() {
+  const b = $('#uiVersionBanner');
+  if (!b) return;
+  b.hidden = true;
+  b.replaceChildren();
+}
+
+function triggerHardReload(targetVer = '', { manual = false } = {}) {
+  const srv = normalizePanelVer(targetVer);
+  if (srv) writeVersionReloadCount(srv, manual ? 1 : (readVersionReloadCount(srv) + 1));
+  if (typeof fetch === 'function') {
+    Promise.resolve(fetch(location.href, { cache: 'reload', credentials: 'same-origin' }))
+      .catch(() => {})
+      .finally(() => navigateTo(location.href));
+    return;
+  }
+  navigateTo(location.href);
+}
+
+function showVersionBanner(msg, targetVer = '') {
+  const b = $('#uiVersionBanner');
+  if (!b) {
+    toast(msg, 'warn');
+    return;
+  }
+  const acts = el('div', 'version-banner-actions');
+  acts.append(
+    plainButton('立即刷新加载新版', () => {
+      if ((dirtyForms() || busyForms()) && !confirm('当前有未保存修改，立即刷新将放弃未保存内容。确认刷新？')) return;
+      triggerHardReload(targetVer, { manual: true });
+    }, 'primary sm'),
+    plainButton('稍后', () => hideVersionBanner(), 'quiet sm')
+  );
+  b.replaceChildren(el('span', '', msg), acts);
+  b.hidden = false;
+}
+
+function checkUIVersionMismatch(serverVersion, { allowAutoOverlay = true } = {}) {
+  const cur = state.uiVersion || readLoadedUIVersion();
+  const srv = normalizePanelVer(serverVersion);
+  if (!cur || !srv || cur === srv) {
+    writeVersionReloadCount('', 0);
+    hideVersionBanner();
+    return false;
+  }
+  if (readVersionReloadCount(srv) >= 1) {
+    showVersionBanner('当前页面仍停留在 v' + cur + '（服务端已为 v' + srv + '），可能是反向代理或浏览器缓存了旧 HTML，请检查缓存配置或按 Ctrl+Shift+R / Cmd+Shift+R 强制刷新。', srv);
+    return false;
+  }
+  if (dirtyForms() || busyForms() || modalEl()?.open || state.suspendedModal || !allowAutoOverlay) {
+    showVersionBanner('检测到服务端已更新至 v' + srv + '（当前页面 v' + cur + '），请先保存修改后再刷新加载新版界面。', srv);
+    return false;
+  }
+  if (!writeVersionReloadCount(srv, 1)) {
+    showVersionBanner('检测到服务端已更新至 v' + srv + '（当前页面 v' + cur + '），浏览器当前禁止存储状态，请手动刷新加载新版界面。', srv);
+    return false;
+  }
+  showRestartOverlay(
+    '检测到服务端已更新至 v' + srv + '（当前浏览器仍停留在 v' + cur + ' 页面），正在自动刷新加载新版界面…',
+    location.href,
+    2,
+    {
+      title: '正在加载新版界面',
+      allowDefer: true,
+      onReload: () => triggerHardReload(srv),
+      onDefer: () => showVersionBanner('检测到服务端已更新至 v' + srv + '，请尽快刷新加载新版界面。', srv),
+    }
+  );
+  return true;
+}
+
 async function checkAuth() {
   try {
+    state.uiVersion = readLoadedUIVersion();
     const a = await api('api/auth');
     $('#verTag').textContent = 'v' + String(a.version || '-').replace(/^v/, '');
+    if (checkUIVersionMismatch(a.version, { allowAutoOverlay: true })) return;
     if (!a.authed) { showLogin(); return; }
     state.authed = true;
     state.authEpoch++;
@@ -2278,12 +2910,24 @@ async function doLogin() {
     $('#lp').value = '';
     const resume = state.resume;
     state.resume = false;
+    if (resume && state.suspendedModal) {
+      state.suspendedModal = false;
+      const dlg = modalEl();
+      if (dlg && !dlg.open) {
+        if (typeof dlg.showModal === 'function') dlg.showModal();
+        else { dlg.open = true; dlg.hidden = false; }
+      }
+    }
+    const hasDrafts = dirtyForms() || busyForms() || modalEl()?.open;
     if (resume && $('#content').querySelector('.sections')) {
       refreshPanelDot();
       if (state.upgrading) pollUpgrade();
+    } else if (!hasDrafts && checkUIVersionMismatch(a.version, { allowAutoOverlay: true })) {
+      return;
     } else {
       await showTab(resume ? state.tab : 'nodes', { force: true });
     }
+    checkUIVersionMismatch(a.version, { allowAutoOverlay: !hasDrafts });
     api('api/settings', { quiet: true }).then(s => { document.title = panelDisplayTitle(s.panel_title); }).catch(() => {});
   } catch (e) {
     $('#lerr').textContent = e.message;
@@ -2384,6 +3028,7 @@ async function refreshPanelDot() {
 }
 
 async function showTab(tab, options = {}) {
+  cancelActiveDrags();
   const origTab = tab;
   tab = tabAliases[tab] || tab;
   if (!pages[tab]) tab = 'nodes';
@@ -2550,6 +3195,651 @@ function openServiceLogs(logTarget) {
   showTab('system', { subTab: 'logs', logTarget });
 }
 
+// ===================== 视图切换（图标 / 列表 / 分栏）与自定义拖拽排序 =====================
+
+const VIEW_MODES = [
+  ['icon', '图标', 'viewIcon'],
+  ['list', '列表', 'viewList'],
+  ['split', '分栏', 'viewSplit'],
+];
+
+function normalizeViewMode(v) {
+  return v === 'icon' || v === 'list' || v === 'split' ? v : 'list';
+}
+
+function createViewSwitcher(ariaLabel, current, onChange) {
+  const wrap = el('div', 'view-switch');
+  wrap.setAttribute('role', 'group');
+  wrap.setAttribute('aria-label', ariaLabel);
+  const btns = [];
+  const sync = active => {
+    for (const b of btns) b.setAttribute('aria-pressed', String(b.dataset.view === active));
+  };
+  for (const [key, label, ico] of VIEW_MODES) {
+    const b = el('button', '');
+    b.type = 'button';
+    b.dataset.view = key;
+    b.append(icon(ico), el('span', '', label));
+    b.title = label + '视图';
+    b.setAttribute('aria-label', label + '视图');
+    b.addEventListener('click', () => {
+      sync(key);
+      onChange(key);
+    });
+    btns.push(b);
+    wrap.append(b);
+  }
+  sync(normalizeViewMode(current));
+  return { root: wrap, sync };
+}
+
+function serviceProtoCode(type) {
+  return ({ anytls: 'AT', naive: 'NV', ss: 'SS', socks: 'SK' })[type] || String(type || 'SV').slice(0, 2).toUpperCase();
+}
+
+function serviceGlyphState(svc) {
+  if (!svc.enabled) return 'off';
+  if (svc.failover_state?.all_down || svc.active === 'failed') return 'bad';
+  if (svc.active !== 'active' || svc.failover_state?.failed_over) return 'warning';
+  return 'good';
+}
+
+function landingGlyphState(l) {
+  if (!l.remote_enabled) return 'off';
+  if (l.failover_state?.all_down) return 'bad';
+  if (l.failover_state?.failed_over) return 'warning';
+  return 'good';
+}
+
+function protoGlyph(code, statusCls = '', extraCls = '') {
+  const cls = ['proto-glyph', statusCls, extraCls].filter(Boolean).join(' ');
+  const node = el('span', cls, code);
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}
+
+function cancelActiveDrags() {
+  for (const [node, fn] of [...state.activeDragCancels.entries()]) {
+    try { fn(); } catch {}
+    if (!node || !node.isConnected) state.activeDragCancels.delete(node);
+  }
+}
+
+function createDragHandle(label) {
+  const btn = el('button', 'drag-handle');
+  btn.type = 'button';
+  btn.append(icon('grip'));
+  btn.setAttribute('aria-pressed', 'false');
+  btn.setAttribute('aria-label', '拖动或按空格键排序：' + label);
+  btn.title = '拖动排序（或聚焦后按空格键，用方向键调整顺序）';
+  const upBtn = el('button', 'reorder-btn reorder-up');
+  upBtn.type = 'button';
+  upBtn.append(icon('arrowUp'));
+  upBtn.title = '上移：' + label;
+  upBtn.setAttribute('aria-label', '上移：' + label);
+  const downBtn = el('button', 'reorder-btn reorder-down');
+  downBtn.type = 'button';
+  downBtn.append(icon('arrowDown'));
+  downBtn.title = '下移：' + label;
+  downBtn.setAttribute('aria-label', '下移：' + label);
+  const arrows = el('span', 'reorder-arrows');
+  arrows.append(upBtn, downBtn);
+  const hint = el('span', 'kb-hint', '空格排序');
+  hint.setAttribute('aria-hidden', 'true');
+  return { btn, upBtn, downBtn, arrows, hint };
+}
+
+let reorderAnnounceTimer = null;
+function announceReorder(text, delay = 0) {
+  const node = $('#reorderStatus');
+  if (!node) return;
+  clearTimeout(reorderAnnounceTimer);
+  node.textContent = '';
+  const write = () => { if (node.isConnected) node.textContent = text; };
+  if (delay > 0) reorderAnnounceTimer = setTimeout(write, delay);
+  else write();
+}
+
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+function moveNodeBefore(container, node, refNode) {
+  if (!container || !node) return;
+  if (refNode === node) return;
+  if (typeof container.moveBefore === 'function') {
+    container.moveBefore(node, refNode || null);
+    return;
+  }
+  if (refNode && typeof refNode.before === 'function') {
+    refNode.before(node);
+    return;
+  }
+  if (refNode && typeof container.insertBefore === 'function') {
+    container.insertBefore(node, refNode);
+    return;
+  }
+  container.append(node);
+}
+
+function animateFlip(items, beforeRects, onDone = null) {
+  if (prefersReducedMotion()) {
+    onDone?.();
+    return;
+  }
+  let remaining = 0;
+  const finishOne = () => {
+    remaining--;
+    if (remaining <= 0) onDone?.();
+  };
+  for (const elItem of items) {
+    const prev = beforeRects.get(elItem);
+    if (!prev || typeof elItem.getBoundingClientRect !== 'function' || typeof elItem.animate !== 'function') continue;
+    const next = elItem.getBoundingClientRect();
+    const dx = prev.left - next.left;
+    const dy = prev.top - next.top;
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+    remaining++;
+    const anim = elItem.animate(
+      [{ translate: dx + 'px ' + dy + 'px' }, { translate: '0 0' }],
+      { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
+    );
+    if (anim?.finished?.finally) anim.finished.finally(finishOne);
+    else finishOne();
+  }
+  if (remaining === 0) onDone?.();
+}
+
+function mergeReorderedIDs(fullList, visibleOrderedIDs) {
+  const visibleSet = new Set(visibleOrderedIDs.map(String));
+  let ptr = 0;
+  return fullList.map(item => {
+    const id = String(item.id);
+    if (!visibleSet.has(id)) return id;
+    return visibleOrderedIDs[ptr++] ?? id;
+  });
+}
+
+function reorderArrayByIDs(list, ids) {
+  const byID = new Map(list.map(x => [String(x.id), x]));
+  const out = [];
+  for (const id of ids) {
+    const item = byID.get(String(id));
+    if (item) out.push(item);
+  }
+  return out;
+}
+
+function setupListReorder(container, { axis = 'vertical', idKey = 'sortId', labelOf = () => '', onCommit, onAfterMove }) {
+  if (!container) return;
+  container.classList.add('sortable-list');
+
+  const getItems = () => [...container.children].filter(n => n.classList?.contains('sortable-item'));
+  const getOrderedIDs = () => getItems().map(n => String(n.dataset?.[idKey] || '')).filter(Boolean);
+  const clearDropMarker = () => {
+    container.removeAttribute('data-drop');
+    container.style?.removeProperty?.('--drop-x');
+    container.style?.removeProperty?.('--drop-y');
+    container.style?.removeProperty?.('--drop-w');
+    container.style?.removeProperty?.('--drop-h');
+  };
+
+  let dragToken = 0;
+  let activeDrag = null;
+  let kbGrab = null;
+  let suppressBlur = false;
+
+  const isScrollableContainer = () => (
+    typeof container.scrollHeight === 'number' &&
+    typeof container.clientHeight === 'number' &&
+    container.scrollHeight > container.clientHeight + 2
+  );
+
+  const readScrollPos = () => (
+    isScrollableContainer()
+      ? { x: container.scrollLeft || 0, y: container.scrollTop || 0 }
+      : { x: window.scrollX || 0, y: window.scrollY || 0 }
+  );
+
+  const computeDropTarget = (item, clientX, clientY, curDx, curDy) => {
+    const items = getItems();
+    if (items.length < 2 || typeof item.getBoundingClientRect !== 'function') {
+      return { refNode: item.nextElementSibling || null, isNoOp: true };
+    }
+    if (axis === 'grid') {
+      const slots = items.map(node => {
+        const r = node.getBoundingClientRect();
+        if (node === item) {
+          return {
+            node,
+            rect: {
+              left: r.left - curDx, right: r.right - curDx,
+              top: r.top - curDy, bottom: r.bottom - curDy,
+              width: r.width, height: r.height,
+            },
+          };
+        }
+        return { node, rect: r };
+      });
+      const rows = [];
+      for (const s of slots) {
+        const lastRow = rows.at(-1);
+        if (lastRow && Math.abs(s.rect.top - lastRow.top) < Math.max(24, s.rect.height * 0.5)) {
+          lastRow.slots.push(s);
+          lastRow.bottom = Math.max(lastRow.bottom, s.rect.bottom);
+        } else {
+          rows.push({ top: s.rect.top, bottom: s.rect.bottom, slots: [s] });
+        }
+      }
+      const isSingleColumn = rows.length >= 2 && rows.every(r => r.slots.length === 1);
+      if (!isSingleColumn) {
+        let targetRow = rows[0];
+        let bestDist = Infinity;
+        for (const row of rows) {
+          if (clientY >= row.top && clientY <= row.bottom) { targetRow = row; break; }
+          const mid = (row.top + row.bottom) / 2;
+          const dist = Math.abs(clientY - mid);
+          if (dist < bestDist) { bestDist = dist; targetRow = row; }
+        }
+        let refNode = null;
+        let marker = null;
+        let matched = false;
+        for (let i = 0; i < targetRow.slots.length; i++) {
+          const s = targetRow.slots[i];
+          if (clientX < s.rect.left + s.rect.width / 2) {
+            refNode = s.node;
+            const prev = i > 0 ? targetRow.slots[i - 1] : null;
+            const x = prev ? (prev.rect.right + s.rect.left) / 2 : (s.rect.left - 6);
+            marker = { kind: 'horizontal', x, y: s.rect.top + 4, h: Math.max(24, s.rect.height - 8) };
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          const lastSlot = targetRow.slots.at(-1);
+          const lastIdx = items.indexOf(lastSlot.node);
+          refNode = lastIdx >= 0 && lastIdx + 1 < items.length ? items[lastIdx + 1] : null;
+          marker = { kind: 'horizontal', x: lastSlot.rect.right + 6, y: lastSlot.rect.top + 4, h: Math.max(24, lastSlot.rect.height - 8) };
+        }
+        const isNoOp = refNode === item || refNode === (item.nextElementSibling || null);
+        return { refNode, isNoOp, marker };
+      }
+    }
+
+    // 1D 垂直列表（list / split）
+    const siblings = items.filter(n => n !== item);
+    let refNode = null;
+    let insertIdx = siblings.length;
+    for (let i = 0; i < siblings.length; i++) {
+      const r = siblings[i].getBoundingClientRect();
+      if (clientY < r.top + r.height / 2) {
+        refNode = siblings[i];
+        insertIdx = i;
+        break;
+      }
+    }
+    const isNoOp = refNode === (item.nextElementSibling || null);
+    let marker = null;
+    if (!isNoOp && siblings.length) {
+      const prevSib = insertIdx > 0 ? siblings[insertIdx - 1] : null;
+      const nextSib = insertIdx < siblings.length ? siblings[insertIdx] : null;
+      const prevR = prevSib?.getBoundingClientRect();
+      const nextR = nextSib?.getBoundingClientRect();
+      if (prevR && nextR) {
+        marker = { kind: 'vertical', x: Math.min(prevR.left, nextR.left), y: (prevR.bottom + nextR.top) / 2, w: Math.max(prevR.width, nextR.width) };
+      } else if (nextR) {
+        marker = { kind: 'vertical', x: nextR.left, y: nextR.top - 5, w: nextR.width };
+      } else if (prevR) {
+        marker = { kind: 'vertical', x: prevR.left, y: prevR.bottom + 5, w: prevR.width };
+      }
+    }
+    return { refNode, isNoOp, marker };
+  };
+
+  const applyMarker = target => {
+    if (!target || target.isNoOp || !target.marker) {
+      clearDropMarker();
+      return;
+    }
+    const m = target.marker;
+    container.dataset.drop = m.kind;
+    container.style?.setProperty?.('--drop-x', Math.round(m.x) + 'px');
+    container.style?.setProperty?.('--drop-y', Math.round(m.y) + 'px');
+    if (m.w !== undefined) container.style?.setProperty?.('--drop-w', Math.round(m.w) + 'px');
+    if (m.h !== undefined) container.style?.setProperty?.('--drop-h', Math.round(m.h) + 'px');
+  };
+
+  // ---- 键盘抓取移动模式（Modern Web Guidance: grab-move-drop） ----
+  const endKbGrab = ({ cancel = false } = {}) => {
+    if (!kbGrab) return;
+    const g = kbGrab;
+    kbGrab = null;
+    g.handle.setAttribute('aria-pressed', 'false');
+    g.item.classList.remove('is-kb-grabbed');
+    if (g.hint) g.hint.textContent = '空格排序';
+    if (cancel) {
+      const items = getItems();
+      const before = new Map(items.map(n => [n, n.getBoundingClientRect?.()]));
+      suppressBlur = true;
+      for (const n of g.origOrder) moveNodeBefore(container, n, null);
+      suppressBlur = false;
+      g.item.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      g.handle.focus?.({ preventScroll: true });
+      animateFlip(getItems(), before);
+      announceReorder('已取消排序，恢复原顺序', 200);
+      return;
+    }
+    const afterIDs = getOrderedIDs();
+    const changed = afterIDs.length === g.origIDs.length && afterIDs.some((id, i) => id !== g.origIDs[i]);
+    if (changed) {
+      const idx = afterIDs.indexOf(g.id) + 1;
+      announceReorder('已将「' + labelOf(g.id) + '」放到第 ' + idx + ' 位（共 ' + afterIDs.length + ' 项）', 200);
+      onCommit?.(afterIDs);
+    }
+  };
+
+  const moveItemByDelta = (item, handle, delta) => {
+    const items = getItems();
+    const idx = items.indexOf(item);
+    if (idx < 0) return false;
+    let nextIdx = idx + delta;
+    if (delta === -Infinity) nextIdx = 0;
+    else if (delta === Infinity) nextIdx = items.length - 1;
+    nextIdx = Math.max(0, Math.min(items.length - 1, nextIdx));
+    if (nextIdx === idx) return false;
+    const before = new Map(items.map(n => [n, n.getBoundingClientRect?.()]));
+    const refNode = nextIdx > idx ? (items[nextIdx].nextElementSibling || null) : items[nextIdx];
+    suppressBlur = true;
+    moveNodeBefore(container, item, refNode);
+    suppressBlur = false;
+    item.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    handle.focus?.({ preventScroll: true });
+    animateFlip(getItems(), before);
+    const id = String(item.dataset?.[idKey] || '');
+    announceReorder('「' + labelOf(id) + '」当前第 ' + (nextIdx + 1) + ' 位（共 ' + items.length + ' 项）', 250);
+    return true;
+  };
+
+  // ---- 指针拖拽模式（Pointer Capture + 真实元素抬起 + 间隙落点线 + FLIP） ----
+  const endPointerDrag = ({ cancel = false } = {}) => {
+    if (!activeDrag) return;
+    const d = activeDrag;
+    activeDrag = null;
+    if (d.rafId) cancelAnimationFrame(d.rafId);
+    document.removeEventListener?.('pointermove', onDocPointerMove);
+    document.removeEventListener?.('pointerup', onDocPointerUp);
+    document.removeEventListener?.('pointercancel', onDocPointerCancel);
+    document.removeEventListener?.('keydown', onDocKeyDown);
+    document.documentElement.classList.remove('is-dragging-list');
+    clearDropMarker();
+
+    if (!d.started) {
+      d.item.style.translate = '';
+      d.item.classList.remove('is-dragging');
+      return;
+    }
+
+    const token = d.token;
+    const items = getItems();
+    const before = new Map();
+    for (const n of items) {
+      if (typeof n.getBoundingClientRect === 'function') before.set(n, n.getBoundingClientRect());
+    }
+    if (typeof d.item.getAnimations === 'function') {
+      for (const anim of d.item.getAnimations()) anim.finish?.();
+    }
+    d.item.style.translate = '';
+
+    const shouldMove = !cancel && d.target && !d.target.isNoOp;
+    if (shouldMove) {
+      moveNodeBefore(container, d.item, d.target.refNode);
+      d.item.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      syncMoveButtons();
+    } else if (cancel) {
+      d.item.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      announceReorder('已取消排序');
+    }
+
+    animateFlip(getItems(), before, () => {
+      if (dragToken === token) d.item.classList.remove('is-dragging');
+    });
+
+    if (shouldMove) {
+      const orderedIDs = getOrderedIDs();
+      const idx = orderedIDs.indexOf(d.id) + 1;
+      announceReorder('已将「' + labelOf(d.id) + '」移动到第 ' + idx + ' 位（共 ' + orderedIDs.length + ' 项）');
+      onCommit?.(orderedIDs);
+    }
+  };
+
+  const updateDragVisual = () => {
+    if (!activeDrag || !activeDrag.started) return;
+    const curScroll = readScrollPos();
+    const dx = (activeDrag.lastX - activeDrag.startX) + (curScroll.x - activeDrag.startScroll.x);
+    const dy = (activeDrag.lastY - activeDrag.startY) + (curScroll.y - activeDrag.startScroll.y);
+    activeDrag.curDx = dx;
+    activeDrag.curDy = dy;
+    activeDrag.item.style.translate = dx + 'px ' + dy + 'px';
+    activeDrag.target = computeDropTarget(activeDrag.item, activeDrag.lastX, activeDrag.lastY, dx, dy);
+    applyMarker(activeDrag.target);
+  };
+
+  const stepAutoScroll = now => {
+    if (!activeDrag || !activeDrag.started) return;
+    const dt = activeDrag.lastFrame ? Math.min(64, now - activeDrag.lastFrame) : 16;
+    activeDrag.lastFrame = now;
+    const useContainer = isScrollableContainer();
+    const bounds = useContainer
+      ? container.getBoundingClientRect()
+      : { top: 0, bottom: window.innerHeight || 800, height: window.innerHeight || 800 };
+    const edge = Math.min(56, Math.max(28, (bounds.height || 400) / 5));
+    let deltaY = 0;
+    if (activeDrag.lastY < bounds.top + edge) {
+      const ratio = Math.min(2, (bounds.top + edge - activeDrag.lastY) / edge);
+      deltaY = -Math.round(ratio * 10 * (dt / 16));
+    } else if (activeDrag.lastY > bounds.bottom - edge) {
+      const ratio = Math.min(2, (activeDrag.lastY - (bounds.bottom - edge)) / edge);
+      deltaY = Math.round(ratio * 10 * (dt / 16));
+    }
+    if (deltaY !== 0) {
+      if (useContainer) container.scrollTop += deltaY;
+      else window.scrollBy?.(0, deltaY);
+      updateDragVisual();
+    }
+    activeDrag.rafId = requestAnimationFrame(stepAutoScroll);
+  };
+
+  const onDocPointerMove = e => {
+    if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+    activeDrag.lastX = e.clientX;
+    activeDrag.lastY = e.clientY;
+    if (!activeDrag.started) {
+      if (Math.hypot(e.clientX - activeDrag.startX, e.clientY - activeDrag.startY) < 4) return;
+      activeDrag.started = true;
+      activeDrag.item.classList.add('is-dragging');
+      document.documentElement.classList.add('is-dragging-list');
+      if (typeof requestAnimationFrame === 'function') {
+        activeDrag.lastFrame = 0;
+        activeDrag.rafId = requestAnimationFrame(stepAutoScroll);
+      }
+    }
+    updateDragVisual();
+  };
+
+  const onDocPointerUp = e => {
+    if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+    endPointerDrag({ cancel: false });
+  };
+
+  const onDocPointerCancel = e => {
+    if (!activeDrag || e.pointerId !== activeDrag.pointerId) return;
+    endPointerDrag({ cancel: true });
+  };
+
+  const onDocKeyDown = e => {
+    if (e.key === 'Escape' && activeDrag) {
+      e.preventDefault();
+      endPointerDrag({ cancel: true });
+    }
+  };
+
+  const syncMoveButtons = () => {
+    const items = getItems();
+    for (let i = 0; i < items.length; i++) {
+      const up = items[i].querySelector?.('.reorder-up');
+      const dn = items[i].querySelector?.('.reorder-down');
+      if (up) up.disabled = items.length < 2 || i === 0;
+      if (dn) dn.disabled = items.length < 2 || i === items.length - 1;
+    }
+    onAfterMove?.();
+  };
+
+  for (const node of [...state.activeDragCancels.keys()]) {
+    if (!node || !node.isConnected) state.activeDragCancels.delete(node);
+  }
+  const cancelFn = () => {
+    if (activeDrag) endPointerDrag({ cancel: true });
+    if (kbGrab) endKbGrab({ cancel: true });
+  };
+  container._cancelDrag = cancelFn;
+  container._syncMoveButtons = syncMoveButtons;
+  state.activeDragCancels.set(container, cancelFn);
+
+  // Modern Web Guidance: 键盘焦点进入条目时将整张卡片滚入可视区域
+  if (!container._focusRevealBound) {
+    container._focusRevealBound = true;
+    container.addEventListener('focusin', e => {
+      const target = e.target;
+      if (!target || typeof target.matches !== 'function') return;
+      try { if (!target.matches(':focus-visible')) return; } catch { return; }
+      const item = target.closest?.('.sortable-item');
+      if (!item || item.classList.contains('is-dragging')) return;
+      if (typeof item.getAnimations === 'function' && item.getAnimations().length) return;
+      item.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
+  const allNodes = getItems();
+  const singleOnly = allNodes.length < 2;
+  for (const item of allNodes) {
+    const handle = item.querySelector('.drag-handle');
+    if (!handle) continue;
+    handle.disabled = singleOnly;
+    const hint = item.querySelector('.kb-hint');
+    const id = String(item.dataset?.[idKey] || '');
+
+    const upBtn = item.querySelector?.('.reorder-up');
+    const dnBtn = item.querySelector?.('.reorder-down');
+    const bindStepBtn = (btn, delta) => {
+      if (!btn) return;
+      btn.addEventListener('click', () => {
+        if (kbGrab) endKbGrab({ cancel: false });
+        if (activeDrag || state.reordering || getItems().length < 2) return;
+        if (moveItemByDelta(item, btn, delta)) {
+          syncMoveButtons();
+          onCommit?.(getOrderedIDs());
+        }
+      });
+    };
+    bindStepBtn(upBtn, -1);
+    bindStepBtn(dnBtn, 1);
+
+    handle.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (kbGrab) endKbGrab({ cancel: false });
+      if (activeDrag || state.reordering || getItems().length < 2) return;
+      e.preventDefault();
+      try { handle.setPointerCapture?.(e.pointerId); } catch {}
+      activeDrag = {
+        token: ++dragToken,
+        pointerId: e.pointerId,
+        id,
+        item,
+        handle,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        curDx: 0,
+        curDy: 0,
+        startScroll: readScrollPos(),
+        started: false,
+        target: null,
+        rafId: 0,
+        lastFrame: 0,
+      };
+      document.addEventListener('pointermove', onDocPointerMove);
+      document.addEventListener('pointerup', onDocPointerUp);
+      document.addEventListener('pointercancel', onDocPointerCancel);
+      document.addEventListener('keydown', onDocKeyDown);
+    });
+
+    handle.addEventListener('lostpointercapture', e => {
+      if (activeDrag && activeDrag.handle === handle && e.pointerId === activeDrag.pointerId) {
+        endPointerDrag({ cancel: true });
+      }
+    });
+
+    handle.addEventListener('keydown', e => {
+      if (state.reordering || getItems().length < 2) return;
+      if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (kbGrab && kbGrab.handle === handle) {
+          endKbGrab({ cancel: false });
+          syncMoveButtons();
+        } else {
+          if (kbGrab) endKbGrab({ cancel: false });
+          if (state.reordering) return;
+          kbGrab = {
+            id,
+            item,
+            handle,
+            hint,
+            origOrder: getItems(),
+            origIDs: getOrderedIDs(),
+          };
+          handle.setAttribute('aria-pressed', 'true');
+          item.classList.add('is-kb-grabbed');
+          if (hint) hint.textContent = '方向键移动 · 空格放下 · Esc 取消';
+          announceReorder('已抓取「' + labelOf(id) + '」，使用方向键调整顺序，空格放下，Esc 取消');
+        }
+        return;
+      }
+      if (!kbGrab || kbGrab.handle !== handle) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        endKbGrab({ cancel: true });
+        syncMoveButtons();
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        moveItemByDelta(item, handle, -1);
+        syncMoveButtons();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        moveItemByDelta(item, handle, 1);
+        syncMoveButtons();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        moveItemByDelta(item, handle, -Infinity);
+        syncMoveButtons();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        moveItemByDelta(item, handle, Infinity);
+        syncMoveButtons();
+      }
+    });
+
+    handle.addEventListener('blur', () => {
+      if (!suppressBlur && kbGrab && kbGrab.handle === handle) {
+        endKbGrab({ cancel: false });
+        syncMoveButtons();
+      }
+    });
+  }
+  syncMoveButtons();
+}
+
 // ===================== 页面 1：节点与服务 =====================
 
 function renderNodes(root, { d, n, l }, navOpts = {}) {
@@ -2560,6 +3850,8 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
     server_ip_hint: n.server_ip_hint || d.server_ip_hint || '',
   };
   state.nodesCtx = ctx;
+  state.serviceView = normalizeViewMode(stored('ansgo_view_services', state.serviceView || 'list'));
+  state.landingView = normalizeViewMode(stored('ansgo_view_landings', state.landingView || 'list'));
 
   // 合并初始服务列表
   const dashItems = resolveDashboardServices(d);
@@ -2567,6 +3859,7 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
   const nodeByID = new Map(nodeItems.map(x => [String(x.id), x]));
   state.serviceList = dashItems.map(item => ({ ...(nodeByID.get(item.id) || {}), ...item }));
   state.landingList = (l.landings || []).map(landingData);
+  state.nodesLoaded = true;
 
   // 1. 顶部精简运行概况条
   const mem = d.mem || {};
@@ -2612,8 +3905,82 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
   state.activeTabControl = tabs;
   root.append(tabs.root);
 
+  const restoreOrderPreservingCurrent = (currentList, prevIDs) => {
+    const byID = new Map(currentList.map(x => [String(x.id), x]));
+    const out = [];
+    const seen = new Set();
+    for (const id of prevIDs) {
+      const item = byID.get(String(id));
+      if (item && !seen.has(String(id))) {
+        seen.add(String(id));
+        out.push(item);
+      }
+    }
+    for (const item of currentList) {
+      const id = String(item.id);
+      if (!seen.has(id)) out.push(item);
+    }
+    return out;
+  };
+
+  // ---- 持久化排序提交（串行化 + 代次保护 + 失败以服务端权威状态同步；离线兜底恢复原序） ----
+  const commitServiceReorder = async visibleOrderedIDs => {
+    if (state.reordering) return;
+    const prevIDs = state.serviceList.map(x => String(x.id));
+    const nextIDs = mergeReorderedIDs(state.serviceList, visibleOrderedIDs);
+    if (nextIDs.length !== prevIDs.length || !nextIDs.some((id, i) => id !== prevIDs[i])) return;
+    const reqSeq = ++state.reorderSeq;
+    state.serviceList = reorderArrayByIDs(state.serviceList, nextIDs);
+    state.reordering = true;
+    try {
+      await post('services/reorder', { ids: nextIDs });
+      invalidateDashboard();
+      if (reqSeq === state.reorderSeq) toast('代理服务排序已保存');
+    } catch {
+      if (reqSeq === state.reorderSeq) {
+        try {
+          await reloadNodesData();
+        } catch {
+          state.serviceList = restoreOrderPreservingCurrent(state.serviceList, prevIDs);
+          paintServices();
+          toast('排序保存失败且无法同步服务端状态，已恢复原顺序');
+        }
+      }
+    } finally {
+      if (reqSeq === state.reorderSeq) state.reordering = false;
+    }
+  };
+
+  const commitLandingReorder = async orderedIDs => {
+    if (state.reordering) return;
+    const prevIDs = state.landingList.map(x => String(x.id));
+    if (orderedIDs.length !== prevIDs.length || !orderedIDs.some((id, i) => id !== prevIDs[i])) return;
+    const reqSeq = ++state.reorderSeq;
+    state.landingList = reorderArrayByIDs(state.landingList, orderedIDs);
+    state.reordering = true;
+    try {
+      await post('landings/reorder', { ids: orderedIDs });
+      invalidateDashboard();
+      if (reqSeq === state.reorderSeq) toast('落地节点排序已保存');
+    } catch {
+      if (reqSeq === state.reorderSeq) {
+        try {
+          await reloadNodesData();
+        } catch {
+          state.landingList = restoreOrderPreservingCurrent(state.landingList, prevIDs);
+          paintLandings();
+          toast('排序保存失败且无法同步服务端状态，已恢复原顺序');
+        }
+      }
+    } finally {
+      if (reqSeq === state.reorderSeq) state.reordering = false;
+    }
+  };
+
   // ---- Tab 1: 代理服务 ----
   const svcToolbar = el('div', 'list-toolbar');
+  const svcToolbarLeft = el('div', 'list-toolbar-left');
+  const svcToolbarRight = el('div', 'list-toolbar-right');
   const filterWrap = el('div', 'filter-pills');
   filterWrap.setAttribute('role', 'group');
   filterWrap.setAttribute('aria-label', '按状态筛选代理服务');
@@ -2632,17 +3999,31 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
     for (const fb of filterBtns) fb.setAttribute('aria-pressed', String(fb.dataset.filter === state.serviceFilter));
   };
   syncFilters();
-  svcToolbar.append(
-    filterWrap,
+  const svcViewSwitch = createViewSwitcher('切换代理服务显示方式', state.serviceView, mode => {
+    state.serviceView = normalizeViewMode(mode);
+    remember('ansgo_view_services', state.serviceView);
+    paintServices();
+  });
+  svcToolbarLeft.append(filterWrap);
+  svcToolbarRight.append(
+    svcViewSwitch.root,
     plainButton('+ 新增代理服务', () => openServiceModal(null, ctx), 'primary')
   );
+  svcToolbar.append(svcToolbarLeft, svcToolbarRight);
+
   const serviceListEl = el('div', 'item-list');
   serviceListEl.id = 'serviceList';
   svcPanelContent.append(svcToolbar, serviceListEl);
 
   const paintServices = () => {
+    serviceListEl._cancelDrag?.();
+    serviceListEl.querySelector?.('.split-list')?._cancelDrag?.();
     state.services.clear();
     serviceListEl.replaceChildren();
+    const view = normalizeViewMode(state.serviceView);
+    serviceListEl.dataset.view = view;
+    serviceListEl.className = view === 'icon' ? 'item-list view-icon' : 'item-list';
+
     const list = state.serviceList.filter(s => {
       if (state.serviceFilter === 'enabled') return !!s.enabled;
       if (state.serviceFilter === 'disabled') return !s.enabled;
@@ -2661,37 +4042,101 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
       serviceListEl.append(el('div', 'empty', '当前筛选条件下暂无代理服务'));
       return;
     }
-    for (const svc of list) {
-      serviceListEl.append(renderServiceRow(svc, ctx).root);
+    const labelOf = id => {
+      const item = state.serviceList.find(x => String(x.id) === String(id));
+      return item ? serviceDisplayTitle(item) : id;
+    };
+    if (view === 'split') {
+      const split = renderServiceSplitView(list, ctx, commitServiceReorder);
+      serviceListEl.append(split.root);
+      setupListReorder(split.masterList, {
+        axis: 'vertical',
+        idKey: 'serviceId',
+        labelOf,
+        onCommit: commitServiceReorder,
+        onAfterMove: split.syncStepButtons,
+      });
+      return;
     }
+    for (const svc of list) {
+      const entry = view === 'icon' ? renderServiceIconCard(svc, ctx) : renderServiceRow(svc, ctx);
+      serviceListEl.append(entry.root);
+    }
+    setupListReorder(serviceListEl, {
+      axis: view === 'icon' ? 'grid' : 'vertical',
+      idKey: 'serviceId',
+      labelOf,
+      onCommit: commitServiceReorder,
+    });
   };
   state.renderServicesList = paintServices;
 
-  // ---- Tab 2: 落地节点（纯协议与远端节点定义，在代理服务中直接选用主出口与兜底） ----
+  // ---- Tab 2: 落地节点（纯协议与远端节点定义，在代理服务中直接选用主出口与故障转移） ----
   const ldToolbar = el('div', 'list-toolbar');
-  ldToolbar.append(
-    help('落地节点只需填写协议（Shadowsocks / SOCKS5）与远端节点信息；在「代理服务」中可直接选择主出口落地与兜底落地，无需重复配置入站。'),
+  const ldToolbarLeft = el('div', 'list-toolbar-left');
+  const ldToolbarRight = el('div', 'list-toolbar-right');
+  const ldViewSwitch = createViewSwitcher('切换落地节点显示方式', state.landingView, mode => {
+    state.landingView = normalizeViewMode(mode);
+    remember('ansgo_view_landings', state.landingView);
+    paintLandings();
+  });
+  ldToolbarLeft.append(
+    help('落地节点仅填写 Shadowsocks / SOCKS5 远端信息；在「代理服务」新增或编辑节点时可直接选择为主出口或故障转移节点。')
+  );
+  ldToolbarRight.append(
+    ldViewSwitch.root,
     plainButton('+ 新增落地节点', () => openLandingModal(null, ctx), 'primary')
   );
+  ldToolbar.append(ldToolbarLeft, ldToolbarRight);
+
   const landingListEl = el('div', 'item-list');
   landingListEl.id = 'landingList';
   ldPanelContent.append(ldToolbar, landingListEl);
 
   const paintLandings = () => {
+    landingListEl._cancelDrag?.();
+    landingListEl.querySelector?.('.split-list')?._cancelDrag?.();
     state.landings.clear();
     landingListEl.replaceChildren();
+    const view = normalizeViewMode(state.landingView);
+    landingListEl.dataset.view = view;
+    landingListEl.className = view === 'icon' ? 'item-list view-icon' : 'item-list';
+
     if (!state.landingList.length) {
       const em = el('div', 'empty');
       em.append(
-        el('div', '', '暂无落地节点；添加后即可在任意 AnyTLS / Shadowsocks / SOCKS5 代理服务中选择作为主出口或兜底出口'),
+        el('div', '', '暂无落地节点；添加后即可在任意 AnyTLS / Shadowsocks / SOCKS5 代理服务中选择作为主出口或故障转移节点'),
         plainButton('+ 新增落地节点', () => openLandingModal(null, ctx), 'primary')
       );
       landingListEl.append(em);
       return;
     }
-    for (const item of state.landingList) {
-      landingListEl.append(renderLandingRow(item, ctx).root);
+    const labelOf = id => {
+      const item = state.landingList.find(x => String(x.id) === String(id));
+      return item ? (item.name || ('落地 #' + item.id)) : id;
+    };
+    if (view === 'split') {
+      const split = renderLandingSplitView(state.landingList, ctx, commitLandingReorder);
+      landingListEl.append(split.root);
+      setupListReorder(split.masterList, {
+        axis: 'vertical',
+        idKey: 'landingId',
+        labelOf,
+        onCommit: commitLandingReorder,
+        onAfterMove: split.syncStepButtons,
+      });
+      return;
     }
+    for (const item of state.landingList) {
+      const entry = view === 'icon' ? renderLandingIconCard(item, ctx) : renderLandingRow(item, ctx);
+      landingListEl.append(entry.root);
+    }
+    setupListReorder(landingListEl, {
+      axis: view === 'icon' ? 'grid' : 'vertical',
+      idKey: 'landingId',
+      labelOf,
+      onCommit: commitLandingReorder,
+    });
   };
   state.renderLandingsList = paintLandings;
 
@@ -2732,7 +4177,7 @@ function landingSummaryText(l) {
 }
 
 function serviceExitBadge(svc) {
-  if (svc.type === 'naive') return null;
+  if (svc.type === 'naive') return badge('直连');
   const lid = String(svc.landing_id || '').trim();
   if (!lid) return badge('直连');
   const st = svc.failover_state;
@@ -2786,11 +4231,11 @@ function renderServiceFailoverBar(bar, entry, st) {
 }
 
 function syncServiceFailoverUI(entry, st) {
-  if (!st || !entry.root.isConnected || !entry.failoverBar) return;
+  if (!st || !entry.root.isConnected) return;
   entry.raw.failover_state = st;
   const idx = state.serviceList.findIndex(x => String(x.id) === String(entry.id));
   if (idx >= 0) state.serviceList[idx].failover_state = st;
-  renderServiceFailoverBar(entry.failoverBar, entry, st);
+  if (entry.failoverBar) renderServiceFailoverBar(entry.failoverBar, entry, st);
   if (entry.exitBadge) {
     const nextBadge = serviceExitBadge(entry.raw);
     if (nextBadge) {
@@ -2798,10 +4243,17 @@ function syncServiceFailoverUI(entry, st) {
       entry.exitBadge = nextBadge;
     }
   }
+  if (entry.extraExitBadge) {
+    const nextBadge2 = serviceExitBadge(entry.raw);
+    if (nextBadge2) {
+      entry.extraExitBadge.replaceWith(nextBadge2);
+      entry.extraExitBadge = nextBadge2;
+    }
+  }
   state.refreshNodesOverviewCounts?.();
 }
 
-function renderServiceRow(svc, ctx) {
+function serviceMetaContext(svc, ctx) {
   const id = String(svc.id);
   const type = String(svc.type);
   const isDefault = svc.is_default !== undefined ? !!svc.is_default : isDefaultServiceIDUI(id);
@@ -2813,104 +4265,74 @@ function renderServiceRow(svc, ctx) {
   const healthTarget = isDefault ? id : ('svc-' + id);
   const addr = type === 'naive' ? (ctx.domain || svc.host || '') : (ctx.server_ip || svc.host || ctx.domain || '');
   const hasURI = Boolean(enabled && svc.uri);
-
-  const card = el('article', 'item-card' + (enabled ? '' : ' is-off'));
-  card.dataset.serviceId = id;
-
-  // 头部：状态点 + 名称 + 协议 + 端口 + 出口徽章 + 运行徽章
-  const head = el('div', 'item-head');
-  const left = el('div', 'item-id');
-  const dotCls = svc.failover_state?.all_down ? 'dot bad' : serviceDotClass(enabled, active);
-  left.append(el('span', dotCls), el('span', 'item-name', title));
-  if (title !== protoLabel) left.append(badge(protoLabel));
-  left.append(el('span', 'item-port', ':' + (port || '—')));
-  const exitBadge = serviceExitBadge(svc);
-  if (exitBadge) left.append(exitBadge);
-  head.append(left, serviceStatus(enabled, active));
-
-  // 元信息条：一眼看清连接地址、出口落地、加密/SNI、承载进程
-  const meta = el('div', 'item-meta');
-  const addMeta = (k, v) => {
-    if (!v) return;
-    const pair = el('span', 'item-meta-pair');
-    pair.append(el('span', '', k + '：'), el('code', '', v));
-    meta.append(pair);
-  };
-  addMeta('地址', addr ? (addr + ':' + port) : '');
-  if (type === 'ss') addMeta('加密', svc.method || '2022-blake3-aes-128-gcm');
-  if (type === 'anytls' || type === 'naive') addMeta('SNI', svc.sni || ctx.domain);
+  let exitText = '本机直连';
+  let exitShort = 'direct（本机直连）';
   if (type === 'naive') {
-    addMeta('出口', '本机直连 (Caddy)');
+    exitText = '本机直连 (Caddy)';
   } else if (svc.landing_id) {
     const ld = findLandingByIDUI(svc.landing_id);
     const ldDesc = ld ? landingSummaryText(ld) : ((svc.landing_name || ('落地 #' + svc.landing_id)) + (svc.landing_remote_addr ? (' · ' + svc.landing_remote_addr) : ''));
     const backupCnt = Array.isArray(svc.failover_ids) ? svc.failover_ids.length : 0;
-    addMeta('出口', ldDesc + (backupCnt ? (' + ' + backupCnt + ' 兜底') : ''));
-  } else {
-    addMeta('出口', '本机直连');
+    exitText = ldDesc + (backupCnt ? (' + ' + backupCnt + ' 兜底') : '');
+    exitShort = ld?.name || svc.landing_name || ('落地 #' + svc.landing_id);
   }
-  addMeta('承载', svc.unit || (type === 'naive' ? 'caddy' : 'sing-box'));
+  const unit = svc.unit || (type === 'naive' ? 'caddy' : 'sing-box');
+  return { id, type, isDefault, enabled, active, port, protoLabel, title, healthTarget, addr, hasURI, exitText, exitShort, unit };
+}
 
-  const failoverBar = el('div', 'failover-bar');
-  failoverBar.hidden = true;
-  const entry = { root: card, id, type, isDefault, enabled, active, raw: svc, exitBadge, failoverBar };
-  renderServiceFailoverBar(failoverBar, entry, svc.failover_state);
-
-  // 操作栏：左（查看/测试/编辑），右（启停/日志/删除并清理）
+function buildServiceOps(svc, ctx, entry) {
+  const info = serviceMetaContext(svc, ctx);
   const ops = el('div', 'item-ops');
   const primaryOps = el('div', 'item-ops-group');
   const manageOps = el('div', 'item-ops-group');
 
-  if (hasURI) {
-    const exitLabel = type === 'naive' ? 'direct（本机直连）'
-      : svc.landing_id ? (findLandingByIDUI(svc.landing_id)?.name || svc.landing_name || ('落地 #' + svc.landing_id))
-      : 'direct（本机直连）';
+  if (info.hasURI) {
     primaryOps.append(
       button('复制 URI', () => copy(svc.uri), 'secondary sm', 'copy'),
-      plainButton('节点与二维码', () => showQR(title, svc.uri, [
-        ['协议', protoLabel],
-        ['连接地址', addr],
-        ['端口', port],
+      plainButton('节点与二维码', () => showQR(info.title, svc.uri, [
+        ['协议', info.protoLabel],
+        ['连接地址', info.addr],
+        ['端口', info.port],
         ['SNI', svc.sni],
-        ['加密方式', type === 'ss' ? svc.method : ''],
-        ['出口线路', exitLabel],
+        ['加密方式', info.type === 'ss' ? svc.method : ''],
+        ['出口线路', info.exitShort],
       ]), 'secondary sm')
     );
   }
   primaryOps.append(
-    button('健康检测', () => openHealthModal(title, healthTarget, {
+    button('健康检测', () => openHealthModal(info.title, info.healthTarget, {
       onResult: j => { if (j.failover_state) syncServiceFailoverUI(entry, j.failover_state); },
     }), 'secondary sm'),
     plainButton('编辑', () => openServiceModal(svc, ctx), 'primary sm')
   );
 
-  if (enabled) {
+  if (info.enabled) {
     manageOps.append(
       button('停用', async () => {
         showConfirmModal({
           title: '停用代理服务',
-          message: '停用「' + title + ' (:' + port + ')」？',
+          message: '停用「' + info.title + ' (:' + info.port + ')」？',
           detail: '停用会停止端口监听，但保留端口、凭证与落地绑定配置，随时可再次启用。',
           confirmLabel: '确认停用',
           onConfirm: async () => {
-            const j = await post('services/update', { id, enabled: false });
+            const j = await post('services/update', { id: info.id, enabled: false });
             invalidateDashboard();
             updateServiceInState(j.service || { ...svc, enabled: false, active: 'inactive', uri: '' });
-            toast('已停用 ' + title + fwToastSuffix(j.firewall));
+            toast('已停用 ' + info.title + fwToastSuffix(j.firewall));
           },
         });
       }, 'quiet sm'),
       button('重启', async () => {
         showConfirmModal({
           title: '重启承载进程',
-          message: '重启 ' + title + ' 所在进程（' + (type === 'naive' ? 'caddy' : 'sing-box') + '）？',
+          message: '重启 ' + info.title + ' 所在进程（' + (info.type === 'naive' ? 'caddy' : 'sing-box') + '）？',
           detail: '同进程的现有连接将短暂中断并自动恢复。',
           confirmLabel: '确认重启',
           onConfirm: async () => {
-            await post('service', { target: healthTarget, action: 'restart' });
+            await post('service', { target: info.healthTarget, action: 'restart' });
             invalidateDashboard();
             await reloadNodesData();
-            toast(title + ' 已重启');
+            toast(info.title + ' 已重启');
           },
         });
       }, 'quiet sm')
@@ -2918,27 +4340,260 @@ function renderServiceRow(svc, ctx) {
   } else {
     manageOps.append(
       button('启用', async () => {
-        const j = await post('services/update', { id, enabled: true });
+        const j = await post('services/update', { id: info.id, enabled: true });
         invalidateDashboard();
         if (j.service) updateServiceInState(j.service);
-        toast('已启用 ' + title + ' (:' + (j.service?.port || port) + ')' + fwToastSuffix(j.firewall));
+        toast('已启用 ' + info.title + ' (:' + (j.service?.port || info.port) + ')' + fwToastSuffix(j.firewall));
       }, 'secondary sm')
     );
   }
 
   manageOps.append(
-    plainButton('日志', () => openServiceLogs(logTargetForServiceType(type)), 'quiet sm'),
+    plainButton('日志', () => openServiceLogs(logTargetForServiceType(info.type)), 'quiet sm'),
     plainButton('删除', () => confirmDeleteService(svc), 'danger sm')
   );
 
   ops.append(primaryOps, manageOps);
-  card.append(head, meta, failoverBar, ops);
+  return ops;
+}
 
-  state.services.set(id, entry);
+function renderServiceRow(svc, ctx) {
+  const info = serviceMetaContext(svc, ctx);
+  const card = el('article', 'item-card sortable-item' + (info.enabled ? '' : ' is-off'));
+  card.dataset.serviceId = info.id;
+
+  const drag = createDragHandle(info.title);
+  const head = el('div', 'item-head');
+  const left = el('div', 'item-id');
+  const dotCls = svc.failover_state?.all_down ? 'dot bad' : serviceDotClass(info.enabled, info.active);
+  left.append(
+    drag.btn,
+    el('span', dotCls),
+    protoGlyph(serviceProtoCode(info.type), serviceGlyphState(svc), 'sm'),
+    el('span', 'item-name', info.title)
+  );
+  if (info.title !== info.protoLabel) left.append(badge(info.protoLabel));
+  left.append(el('span', 'item-port', ':' + (info.port || '—')));
+  const exitBadge = serviceExitBadge(svc);
+  if (exitBadge) left.append(exitBadge);
+  const headRight = el('div', 'item-head-right');
+  headRight.append(drag.hint, drag.arrows, serviceStatus(info.enabled, info.active));
+  head.append(left, headRight);
+
+  const meta = el('div', 'item-meta');
+  const addMeta = (k, v) => {
+    if (!v) return;
+    const pair = el('span', 'item-meta-pair');
+    pair.append(el('span', '', k + '：'), el('code', '', v));
+    meta.append(pair);
+  };
+  addMeta('地址', info.addr ? (info.addr + ':' + info.port) : '');
+  if (info.type === 'ss') addMeta('加密', svc.method || '2022-blake3-aes-128-gcm');
+  if (info.type === 'anytls' || info.type === 'naive') addMeta('SNI', svc.sni || ctx.domain);
+  addMeta('出口', info.exitText);
+  addMeta('承载', info.unit);
+
+  const failoverBar = el('div', 'failover-bar');
+  failoverBar.hidden = true;
+  const entry = { root: card, id: info.id, type: info.type, isDefault: info.isDefault, enabled: info.enabled, active: info.active, raw: svc, exitBadge, failoverBar };
+  renderServiceFailoverBar(failoverBar, entry, svc.failover_state);
+
+  card.append(head, meta, failoverBar, buildServiceOps(svc, ctx, entry));
+  state.services.set(info.id, entry);
   return entry;
 }
 
+function renderServiceIconCard(svc, ctx) {
+  const info = serviceMetaContext(svc, ctx);
+  const card = el('article', 'item-card view-icon-card sortable-item' + (info.enabled ? '' : ' is-off'));
+  card.dataset.serviceId = info.id;
+
+  const drag = createDragHandle(info.title);
+  const top = el('div', 'icon-card-top');
+  const lead = el('div', 'icon-card-lead');
+  const titles = el('div', 'icon-card-titles');
+  const sub = el('div', 'icon-card-sub');
+  const dotCls = svc.failover_state?.all_down ? 'dot bad' : serviceDotClass(info.enabled, info.active);
+  sub.append(el('span', dotCls), el('span', 'item-port', ':' + (info.port || '—')), serviceStatus(info.enabled, info.active));
+  titles.append(el('span', 'item-name', info.title), sub);
+  lead.append(protoGlyph(serviceProtoCode(info.type), serviceGlyphState(svc), 'lg'), titles);
+  const tools = el('div', 'icon-card-tools');
+  tools.append(drag.hint, drag.arrows, drag.btn);
+  top.append(lead, tools);
+
+  const meta = el('div', 'icon-card-meta');
+  const exitBadge = serviceExitBadge(svc);
+  if (info.title !== info.protoLabel || exitBadge) {
+    const badgeRow = el('div', 'row');
+    if (info.title !== info.protoLabel) badgeRow.append(badge(info.protoLabel));
+    if (exitBadge) badgeRow.append(exitBadge);
+    meta.append(badgeRow);
+  }
+  const addLine = (k, v) => {
+    if (!v) return;
+    const pair = el('span', 'item-meta-pair');
+    pair.append(el('span', '', k + '：'), el('code', '', v));
+    meta.append(pair);
+  };
+  addLine('地址', info.addr ? (info.addr + ':' + info.port) : '');
+  addLine('出口', info.exitText);
+  if (info.type === 'ss') addLine('加密', svc.method || '2022-blake3-aes-128-gcm');
+
+  const failoverBar = el('div', 'failover-bar');
+  failoverBar.hidden = true;
+  const entry = { root: card, id: info.id, type: info.type, isDefault: info.isDefault, enabled: info.enabled, active: info.active, raw: svc, exitBadge, failoverBar };
+  renderServiceFailoverBar(failoverBar, entry, svc.failover_state);
+
+  card.append(top, meta, failoverBar, buildServiceOps(svc, ctx, entry));
+  state.services.set(info.id, entry);
+  return entry;
+}
+
+function renderServiceSplitView(list, ctx, onCommitReorder) {
+  const layout = el('div', 'split-layout');
+  const master = el('div', 'split-master');
+  const masterHead = el('div', 'split-master-head');
+  masterHead.append(el('span', '', '代理服务 · 共 ' + list.length + ' 项'), el('span', '', '可拖动排序'));
+  const masterList = el('div', 'split-list');
+  master.append(masterHead, masterList);
+
+  const detailHost = el('div', 'split-detail');
+  layout.append(master, detailHost);
+
+  if (!list.some(s => String(s.id) === String(state.selectedServiceId))) {
+    state.selectedServiceId = String(list[0].id);
+  }
+
+  const rowMap = new Map();
+
+  const moveSelected = (sid, delta) => {
+    if (state.reordering) return;
+    const nodes = [...masterList.children].filter(n => n.classList?.contains('sortable-item'));
+    const idx = nodes.findIndex(n => String(n.dataset?.serviceId || '') === String(sid));
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= nodes.length) return;
+    const before = new Map(nodes.map(n => [n, n.getBoundingClientRect?.()]));
+    const refNode = nextIdx > idx ? (nodes[nextIdx].nextElementSibling || null) : nodes[nextIdx];
+    moveNodeBefore(masterList, nodes[idx], refNode);
+    animateFlip([...masterList.children].filter(n => n.classList?.contains('sortable-item')), before);
+    const orderedIDs = [...masterList.children].filter(n => n.classList?.contains('sortable-item')).map(n => String(n.dataset?.serviceId || '')).filter(Boolean);
+    onCommitReorder?.(orderedIDs);
+    selectService(sid);
+  };
+
+  let stepButtons = null;
+  const syncStepButtons = () => {
+    if (!stepButtons) return;
+    const nodesNow = [...masterList.children].filter(n => n.classList?.contains('sortable-item'));
+    const curPos = nodesNow.findIndex(n => String(n.dataset?.serviceId || '') === String(state.selectedServiceId));
+    stepButtons.up.disabled = nodesNow.length < 2 || curPos <= 0;
+    stepButtons.down.disabled = nodesNow.length < 2 || curPos < 0 || curPos >= nodesNow.length - 1;
+  };
+
+  const paintDetail = svc => {
+    const info = serviceMetaContext(svc, ctx);
+    const card = el('section', 'split-detail-card');
+    card.setAttribute('aria-label', '代理服务详情：' + info.title);
+
+    const head = el('div', 'split-detail-head');
+    const lead = el('div', 'split-detail-lead');
+    const titleWrap = el('div', 'split-detail-title-wrap');
+    const badgeLine = el('div', 'row');
+    if (info.title !== info.protoLabel) badgeLine.append(badge(info.protoLabel));
+    badgeLine.append(el('span', 'item-port', ':' + (info.port || '—')), serviceStatus(info.enabled, info.active));
+    const detailExitBadge = serviceExitBadge(svc);
+    if (detailExitBadge) badgeLine.append(detailExitBadge);
+    titleWrap.append(el('h3', '', info.title), badgeLine);
+    lead.append(protoGlyph(serviceProtoCode(info.type), serviceGlyphState(svc), 'lg'), titleWrap);
+    const stepCtrls = el('div', 'reorder-arrows');
+    const upB = el('button', 'reorder-btn');
+    upB.type = 'button';
+    upB.append(icon('arrowUp'));
+    upB.title = '上移：' + info.title;
+    upB.setAttribute('aria-label', '上移：' + info.title);
+    upB.addEventListener('click', () => moveSelected(info.id, -1));
+    const dnB = el('button', 'reorder-btn');
+    dnB.type = 'button';
+    dnB.append(icon('arrowDown'));
+    dnB.title = '下移：' + info.title;
+    dnB.setAttribute('aria-label', '下移：' + info.title);
+    dnB.addEventListener('click', () => moveSelected(info.id, 1));
+    stepCtrls.append(upB, dnB);
+    stepButtons = { up: upB, down: dnB };
+    syncStepButtons();
+    head.append(lead, stepCtrls);
+
+    const dl = dataList([
+      ['服务协议', info.protoLabel],
+      ['连接地址', info.addr ? (info.addr + ':' + info.port) : ''],
+      ['监听端口', info.port ? String(info.port) : ''],
+      ['加密方式', info.type === 'ss' ? (svc.method || '2022-blake3-aes-128-gcm') : ''],
+      ['SNI 域名', (info.type === 'anytls' || info.type === 'naive') ? (svc.sni || ctx.domain) : ''],
+      ['出口线路', info.exitText],
+      ['承载进程', info.unit],
+    ], true);
+
+    const failoverBar = el('div', 'failover-bar');
+    failoverBar.hidden = true;
+    const entry = state.services.get(info.id);
+    if (entry) {
+      entry.failoverBar = failoverBar;
+      entry.extraExitBadge = detailExitBadge;
+      renderServiceFailoverBar(failoverBar, entry, svc.failover_state);
+    }
+
+    card.append(head, dl, failoverBar);
+    if (info.hasURI) {
+      card.append(el('pre', 'uri-box', svc.uri));
+    }
+    card.append(buildServiceOps(svc, ctx, entry || { root: card, id: info.id, raw: svc, failoverBar }));
+    detailHost.replaceChildren(card);
+  };
+
+  const selectService = id => {
+    state.selectedServiceId = String(id);
+    for (const [sid, item] of rowMap.entries()) {
+      const sel = sid === state.selectedServiceId;
+      item.row.classList.toggle('is-selected', sel);
+      item.btn.setAttribute('aria-current', sel ? 'true' : 'false');
+    }
+    const target = list.find(s => String(s.id) === state.selectedServiceId) || list[0];
+    if (target) paintDetail(target);
+  };
+
+  for (const svc of list) {
+    const info = serviceMetaContext(svc, ctx);
+    const row = el('div', 'split-item sortable-item' + (info.enabled ? '' : ' is-off'));
+    row.dataset.serviceId = info.id;
+    const drag = createDragHandle(info.title);
+
+    const btn = el('button', 'split-item-btn');
+    btn.type = 'button';
+    const dotCls = svc.failover_state?.all_down ? 'dot bad' : serviceDotClass(info.enabled, info.active);
+    const textWrap = el('span', 'split-item-text');
+    textWrap.append(
+      el('span', 'split-item-title', info.title),
+      el('span', 'split-item-sub', ':' + (info.port || '—') + ' · ' + (info.title === info.protoLabel ? info.unit : info.protoLabel))
+    );
+    const exitBadge = serviceExitBadge(svc);
+    btn.append(el('span', dotCls), protoGlyph(serviceProtoCode(info.type), serviceGlyphState(svc), 'sm'), textWrap);
+    if (exitBadge) btn.append(exitBadge);
+    btn.addEventListener('click', () => selectService(info.id));
+
+    row.append(drag.btn, btn, drag.hint);
+    masterList.append(row);
+
+    const entry = { root: row, id: info.id, type: info.type, isDefault: info.isDefault, enabled: info.enabled, active: info.active, raw: svc, exitBadge, failoverBar: null };
+    state.services.set(info.id, entry);
+    rowMap.set(info.id, { row, btn });
+  }
+
+  selectService(state.selectedServiceId);
+  return { root: layout, masterList, detailHost, selectService, syncStepButtons };
+}
+
 function updateServiceInState(updated) {
+  state.nodesMutationGen++;
   const id = String(updated.id);
   const idx = state.serviceList.findIndex(x => String(x.id) === id);
   if (idx >= 0) state.serviceList[idx] = { ...state.serviceList[idx], ...updated, id };
@@ -2949,21 +4604,28 @@ function updateServiceInState(updated) {
 }
 
 function removeServiceFromState(id) {
+  state.nodesMutationGen++;
   state.serviceList = state.serviceList.filter(x => String(x.id) !== String(id));
   state.renderServicesList?.();
   state.renderLandingsList?.();
   state.refreshNodesOverviewCounts?.();
 }
 
-async function reloadNodesData() {
+async function reloadNodesData(retryLeft = 1) {
   const seq = state.seq;
+  const mutGen = state.nodesMutationGen;
   const [d, n, l] = await Promise.all([dashboard(true), api('api/node'), api('api/landings')]);
   if (seq !== state.seq || state.tab !== 'nodes') return;
+  if (mutGen !== state.nodesMutationGen) {
+    if (retryLeft > 0) return reloadNodesData(retryLeft - 1);
+    return;
+  }
   const dashItems = resolveDashboardServices(d);
   const nodeItems = resolveNodeServices(n);
   const nodeByID = new Map(nodeItems.map(x => [String(x.id), x]));
   state.serviceList = dashItems.map(item => ({ ...(nodeByID.get(item.id) || {}), ...item }));
   state.landingList = (l.landings || []).map(landingData);
+  state.nodesLoaded = true;
   state.renderServicesList?.();
   state.renderLandingsList?.();
   state.refreshNodesOverviewCounts?.();
@@ -3223,13 +4885,13 @@ function openServiceModal(svc, ctx) {
   }, 'secondary'));
 
   failoverBox.append(
-    el('div', 'sub-title', '兜底落地（可选：主落地故障时按以下顺序自动无重启热切）'),
+    el('div', 'sub-title', '故障转移 / 兜底落地（可选：主落地故障时按以下顺序自动无重启热切）'),
     failoverList,
     failoverPicker,
     failoverMsg
   );
   exitControls.append(failoverBox);
-  exitSection.append(el('div', 'sub-title', '出口路由与兜底'), exitControls, exitNaiveHint);
+  exitSection.append(el('div', 'sub-title', '出口路由与故障转移'), exitControls, exitNaiveHint);
 
   const syncExitUI = () => {
     const t = isCreate ? inputs.type.value : typeInit;
@@ -3599,15 +5261,17 @@ function failoverAddChoices(selfID, selectedIDs = []) {
 
 function landingUsedByList(l) {
   const lid = String(l.id);
-  const refs = [];
-  for (const s of state.serviceList || []) {
-    if (String(s.landing_id || '') === lid) {
-      refs.push(serviceDisplayTitle(s) + '（主出口）');
-    } else if (Array.isArray(s.failover_ids) && s.failover_ids.map(String).includes(lid)) {
-      refs.push(serviceDisplayTitle(s) + '（兜底）');
+  if (state.nodesLoaded && Array.isArray(state.serviceList)) {
+    const refs = [];
+    for (const s of state.serviceList) {
+      if (String(s.landing_id || '') === lid) {
+        refs.push(serviceDisplayTitle(s) + '（主出口）');
+      } else if (Array.isArray(s.failover_ids) && s.failover_ids.map(String).includes(lid)) {
+        refs.push(serviceDisplayTitle(s) + '（兜底）');
+      }
     }
+    return refs;
   }
-  if (refs.length) return refs;
   return (Array.isArray(l.used_by) ? l.used_by : []).map(u => {
     if (typeof u === 'string') return u;
     if (!u || typeof u !== 'object') return '';
@@ -3678,22 +5342,64 @@ function syncLandingFailoverUI(entry, st) {
   state.refreshNodesOverviewCounts?.();
 }
 
-function renderLandingRow(raw, ctx) {
+function landingMetaContext(raw) {
   const l = landingData(raw);
-  const card = el('article', 'item-card' + (l.remote_enabled ? '' : ' is-off'));
+  const name = l.name || ('落地 #' + l.id);
+  const protoCode = l.remote_type === 'socks' ? 'SK' : 'SS';
+  const protoName = l.remote_type === 'socks' ? 'SOCKS5' : 'Shadowsocks';
+  const r = l.remote_type === 'socks' ? l.remote_socks : l.remote_ss;
+  const remoteAddr = l.remote_enabled && r?.host ? (r.host + ':' + (r.port || '')) : '';
+  const refs = landingUsedByList(l);
+  const hasLegacyInbound = Boolean(l.enabled && Number(l.port) > 0);
+  return { l, name, protoCode, protoName, r, remoteAddr, refs, hasLegacyInbound };
+}
+
+function buildLandingOps(l, ctx, entry) {
+  const ops = el('div', 'item-ops');
+  const primaryOps = el('div', 'item-ops-group');
+  const manageOps = el('div', 'item-ops-group');
+  if (l.enabled && Number(l.port) > 0 && l.uri) {
+    primaryOps.append(
+      button('复制 URI', () => copy(l.uri), 'secondary sm', 'copy'),
+      plainButton('节点与二维码', () => showQR('落地 · ' + (l.name || l.id), l.uri, [
+        ['兼容入站', 'AnyTLS :' + l.port],
+        ['远端协议', l.remote_type === 'socks' ? 'SOCKS5' : 'Shadowsocks'],
+      ]), 'secondary sm')
+    );
+  }
+  primaryOps.append(
+    button('测试连通性', () => openHealthModal('落地 · ' + (l.name || l.id), 'landing-' + l.id, {
+      onResult: j => { if (j.failover_state && entry.failoverBar) syncLandingFailoverUI(entry, j.failover_state); },
+    }), 'secondary sm'),
+    plainButton('编辑', () => openLandingModal(l, ctx), 'primary sm')
+  );
+  manageOps.append(plainButton('删除', () => confirmDeleteLanding(l), 'danger sm'));
+  ops.append(primaryOps, manageOps);
+  return ops;
+}
+
+function renderLandingRow(raw, ctx) {
+  const info = landingMetaContext(raw);
+  const l = info.l;
+  const card = el('article', 'item-card sortable-item' + (l.remote_enabled ? '' : ' is-off'));
   card.dataset.landingId = l.id;
 
+  const drag = createDragHandle(info.name);
   const exitBadge = landingExitBadge(l);
   const head = el('div', 'item-head');
   const left = el('div', 'item-id');
   const dotCls = l.failover_state?.all_down ? 'dot bad' : l.remote_enabled ? 'dot good' : 'dot';
   left.append(
+    drag.btn,
     el('span', dotCls),
-    el('span', 'item-name', l.name || ('落地 #' + l.id)),
+    protoGlyph(info.protoCode, landingGlyphState(l), 'sm is-landing'),
+    el('span', 'item-name', info.name),
     badge('#' + l.id)
   );
-  if (l.enabled && l.port) left.append(el('span', 'item-port', ':' + l.port));
-  head.append(left, exitBadge);
+  if (info.hasLegacyInbound) left.append(badge('旧入站 :' + l.port, 'warning'));
+  const headRight = el('div', 'item-head-right');
+  headRight.append(drag.hint, drag.arrows, exitBadge);
+  head.append(left, headRight);
 
   const meta = el('div', 'item-meta');
   const addMeta = (k, v) => {
@@ -3703,53 +5409,210 @@ function renderLandingRow(raw, ctx) {
     meta.append(pair);
   };
   if (l.remote_enabled) {
-    const r = l.remote_type === 'socks' ? l.remote_socks : l.remote_ss;
-    addMeta('远端节点', r?.host ? (r.host + ':' + (r.port || '')) : '未填写');
-    if (l.remote_type === 'ss' && r?.method) addMeta('加密', r.method);
-    if (l.remote_type === 'socks' && r?.user) addMeta('用户', r.user);
+    addMeta('远端节点', info.remoteAddr || '未填写');
+    if (l.remote_type === 'ss' && info.r?.method) addMeta('加密', info.r.method);
+    if (l.remote_type === 'socks' && info.r?.user) addMeta('用户', info.r.user);
   } else {
     addMeta('远端节点', '尚未配置远端协议信息');
   }
-  const refs = landingUsedByList(l);
-  addMeta('绑定服务', refs.length ? refs.join('、') : '暂未被代理服务引用');
+  addMeta('绑定服务', info.refs.length ? info.refs.join('、') : '暂未被代理服务引用');
 
-  const failoverBar = el('div', 'failover-bar');
-  failoverBar.hidden = true;
-
+  const failoverBar = info.hasLegacyInbound ? el('div', 'failover-bar') : null;
+  if (failoverBar) failoverBar.hidden = true;
   const entry = { root: card, id: l.id, raw: l, exitBadge, failoverBar, ctx };
-  renderFailoverBar(failoverBar, entry, l.failover_state);
-
-  const ops = el('div', 'item-ops');
-  const primaryOps = el('div', 'item-ops-group');
-  const manageOps = el('div', 'item-ops-group');
-
-  const addr = l.host || ctx.server_ip || ctx.domain;
-  if (l.enabled && l.uri) {
-    primaryOps.append(
-      button('复制 URI', () => copy(l.uri), 'secondary sm', 'copy'),
-      plainButton('节点与二维码', () => showQR('落地 · ' + (l.name || l.id), l.uri, [
-        ['连接地址', addr],
-        ['端口', l.port],
-        ['SNI', l.sni || ctx.domain],
-        ['出口', l.remote_via || l.via || (l.remote_enabled ? (l.remote_type === 'socks' ? 'socks5-landing' : 'ss-landing') : 'direct')],
-      ]), 'secondary sm')
-    );
-  }
-  primaryOps.append(
-    button('测试连通性', () => openHealthModal('落地 · ' + (l.name || l.id), 'landing-' + l.id, {
-      onResult: j => { if (j.failover_state) syncLandingFailoverUI(entry, j.failover_state); },
-    }), 'secondary sm'),
-    plainButton('编辑', () => openLandingModal(l, ctx), 'primary sm')
-  );
-
-  manageOps.append(
-    plainButton('删除', () => confirmDeleteLanding(l), 'danger sm')
-  );
-
-  ops.append(primaryOps, manageOps);
-  card.append(head, meta, failoverBar, ops);
+  if (failoverBar) renderFailoverBar(failoverBar, entry, l.failover_state);
+  card.append(head, meta);
+  if (failoverBar) card.append(failoverBar);
+  card.append(buildLandingOps(l, ctx, entry));
   state.landings.set(l.id, entry);
   return entry;
+}
+
+function renderLandingIconCard(raw, ctx) {
+  const info = landingMetaContext(raw);
+  const l = info.l;
+  const card = el('article', 'item-card view-icon-card sortable-item' + (l.remote_enabled ? '' : ' is-off'));
+  card.dataset.landingId = l.id;
+
+  const drag = createDragHandle(info.name);
+  const exitBadge = landingExitBadge(l);
+  const top = el('div', 'icon-card-top');
+  const lead = el('div', 'icon-card-lead');
+  const titles = el('div', 'icon-card-titles');
+  const sub = el('div', 'icon-card-sub');
+  const dotCls = l.failover_state?.all_down ? 'dot bad' : l.remote_enabled ? 'dot good' : 'dot';
+  sub.append(el('span', dotCls), badge('#' + l.id), exitBadge);
+  if (info.hasLegacyInbound) sub.append(badge('旧入站 :' + l.port, 'warning'));
+  titles.append(el('span', 'item-name', info.name), sub);
+  lead.append(protoGlyph(info.protoCode, landingGlyphState(l), 'lg is-landing'), titles);
+  const tools = el('div', 'icon-card-tools');
+  tools.append(drag.hint, drag.arrows, drag.btn);
+  top.append(lead, tools);
+
+  const meta = el('div', 'icon-card-meta');
+  const addLine = (k, v) => {
+    if (!v) return;
+    const pair = el('span', 'item-meta-pair');
+    pair.append(el('span', '', k + '：'), el('code', '', v));
+    meta.append(pair);
+  };
+  addLine('远端节点', l.remote_enabled ? (info.remoteAddr || '未填写') : '尚未配置');
+  if (l.remote_enabled && l.remote_type === 'ss' && info.r?.method) addLine('加密', info.r.method);
+  if (l.remote_enabled && l.remote_type === 'socks' && info.r?.user) addLine('用户', info.r.user);
+  addLine('绑定服务', info.refs.length ? info.refs.join('、') : '暂未被引用');
+
+  const failoverBar = info.hasLegacyInbound ? el('div', 'failover-bar') : null;
+  if (failoverBar) failoverBar.hidden = true;
+  const entry = { root: card, id: l.id, raw: l, exitBadge, failoverBar, ctx };
+  if (failoverBar) renderFailoverBar(failoverBar, entry, l.failover_state);
+  card.append(top, meta);
+  if (failoverBar) card.append(failoverBar);
+  card.append(buildLandingOps(l, ctx, entry));
+  state.landings.set(l.id, entry);
+  return entry;
+}
+
+function renderLandingSplitView(list, ctx, onCommitReorder) {
+  const layout = el('div', 'split-layout');
+  const master = el('div', 'split-master');
+  const masterHead = el('div', 'split-master-head');
+  masterHead.append(el('span', '', '落地节点 · 共 ' + list.length + ' 个'), el('span', '', '可拖动排序'));
+  const masterList = el('div', 'split-list');
+  master.append(masterHead, masterList);
+
+  const detailHost = el('div', 'split-detail');
+  layout.append(master, detailHost);
+
+  if (!list.some(l => String(l.id) === String(state.selectedLandingId))) {
+    state.selectedLandingId = String(list[0].id);
+  }
+
+  const rowMap = new Map();
+
+  const moveSelected = (lid, delta) => {
+    if (state.reordering) return;
+    const nodes = [...masterList.children].filter(n => n.classList?.contains('sortable-item'));
+    const idx = nodes.findIndex(n => String(n.dataset?.landingId || '') === String(lid));
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= nodes.length) return;
+    const before = new Map(nodes.map(n => [n, n.getBoundingClientRect?.()]));
+    const refNode = nextIdx > idx ? (nodes[nextIdx].nextElementSibling || null) : nodes[nextIdx];
+    moveNodeBefore(masterList, nodes[idx], refNode);
+    animateFlip([...masterList.children].filter(n => n.classList?.contains('sortable-item')), before);
+    const orderedIDs = [...masterList.children].filter(n => n.classList?.contains('sortable-item')).map(n => String(n.dataset?.landingId || '')).filter(Boolean);
+    onCommitReorder?.(orderedIDs);
+    selectLanding(lid);
+  };
+
+  let stepButtons = null;
+  const syncStepButtons = () => {
+    if (!stepButtons) return;
+    const nodesNow = [...masterList.children].filter(n => n.classList?.contains('sortable-item'));
+    const curPos = nodesNow.findIndex(n => String(n.dataset?.landingId || '') === String(state.selectedLandingId));
+    stepButtons.up.disabled = nodesNow.length < 2 || curPos <= 0;
+    stepButtons.down.disabled = nodesNow.length < 2 || curPos < 0 || curPos >= nodesNow.length - 1;
+  };
+
+  const paintDetail = raw => {
+    const info = landingMetaContext(raw);
+    const l = info.l;
+    const card = el('section', 'split-detail-card');
+    card.setAttribute('aria-label', '落地节点详情：' + info.name);
+
+    const head = el('div', 'split-detail-head');
+    const lead = el('div', 'split-detail-lead');
+    const titleWrap = el('div', 'split-detail-title-wrap');
+    const badgeLine = el('div', 'row');
+    badgeLine.append(badge('#' + l.id), landingExitBadge(l));
+    if (info.hasLegacyInbound) badgeLine.append(badge('旧入站 :' + l.port, 'warning'));
+    titleWrap.append(el('h3', '', info.name), badgeLine);
+    lead.append(protoGlyph(info.protoCode, landingGlyphState(l), 'lg is-landing'), titleWrap);
+    const stepCtrls = el('div', 'reorder-arrows');
+    const upB = el('button', 'reorder-btn');
+    upB.type = 'button';
+    upB.append(icon('arrowUp'));
+    upB.title = '上移：' + info.name;
+    upB.setAttribute('aria-label', '上移：' + info.name);
+    upB.addEventListener('click', () => moveSelected(l.id, -1));
+    const dnB = el('button', 'reorder-btn');
+    dnB.type = 'button';
+    dnB.append(icon('arrowDown'));
+    dnB.title = '下移：' + info.name;
+    dnB.setAttribute('aria-label', '下移：' + info.name);
+    dnB.addEventListener('click', () => moveSelected(l.id, 1));
+    stepCtrls.append(upB, dnB);
+    stepButtons = { up: upB, down: dnB };
+    syncStepButtons();
+    head.append(lead, stepCtrls);
+
+    const dl = dataList([
+      ['远端协议', info.protoName],
+      ['远端地址', l.remote_enabled ? (info.remoteAddr || '未填写') : '尚未配置'],
+      ['SS 加密方式', l.remote_enabled && l.remote_type === 'ss' ? (info.r?.method || '') : ''],
+      ['SOCKS5 用户', l.remote_enabled && l.remote_type === 'socks' ? (info.r?.user || '') : ''],
+      ['兼容旧入站', info.hasLegacyInbound ? ('AnyTLS :' + l.port) : ''],
+      ['被引用代理', info.refs.length ? info.refs.join('、') : '暂未被代理服务引用'],
+    ], true);
+
+    const failoverBar = info.hasLegacyInbound ? el('div', 'failover-bar') : null;
+    if (failoverBar) failoverBar.hidden = true;
+    const entry = state.landings.get(l.id) || { root: card, id: l.id, raw: l, failoverBar, ctx };
+    if (failoverBar) {
+      entry.failoverBar = failoverBar;
+      renderFailoverBar(failoverBar, entry, l.failover_state);
+    }
+    card.append(head, dl);
+    if (failoverBar) card.append(failoverBar);
+    if (info.hasLegacyInbound && l.uri) card.append(el('pre', 'uri-box', l.uri));
+    card.append(
+      help('纯远端出站节点：可在「代理服务」新增或编辑任意 AnyTLS / Shadowsocks / SOCKS5 服务时选为主出口或故障转移节点。'),
+      buildLandingOps(l, ctx, entry)
+    );
+    detailHost.replaceChildren(card);
+  };
+
+  const selectLanding = id => {
+    state.selectedLandingId = String(id);
+    for (const [lid, item] of rowMap.entries()) {
+      const sel = lid === state.selectedLandingId;
+      item.row.classList.toggle('is-selected', sel);
+      item.btn.setAttribute('aria-current', sel ? 'true' : 'false');
+    }
+    const target = list.find(l => String(l.id) === state.selectedLandingId) || list[0];
+    if (target) paintDetail(target);
+  };
+
+  for (const raw of list) {
+    const info = landingMetaContext(raw);
+    const l = info.l;
+    const row = el('div', 'split-item sortable-item' + (l.remote_enabled ? '' : ' is-off'));
+    row.dataset.landingId = l.id;
+    const drag = createDragHandle(info.name);
+
+    const btn = el('button', 'split-item-btn');
+    btn.type = 'button';
+    const dotCls = l.failover_state?.all_down ? 'dot bad' : l.remote_enabled ? 'dot good' : 'dot';
+    const textWrap = el('span', 'split-item-text');
+    textWrap.append(
+      el('span', 'split-item-title', info.name),
+      el('span', 'split-item-sub', info.remoteAddr || ('#' + l.id + ' · 未配置远端'))
+    );
+    const compactBadge = (!l.remote_enabled || l.failover_state?.all_down || l.failover_state?.failed_over)
+      ? landingExitBadge(l)
+      : badge('#' + l.id);
+    btn.append(el('span', dotCls), protoGlyph(info.protoCode, landingGlyphState(l), 'sm is-landing'), textWrap, compactBadge);
+    btn.addEventListener('click', () => selectLanding(l.id));
+
+    row.append(drag.btn, btn, drag.hint);
+    masterList.append(row);
+
+    const entry = { root: row, id: l.id, raw: l, exitBadge: compactBadge, failoverBar: null, ctx };
+    state.landings.set(l.id, entry);
+    rowMap.set(l.id, { row, btn });
+  }
+
+  selectLanding(state.selectedLandingId);
+  return { root: layout, masterList, detailHost, selectLanding, syncStepButtons };
 }
 
 function confirmDeleteLanding(l) {
@@ -3766,6 +5629,7 @@ function confirmDeleteLanding(l) {
     onConfirm: async () => {
       const j = await post('landings/delete', { id: String(l.id) });
       invalidateDashboard();
+      state.nodesMutationGen++;
       state.landingList = state.landingList.filter(x => String(x.id) !== String(l.id));
       state.renderLandingsList?.();
       state.renderServicesList?.();
@@ -3976,7 +5840,7 @@ function openLandingModal(raw, ctx) {
     ssGrid,
     socksGrid,
     probeOut,
-    help('保存后，可在「代理服务」编辑任意 AnyTLS / Shadowsocks / SOCKS5 服务时选择此落地作为主出口或兜底出口；切换协议不会丢失另一套草稿。')
+    help('落地节点仅填写远端协议与节点信息；保存后，可在「代理服务」新增或编辑任意 AnyTLS / Shadowsocks / SOCKS5 服务时选择此落地作为主出口或故障转移节点；切换协议不会丢失另一套草稿。')
   );
 
   switchRemoteType(l.remote_type, false);
@@ -4520,7 +6384,7 @@ function bytes(v) {
   return (n / 1024 ** (i + 1)).toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
 }
 
-const hostUpgrade = 'curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh | bash -s -- --yes';
+const hostUpgrade = 'curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh | bash -s -- --latest --yes';
 
 function systemResources(info) {
   const body = el('div', 'stack');
@@ -5343,28 +7207,61 @@ async function pollUpgrade() {
       state.upgradeSeen = true;
       state.upgradeMessage = '升级进行中；面板重启后会自动重新连接';
     } else if (['success', 'failed'].includes(j.result) && (state.upgradeSeen || !state.upgradeBaseline || j.result !== state.upgradeBaseline.result || j.log !== state.upgradeBaseline.log)) {
-      state.upgrading = false;
-      state.upgradeSeen = false;
-      state.upgradeBaseline = null;
-      state.upgradeMessage = j.result === 'success' ? '升级成功，已重新连接面板' : '升级失败，请查看日志与回滚结果';
-      if (state.upgradeButton?.isConnected) state.upgradeButton.disabled = false;
-      toast(state.upgradeMessage);
-      if (j.result === 'success') {
-        invalidateDashboard();
+      if (j.result === 'failed') {
+        state.upgrading = false;
+        state.upgradeSeen = false;
+        state.upgradeBaseline = null;
+        state.upgradeMessage = '升级失败，请查看日志与回滚结果';
+        if (state.upgradeButton?.isConnected) state.upgradeButton.disabled = false;
+        toast(state.upgradeMessage);
+      } else {
+        // 先确认重启后的新版认证接口已就绪，再结束轮询，防止短暂离线或临时错误中断重连
         const a = await api('api/auth', { quiet: true, timeoutMs: 10000 });
+        state.upgrading = false;
+        state.upgradeSeen = false;
+        state.upgradeBaseline = null;
+        state.upgradeMessage = '升级成功，已重新连接面板';
+        if (state.upgradeButton?.isConnected) state.upgradeButton.disabled = false;
         if (!a.authed) { showLogin(true); return; }
-        $('#verTag').textContent = 'v' + String(a.version || '-').replace(/^v/, '');
+        invalidateDashboard();
+        const newVer = String(a.version || '-').replace(/^v/, '');
+        $('#verTag').textContent = 'v' + newVer;
         if (state.tab === 'system') {
-          const seq = state.seq;
-          const fresh = await api('api/system/info', { quiet: true, timeoutMs: 10000 });
-          if (seq === state.seq) {
-            const card = $('#sysResourcesCard');
-            if (card) {
-              const sub = card.querySelector('small');
-              if (sub) sub.textContent = fresh.version + ' · 升级后已重新连接';
-              const body = card.children[1];
-              if (body) body.replaceChildren(systemResources(fresh));
+          try {
+            const seq = state.seq;
+            const fresh = await api('api/system/info', { quiet: true, timeoutMs: 10000 });
+            if (seq === state.seq) {
+              const card = $('#sysResourcesCard');
+              if (card) {
+                const sub = card.querySelector('small');
+                if (sub) sub.textContent = fresh.version + ' · 升级后已重新连接';
+                const body = card.children[1];
+                if (body) body.replaceChildren(systemResources(fresh));
+              }
             }
+          } catch {}
+        }
+        // 有未保存草稿或打开的弹窗时绝不强行打断/丢弃用户编辑，改为顶部非阻塞横幅提示
+        if (dirtyForms() || busyForms() || modalEl()?.open || state.suspendedModal) {
+          showVersionBanner('面板已升级至 v' + newVer + '；检测到当前存在未保存修改或弹窗，请先保存后再点击刷新加载新版界面。', newVer);
+          toast('升级成功（v' + newVer + '），请保存当前修改后刷新页面');
+        } else {
+          toast(state.upgradeMessage);
+          const normVer = normalizePanelVer(newVer);
+          if (normVer && !writeVersionReloadCount(normVer, 1)) {
+            showVersionBanner('面板已升级至 v' + newVer + '；当前浏览器禁止存储状态，请手动刷新加载新版管理面板。', newVer);
+          } else {
+            showRestartOverlay(
+              '已升级至 v' + newVer + '，正在自动刷新加载新版管理面板…',
+              location.href,
+              2,
+              {
+                title: '升级完成，正在加载新版界面',
+                allowDefer: true,
+                onReload: () => triggerHardReload(newVer),
+                onDefer: () => showVersionBanner('面板已升级至 v' + newVer + '，请尽快刷新加载新版界面。', newVer),
+              }
+            );
           }
         }
       }
@@ -5639,7 +7536,7 @@ function makeCheckbox(labelText, checked = true, id = '') {
 function transferSectionLabel(key) {
   return ({
     services: '代理服务与节点',
-    landings: '落地服务与兜底',
+    landings: '落地节点',
     settings_basic: '面板基础与伪装设置',
     settings_access: '面板访问与账号凭证',
     notify: '消息提醒配置',
@@ -5703,8 +7600,18 @@ function buildTransferSelector(source, options = {}) {
 
     if (landings.length) {
       const selectedLd = new Set(sel.landing_ids);
+      const selectedSvc = new Set(sel.service_ids);
       const ldByID = new Map(landings.map(l => [String(l.id), l]));
       const missingRefs = [];
+      for (const s of services) {
+        if (!selectedSvc.has(String(s.id))) continue;
+        const refIDs = [s.landing_id, ...(Array.isArray(s.failover_ids) ? s.failover_ids : [])].map(x => String(x || '').trim()).filter(Boolean);
+        for (const rid of refIDs) {
+          if (rid !== 'direct' && ldByID.has(rid) && !selectedLd.has(rid)) {
+            missingRefs.push('代理「' + (s.name || s.id) + '」引用落地「' + (ldByID.get(rid).name || '#' + rid) + '」');
+          }
+        }
+      }
       for (const id of selectedLd) {
         const l = ldByID.get(id);
         const fids = Array.isArray(l?.failover_ids) ? l.failover_ids : [];
@@ -5717,7 +7624,7 @@ function buildTransferSelector(source, options = {}) {
       }
       if (missingRefs.length) {
         depHint.hidden = false;
-        depHint.textContent = (isImport ? '依赖提示：' : '兜底关联提示：') + missingRefs.join('；') + (isImport ? '（未勾选的兜底引用将在导入时自动跳过，或可一并勾选）' : '（建议一并勾选以保持完整主备关系）');
+        depHint.textContent = (isImport ? '依赖提示：' : '关联提示：') + missingRefs.join('；') + (isImport ? '（未勾选的落地引用将在导入时自动跳过或回退直连，或可一并勾选）' : '（建议一并勾选以保持完整出口与故障转移关系）');
       } else {
         depHint.hidden = true;
       }
@@ -5784,12 +7691,12 @@ function buildTransferSelector(source, options = {}) {
   }
   if (hasLandings) {
     ldMeta = makeGroup(
-      'landings', '落地服务与兜底', '', '',
+      'landings', '落地节点', '', '',
       landings.map(l => {
-        const remote = l.remote_enabled ? ((l.remote_type === 'socks' ? 'SOCKS5' : 'SS') + (l.remote_addr ? ' ' + l.remote_addr : '')) : 'direct';
-        const fcnt = Array.isArray(l.failover_ids) ? l.failover_ids.length : 0;
-        const sub = '#' + l.id + ' · :' + (l.port || '—') + ' · ' + (l.enabled ? '入站开启' : '纯备用') + ' · ' + remote + (fcnt ? ' · ' + fcnt + ' 兜底' : '');
-        return { id: String(l.id), title: l.name || ('落地 #' + l.id), sub };
+        const remote = l.remote_enabled ? ((l.remote_type === 'socks' ? 'SOCKS5' : 'SS') + (l.remote_addr ? ' ' + l.remote_addr : '')) : '未配置远端';
+        const parts = ['#' + l.id, remote];
+        if (l.enabled && l.port) parts.push(':' + l.port + ' 入站');
+        return { id: String(l.id), title: l.name || ('落地 #' + l.id), sub: parts.join(' · ') };
       }),
       landingBoxes
     );
@@ -6347,7 +8254,7 @@ document.addEventListener('keydown', e => {
 });
 
 window.addEventListener('beforeunload', e => {
-  if (!state.modalLocked && (dirtyForms() || busyForms())) { e.preventDefault(); e.returnValue = ''; }
+  if (!state.bypassUnloadPrompt && (dirtyForms() || busyForms())) { e.preventDefault(); e.returnValue = ''; }
 });
 window.addEventListener('error', e => toast('页面错误：' + e.message));
 
