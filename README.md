@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.10.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.11.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.10.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.10.0` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.11.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.11.0` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.10.0
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.11.0
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.10.0
+  | bash -s -- --docker --yes --ver v1.11.0
 
 # 查询并升级至最新稳定版（含同版本修复重装）
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
@@ -159,6 +159,7 @@ systemctl disable --now ansgo-autoupgrade.timer
 | 重置某条落地凭证 | `ansgo-admin regen-landing <ID>` |
 | 查看证书 / 续期 / 签发 | `ansgo-admin cert status` / `ansgo-admin cert renew` / `ansgo-admin cert issue` |
 | 重载证书 | `ansgo-cert-reload` |
+| 查看或放行防火墙端口 | `ansgo-admin firewall status` / `ansgo-admin firewall allow <PORT> [tcp\|udp\|both]` |
 | 清理空间 | `ansgo-admin prune --yes` |
 | 创建日常备份 | `ansgo-admin backup` |
 | 恢复日常备份 | `ansgo-admin restore /etc/ansgo-backup/<CATEGORY>-<TIMESTAMP>.tar.gz` |
@@ -201,7 +202,8 @@ systemctl disable --now ansgo-autoupgrade.timer
 
 ## ✨ 核心特性
 
-- Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 按需启用，并支持**同协议或不同协议配置多个独立端口实例**（独立凭证、独立 URI 与二维码、跨进程全局端口冲突校验）；未使用的协议不占端口与常驻内存，安装时显式指定服务参数或 `--services` 会自动启用并启动。
+- Shadowsocks-2022、AnyTLS、SOCKS5 和 NaiveProxy 按需启用，支持**同协议多端口实例**与**全量服务（含默认槽位）彻底删除清理**（同步清理对应密钥，空列表安全运行）；未使用的协议不占端口与常驻内存，安装时显式指定服务参数或 `--services` 会自动启用并启动。
+- **裸金属防火墙管理与自动放行**：支持自动识别 `ufw`、`firewalld`、`nftables` 与 `iptables`，修改面板/代理/落地端口、启停或导入配置后自动放行新端口（可选自动回收旧端口）；内置防火墙状态页对比系统规则、端口监听与 ANS-GO 所需端口，支持手动放行/删除规则，强制保护 SSH 与面板端口且永不写入 `DROP`/`REJECT` 规则（Docker 形态提供宿主对账与放行命令）。
 - 多落地服务支持**一步创建**与 `ss://` / `socks5://` URI 一键导入，为 SS 与 SOCKS5 分别保存远端草稿；故障转移简化为按优先级直接选择其他落地节点（或 `direct` 本机直连），支持多跳、互备与纯备用落地（入站关闭）的**零重启故障自动转移**，存量部署一键升级时会自动将历史内联备节点拆分为独立备用落地服务。
 - **主备全链路运行检测**：节点信息页与落地服务页一键并发检测本机入站、主节点与全部备用节点（含 RFC 1928/1929 SOCKS5 协议级鉴权与代理连通性探测），并支持保存前草稿预试测。
 - 后台内置**消息提醒**（支持 Telegram Bot 与邮箱 SMTP），实时推送落地故障转移/恢复、核心服务异常、证书临期、登录锁定与系统升级结果。
@@ -262,13 +264,13 @@ systemctl disable --now ansgo-autoupgrade.timer
 </details>
 
 <details>
-<summary>面板功能导览（v1.10.0 精简为 3 页一体化工作台）</summary>
+<summary>面板功能导览（3 页标签工作台 + 弹窗交互）</summary>
 
 | 页面 | 用途 |
 |---|---|
-| 节点与服务 | 顶部运行概况（内存/负载/TCP/节点与证书健康）+ 代理服务与多落地同卡完成查看连接参数、复制 URI/二维码、主备全链路健康检测、日志直达与原地参数/凭证编辑，支持单事务保存与同协议多端口实例。 |
-| 面板与证书 | 集中管理面板端口（全站唯一入口）、URL 路径、管理员账号安全、面板启停与 SSH 恢复命令、公网入口 IP（自动检测防覆盖）、伪装站及 TLS 证书全流程（ACME Dynu / 手动证书 / Docker 同步脚本）。 |
-| 系统维护 | 汇总物理资源与 cgroup 上限、版本检查与一键升级、自动升级与备份保留策略、一键空间清理、消息提醒（Telegram / SMTP 与历史记录）、配置与节点导入导出（含具体变更影响明细），以及按进程查看最近 200 行运行日志。 |
+| 节点与服务 | 顶部紧凑运行概况 + 页内「代理服务」「落地服务」标签切换；高密度表格一目了然呈现协议、端口、运行/监听/防火墙状态，并通过独立弹窗完成节点详情与二维码查看、主备全链路健康诊断、新增/编辑配置与彻底删除清理。 |
+| 面板与证书 | 页内划分为「访问与安全」「网络与伪装」「TLS 证书」三组独立标签页，不再长页堆叠；集中管理面板端口（修改自动同步防火墙）、URL 路径、管理员与锁定策略、公网入口 IP、伪装站及 ACME/手动证书（Docker 同步脚本弹窗查看）。 |
+| 系统维护 | 页内划分为「概览与升级」「防火墙管理」「消息提醒」「迁移与恢复」「运行日志」五组独立标签页；集中查看系统资源与一键升级、核对并管理防火墙放行规则、配置 Telegram/SMTP 提醒、执行配置导入导出及按进程查看日志。 |
 
 </details>
 
@@ -409,6 +411,21 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.11.0
+
+- **代理服务全量支持删除并清理（含默认 4 协议槽位）**：
+  - 解除默认槽位（`anytls` / `naive` / `ss` / `socks`）仅允许停用、不可删除的限制，支持在面板一键「删除并停用」并同步清理 `secrets.env` 中对应的历史密钥；删除后需要时可通过「+ 新增代理服务」随时重新创建。
+  - 修复全部代理服务清空为空列表（`services: []`）时的 JSON 序列化与 `ansgo-genconf` 兼容性，确保无代理服务时仅保留面板与 `:443` 伪装站正常运行。
+- **裸金属防火墙自动放行与可视化防火墙管理**：
+  - 新增 `deploy/panel/firewall.go` 与 `/api/firewall*` 系列接口，自动适配 `ufw`、`firewalld`、`nftables`、`iptables`/`ip6tables` 及无防火墙环境；在裸金属部署下修改代理/落地/面板端口、新建/启停/删除服务或导入配置时，默认自动同步放行新端口（并支持开启“自动清理已移除/旧端口”）。
+  - 面板「系统维护 → 防火墙管理」直观展示当前防火墙后端、系统已放行规则列表、ANS-GO 所需端口与真实监听/放行对账状态，支持一键同步全部必需端口、手动新增/删除规则与弹窗查看原始规则集；全程强制保护 SSH（自动解析 `sshd_config`）与面板端口，严禁添加 `DROP`/`REJECT` 规则防止锁死服务器；Docker 形态自动切换为宿主对账与放行命令指引。
+  - 同步升级 `ansgo-admin firewall` 离线命令，兼容 `ufw`/`firewalld`/`nft`/`iptables` 并支持 `[tcp|udp|both]` 协议参数；健康检测新增端口防火墙状态巡检。
+- **面板界面深度重构：页内选项卡 + 原生弹窗交互**：
+  - 彻底告别长页面纵向堆叠，三大页面全部升级为真正的 ARIA 页内水平选项卡（「节点与服务」分代理/落地；「面板与证书」分访问安全/网络伪装/TLS 证书；「系统维护」分概览升级/防火墙管理/消息提醒/迁移恢复/运行日志）。
+  - 代理服务与落地服务改用高密度响应式清单，将「新增/编辑」「查看连接参数与二维码」「主备全链路健康诊断」「删除确认」「防火墙规则操作」「提醒历史」「Docker 证书同步脚本」全部迁移至原生 `<dialog>` 模态弹窗，并优化移动端体验与暗/亮主题对比度。
+
+详见 [v1.11.0 release notes](docs/release-v1.11.0.md)。
 
 ### v1.10.0
 

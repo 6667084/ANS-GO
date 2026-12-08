@@ -742,23 +742,63 @@ PYPORT
 }
 
 cmd_firewall(){
-  local act="${1:-list}"
+  local act="${1:-list}" ufw_out=""
   case "$act" in
-    list) nft list ruleset 2>/dev/null | sed 's/^/  /' || warn "nft 无规则或未安装（policy=accept 全放行）";;
+    list)
+      if command -v ufw >/dev/null 2>&1; then
+        ufw_out=$(ufw status verbose 2>/dev/null || true)
+      fi
+      if [[ "$ufw_out" =~ [Ss]tatus:[[:space:]]*active ]]; then
+        printf '%s\n' "$ufw_out" | sed 's/^/  /'
+      elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        firewall-cmd --list-all 2>/dev/null | sed 's/^/  /'
+      elif command -v nft >/dev/null 2>&1 && [ -n "$(nft list ruleset 2>/dev/null)" ]; then
+        nft list ruleset 2>/dev/null | sed 's/^/  /'
+      elif command -v iptables >/dev/null 2>&1; then
+        iptables -S INPUT 2>/dev/null | sed 's/^/  /'
+      else
+        warn "未检测到启用中的防火墙（默认全放行）"
+      fi;;
     open)
-      [ -z "${2:-}" ] && { err "用法: $(admin_cmd_hint "firewall open PORT")"; return 1; }
+      [ -z "${2:-}" ] && { err "用法: $(admin_cmd_hint "firewall open PORT [tcp|udp|both]")"; return 1; }
       if ! [[ "$2" =~ ^[0-9]+$ ]] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
         err "端口必须为 1-65535 的整数"; return 1
       fi
-      nft add rule inet filter input tcp dport "$2" accept 2>/dev/null || warn "无 inet filter 表，跳过（policy=accept 已放行）"
-      ok "放行 $2";;
+      local proto="${3:-tcp}"
+      if [ "$proto" != "tcp" ] && [ "$proto" != "udp" ] && [ "$proto" != "both" ]; then
+        err "协议必须为 tcp、udp 或 both"; return 1
+      fi
+      local protos=("$proto")
+      [ "$proto" = "both" ] && protos=(tcp udp)
+      if command -v ufw >/dev/null 2>&1; then
+        ufw_out=$(ufw status 2>/dev/null || true)
+      fi
+      if [[ "$ufw_out" =~ [Ss]tatus:[[:space:]]*active ]]; then
+        for pr in "${protos[@]}"; do ufw allow "$2/$pr" comment ansgo >/dev/null 2>&1 || true; done
+      elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+        for pr in "${protos[@]}"; do
+          firewall-cmd --add-port="$2/$pr" >/dev/null 2>&1 || true
+          firewall-cmd --permanent --add-port="$2/$pr" >/dev/null 2>&1 || true
+        done
+      elif command -v nft >/dev/null 2>&1; then
+        for pr in "${protos[@]}"; do
+          nft add rule inet filter input "$pr" dport "$2" accept comment ansgo 2>/dev/null || warn "无 inet filter 表，跳过 $2/$pr（policy=accept 已放行）"
+        done
+      elif command -v iptables >/dev/null 2>&1; then
+        for pr in "${protos[@]}"; do
+          iptables -C INPUT -p "$pr" --dport "$2" -j ACCEPT 2>/dev/null || iptables -I INPUT 1 -p "$pr" --dport "$2" -j ACCEPT 2>/dev/null || true
+        done
+      else
+        warn "未检测到防火墙工具，跳过（默认全放行）"
+      fi
+      ok "放行 $2 ($proto)";;
     close)
       [ -z "${2:-}" ] && { err "用法: $(admin_cmd_hint "firewall close PORT")"; return 1; }
       if ! [[ "$2" =~ ^[0-9]+$ ]] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
         err "端口必须为 1-65535 的整数"; return 1
       fi
-      warn "按 AGENTS 约定不添加 drop 规则以免锁死 SSH；如确需关闭端口请改服务端口或停服务。";;
-    *) err "用法: $(admin_cmd_hint "firewall [list|open PORT|close PORT]")"; return 1;;
+      warn "按安全约定不添加 drop 规则以免锁死 SSH；如需移除放行规则请在面板「系统维护 → 防火墙管理」操作，或改服务端口/停服务。";;
+    *) err "用法: $(admin_cmd_hint "firewall [list|open PORT [tcp|udp|both]|close PORT]")"; return 1;;
   esac
 }
 
@@ -966,7 +1006,7 @@ case "$cmd" in
   panel-pass) cmd_panel_pass;;
   panel-path) cmd_panel_path;;
   panel-port) cmd_panel_port "${1:-}";;
-  firewall) cmd_firewall "${1:-list}" "${2:-}";;
+  firewall) cmd_firewall "${1:-list}" "${2:-}" "${3:-}";;
   backup) do_backup;;
   prune) cmd_prune "${1:-}";;
   upgrade) /usr/local/bin/ansgo-upgrade "$@";;

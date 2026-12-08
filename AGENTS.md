@@ -12,7 +12,7 @@
 | 项目名称 | **ANS-GO**（低配 VPS 多协议代理与 Go Web 管理面板） |
 | 仓库与分支 | `https://github.com/6667084/ANS-GO`（公开仓库，默认分支 `main`） |
 | 容器镜像 | `ghcr.io/6667084/ansgo`（多架构 `linux/amd64` + `linux/arm64`，tag `:latest` 与 `:vX.Y.Z`） |
-| 当前已发布版本 | **v1.10.0**（Release 含 6 项二进制资产 + `SHA256SUMS`，共 7 个文件；双架构镜像齐全） |
+| 当前已发布版本 | **v1.11.0**（Release 含 6 项二进制资产 + `SHA256SUMS`，共 7 个文件；双架构镜像齐全） |
 | 运行与构建基线 | `Go 1.27.4`（Docker / CI 使用 `golang:1.27-alpine`，`CGO_ENABLED=0`，`modernc.org/sqlite v1.63.0`，`golang.org/x/crypto v0.59.0`）、`sing-box 1.14.6`、`caddy-naive`（复用 `v1.5.16` 预编译二进制）、Debian `bookworm-slim`、`acme.sh` |
 | 技术栈 | Go（纯静态 `CGO_ENABLED=0`，`//go:embed` 单文件原生 HTML/JS 前端）、Python 3（配置生成与迁移）、Bash（安装/升级/离线运维）、systemd、Docker Compose v2 |
 | 沟通语言 | 默认简体中文；代码标识、路径与命令保持英文 |
@@ -31,7 +31,8 @@
   - `ansgo-panel`：Go Web 管理面板（配置 `/etc/ansgo/panel.json`，密钥 `/etc/ansgo/secrets.env`，会话/登录锁定 SQLite `/etc/ansgo/sessions.db`，启用 WAL + 按需 gzip 压缩）；前端默认采用跟随系统主题（`system` / `light` / `dark` 三态循环，实时监听系统外观变化）。
   - `sing-box`（`1.14.6`）：承载多端口 Shadowsocks-2022、AnyTLS、SOCKS5（强制鉴权）及 `landings[]` 多落地入站/出站；无任何启用入站时不运行；出站统一配置 `connect_timeout: 5s` 与 TCP keepalive。
   - `caddy`（`klzgrad/forwardproxy` naive 分支）：承载 `:80` 跳转、`:443` 伪装反代（`--no-caddy` 时关闭）及多个独立端口的 NaiveProxy 实例。`Caddyfile` 始终启用 `admin off` 与 `auto_https off`，变更或续期必须 `restart` 而非 `reload`；NaiveProxy 站点块必须用 `route {}` 包裹确保 `forward_proxy` 排在 `reverse_proxy` 之前。
-- **多端口代理服务模型（`services_schema: 1`）**：`panel.json` 的 `services[]`（上限 64 条）与 `service_next_id` 支持同协议或不同协议配置多个独立端口实例；4 个默认槽位沿用固定 ID（`anytls`/`naive`/`ss`/`socks`）与原有密钥名以保持完全向后兼容，新增实例使用递增数字 ID 与 `SVC_<id>_*` 密钥，顶层 `ss_port`/`svc_ss_enabled` 等字段双向镜像同步；API 路由为 `GET/POST /api/services`、`/api/services/{update,delete,regen}`，`POST /api/health` 与 `POST /api/service` 支持 `target: "svc-<id>"`。
+- **多端口代理服务模型（`services_schema: 1`）**：`panel.json` 的 `services[]`（上限 64 条，空数组显式序列化为 `[]` 不省略）与 `service_next_id` 支持同协议或不同协议配置多个独立端口实例；4 个默认槽位沿用固定 ID（`anytls`/`naive`/`ss`/`socks`）与原有密钥名以保持向后兼容，新增实例使用递增数字 ID 与 `SVC_<id>_*` 密钥，顶层 `ss_port`/`svc_ss_enabled` 等字段双向镜像同步；全部代理服务（含默认 4 槽位）均支持经 `POST /api/services/delete` 彻底删除并同步清理对应 `secrets.env` 密钥；API 路由为 `GET/POST /api/services`、`/api/services/{update,delete,regen}`，`POST /api/health` 与 `POST /api/service` 支持 `target: "svc-<id>"`。
+- **裸金属防火墙管理与自动同步（`deploy/panel/firewall.go`）**：自动识别 `ufw`、`firewalld`、`nftables`、`iptables`/`ip6tables` 与 `none`（Docker 形态切换为只读对账与宿主机放行命令）；仅操作 `ALLOW`/`ACCEPT` 放行规则（严禁写入 `DROP`/`REJECT` 或修改默认策略），并强制保护 SSH（自动解析 `sshd_config`）与当前 `panel_port`。默认开启 `firewall_auto_sync`（变更端口、启停/新增/删除代理或落地服务、配置导入时自动放行新端口），可选开启 `firewall_auto_cleanup` 回收旧端口；路由为 `GET /api/firewall`、`POST /api/firewall/{sync,rule,settings}`，`POST /api/health` 同步核验端口防火墙放行状态。
 - **证书模式（二选一）**：`panel.json` 的 `cert_mode` 控制 `acme`（acme.sh + Dynu DNS-01，仅使用 Dynu API Key `dns_dynukey.sh`，已清理历史 OAuth2 备用认证，写入 `/etc/ssl/ansgo/`）或 `manual`（引用用户已有证书；Docker manual 经宿主机同步到 `/etc/ansgo-docker/manual-certs` 只读挂载至容器 `/host/manual-certs`，由 `ansgo-sync-manual-cert` 校验并原子复制到 `/etc/ssl/ansgo/`）。Docker 已有部署遇证书过期或 ACME 暂失败时记录 `EXPIRED` 状态并降级启动以防重启死循环，首次安装仍严格拒绝无效/过期证书。
 
 ### 2.3 多落地双草稿模型（`landings_schema: 3`）、一步创建与全链路检测
@@ -62,8 +63,8 @@
 | `deploy/ansgo-landing.sh` | 独立 Shadowsocks 落地机安装脚本 |
 | `deploy/ansgo-panel.service`、`deploy/systemd/` | `ansgo-panel`、`caddy`、`sing-box` 及 `ansgo-autoupgrade.{service,timer}` unit 文件 |
 | `deploy/Dockerfile.allinone`、`deploy/docker-compose.yml`、`deploy/docker/entrypoint.sh` | Docker 一体化镜像、编排模板与容器启动入口 |
-| `deploy/panel/` | Go 面板源码（`main.go`、`handlers.go`、`services.go`、`landings.go`、`failover.go`、`notify.go`、`transfer.go`、`runtime.go`、`system.go`、`crypto.go` 及单元测试） |
-| `deploy/panel/web/index.html` | 单文件嵌入式前端（`//go:embed`，**修改后必须重新编译 Go 二进制 + 浏览器硬刷新**） |
+| `deploy/panel/` | Go 面板源码（`main.go`、`handlers.go`、`services.go`、`landings.go`、`failover.go`、`firewall.go`、`notify.go`、`transfer.go`、`runtime.go`、`system.go`、`crypto.go` 及单元测试） |
+| `deploy/panel/web/index.html` | 单文件嵌入式前端（`//go:embed`，3 页 ARIA 选项卡 + 原生 `<dialog>` 弹窗工作台；**修改后必须重新编译 Go 二进制 + 浏览器硬刷新**） |
 | `scripts/` | 9 套自动化回归测试（Bash / Python / Node 前端 UI 测试） |
 | `.github/workflows/docker-publish.yml` | CI 门禁与发版流水线（测试 → 双架构镜像 → 6 项二进制资产 + `SHA256SUMS`） |
 | `docs/` | 各版本 Release Notes 与可选运维指南（如 [`docs/ssh-hardening.md`](./docs/ssh-hardening.md)） |
@@ -109,7 +110,7 @@ node scripts/panel-ui-fixture.mjs
 
 # 4. 静态交叉编译验证（与 CI 一致）
 cd deploy/panel && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-  go build -trimpath -ldflags "-s -w -X main.version=1.10.0" -o /tmp/ansgo-panel-linux-amd64 .
+  go build -trimpath -ldflags "-s -w -X main.version=1.11.0" -o /tmp/ansgo-panel-linux-amd64 .
 ```
 
 **标准发版流程**：更新版本号与 `docs/release-vX.Y.Z.md` → 全量测试通过 → 提交并推送 `main` → `git tag vX.Y.Z && git push origin vX.Y.Z` → 等待 `.github/workflows/docker-publish.yml` 全绿（CI 创建 Release 时自动读取 `docs/release-vX.Y.Z.md`）→ 核验产物齐全：

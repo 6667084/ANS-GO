@@ -14,7 +14,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     { id: '2', name: '备用线路', enabled: false, port: 23462, has_keys: true, password, uuid: 'fake-uuid-2', remote_enabled: false, remote_type: 'socks', failover_ids: [], failover_id: '', remote_ss: {}, remote_socks: {}, remote_via: 'direct' },
   ];
   const data = {
-    auth: { authed: true, user: 'admin', version: '1.10.0-dev' },
+    auth: { authed: true, user: 'admin', version: '1.11.0-dev' },
     dashboard: {
       deploy_mode: docker ? 'docker' : 'metal',
       services: { anytls: 'active', naive: 'active', ss: 'active', socks: 'inactive', panel: 'active', caddy: 'active', 'sing-box': 'active' },
@@ -34,7 +34,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     'cert/config': { mode: certMode, docker_mode: docker, domain, fullchain: '/etc/ssl/ansgo/fullchain.pem', privkey: '/etc/ssl/ansgo/privkey.pem', host_fullchain: '/etc/letsencrypt/live/your-domain.com/fullchain.pem', host_privkey: '/etc/letsencrypt/live/your-domain.com/privkey.pem', runtime_fullchain: '/etc/ssl/ansgo/fullchain.pem', runtime_privkey: '/etc/ssl/ansgo/privkey.pem', cert_info: cert, dynu: { has_api_key: dynu === 'apikey' }, acme_email: 'admin@your-domain.com' },
     'detect-public-ip': { ok: true, ip, source: 'fixture' },
     logs: { logs: 'Oct 24 12:00:01 ansgo-panel: 面板已启动（本地假数据）\nOct 24 12:00:02 sing-box: AnyTLS inbound ready\nOct 24 12:00:03 caddy: TLS certificate loaded' },
-    'system/info': { version: 'v1.10.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
+    'system/info': { version: 'v1.11.0-dev', deploy_mode: docker ? 'docker' : 'metal', arch: 'amd64', auto_upgrade: false, auto_upgrade_supported: !docker, upgrade_supported: !docker, mem_total_kb: 262144, disk: { total: 4 * 1024 ** 3, used: 1.2 * 1024 ** 3, avail: 2.8 * 1024 ** 3 }, usage: { backups_bytes: 42 * 1024 ** 2, backups_count: 5, journal_bytes: 8 * 1024 ** 2, logs_bytes: 128 * 1024, probe_tmp_bytes: 0 }, limits: { panel_mem_max: '64M', singbox_mem_max: '96M', caddy_mem_max: '80M' } },
     'system/upgrade-status': { running: false, result: '', log: '' },
     notify: {
       configured: true, enabled: true, on_failover: true, on_service: true, on_cert_expiry: true, on_login_lock: true, on_upgrade: true, cert_days_warn: 14,
@@ -44,7 +44,110 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
     },
   };
   let nextId = 3, nextSvcId = 1, upgradeStep = -1;
+  const activeDefaults = new Set(['anytls', 'naive', 'ss', 'socks']);
   const extraServices = [];
+  const fwState = {
+    auto_sync: true,
+    auto_cleanup: true,
+    rules: [
+      { id: 'ufw:1', port: '22', port_start: 22, port_end: 22, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'OpenSSH', managed: false, protected: true, raw: '[ 1] 22/tcp ALLOW IN Anywhere # OpenSSH' },
+      { id: 'ufw:2', port: '23456', port_start: 23456, port_end: 23456, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: true, raw: '[ 2] 23456/tcp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:3', port: '80', port_start: 80, port_end: 80, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[ 3] 80/tcp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:4', port: '443', port_start: 443, port_end: 443, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[ 4] 443/tcp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:5', port: '443', port_start: 443, port_end: 443, proto: 'udp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[ 5] 443/udp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:6', port: '23458', port_start: 23458, port_end: 23458, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[ 6] 23458/tcp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:7', port: '23457', port_start: 23457, port_end: 23457, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[ 7] 23457/tcp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:8', port: '23460', port_start: 23460, port_end: 23460, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[ 8] 23460/tcp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:9', port: '23460', port_start: 23460, port_end: 23460, proto: 'udp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[ 9] 23460/udp ALLOW IN Anywhere # ansgo' },
+      { id: 'ufw:10', port: '23461', port_start: 23461, port_end: 23461, proto: 'tcp', action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment: 'ansgo', managed: true, protected: false, raw: '[10] 23461/tcp ALLOW IN Anywhere # ansgo' },
+    ],
+  };
+  let nextFWRule = 11;
+  function buildFirewallSnap() {
+    const reqs = [];
+    const addReq = (id, kind, name, port, protocols) => {
+      if (!port) return;
+      const missing = [];
+      let allowedCnt = 0;
+      for (const pr of protocols) {
+        const hit = fwState.rules.some(r => r.action === 'allow' && r.port_start === port && (r.proto === pr || r.proto === 'any'));
+        if (hit) allowedCnt++;
+        else missing.push(pr);
+      }
+      reqs.push({
+        id, kind, name, port, protocols,
+        tcp_listening: true,
+        udp_listening: protocols.includes('udp'),
+        firewall_allowed: docker ? 'unknown' : (allowedCnt === protocols.length ? 'yes' : allowedCnt > 0 ? 'partial' : 'no'),
+        missing_protocols: docker ? [] : missing,
+      });
+    };
+    addReq('panel', 'panel', '管理面板', Number(data.settings.panel_port), ['tcp']);
+    if (data.settings.caddy_enable === 'true') {
+      addReq('caddy-80', 'caddy', 'HTTP 跳转 (:80)', 80, ['tcp']);
+      addReq('caddy-443', 'caddy', 'HTTPS 伪装站 (:443)', 443, ['tcp', 'udp']);
+    }
+    for (const s of data.dashboard.service_items || []) {
+      if (!s.enabled) continue;
+      const protos = (s.type === 'ss' || s.type === 'naive' || s.type === 'socks') ? ['tcp', 'udp'] : ['tcp'];
+      addReq('svc-' + s.id, 'service', s.name, Number(s.port), protos);
+    }
+    for (const l of landings) {
+      if (!l.enabled) continue;
+      addReq('landing-' + l.id, 'landing', '落地 · ' + l.name, Number(l.port), ['tcp']);
+    }
+    const protectedPorts = [22, Number(data.settings.panel_port)].filter(Boolean);
+    for (const r of fwState.rules) r.protected = protectedPorts.includes(r.port_start);
+    if (docker) {
+      return {
+        ok: true, deploy_mode: 'docker', supported: false, backend: 'docker-host', backend_name: 'Docker 宿主机网络',
+        active: false, enforcing: false, default_policy: 'unknown', auto_sync: false, auto_cleanup: false,
+        protected_ports: protectedPorts, required_ports: reqs, rules: [], missing_count: 0,
+        summary: 'Docker 容器使用 host 网络，防火墙由宿主机管理；下方展示容器内实时端口监听状态与宿主机放行命令。',
+        hint: '请在宿主机 SSH 检查 UFW / firewalld / nftables 及云服务商安全组是否已放行下方所需端口。',
+        host_commands: [
+          { tool: 'ufw', label: 'UFW（Ubuntu / Debian）', commands: reqs.flatMap(q => q.protocols.map(p => `ufw allow ${q.port}/${p} comment ansgo`)).join('\n') },
+          { tool: 'firewalld', label: 'firewalld（CentOS / Rocky / Alma）', commands: reqs.flatMap(q => q.protocols.map(p => `firewall-cmd --permanent --add-port=${q.port}/${p}`)).concat(['firewall-cmd --reload']).join('\n') },
+          { tool: 'nftables', label: 'nftables（Debian / 通用）', commands: reqs.flatMap(q => q.protocols.map(p => `nft add rule inet filter input ${p} dport ${q.port} accept comment ansgo`)).join('\n') },
+        ],
+      };
+    }
+    const missingCount = reqs.filter(q => q.firewall_allowed === 'no' || q.firewall_allowed === 'partial').length;
+    const rawRuleset = 'Status: active\nDefault: deny (incoming), allow (outgoing)\n\n' + fwState.rules.map(r => r.raw).join('\n');
+    return {
+      ok: true, deploy_mode: 'metal', supported: true, backend: 'ufw', backend_name: 'UFW',
+      active: true, enforcing: true, default_policy: 'deny', auto_sync: fwState.auto_sync, auto_cleanup: fwState.auto_cleanup,
+      protected_ports: protectedPorts, required_ports: reqs, rules: fwState.rules, raw_ruleset: rawRuleset, missing_count: missingCount,
+      summary: missingCount > 0 ? `UFW 运行中（默认拒绝入站）；${missingCount}/${reqs.length} 个所需端口未放行，建议点击「一键同步」` : `UFW 运行中（默认拒绝入站）；${reqs.length}/${reqs.length} 个所需端口均已放行`,
+      hint: '若本机防火墙已放行或未启用但外部仍无法连接，请检查云服务商控制台的安全组 / 外部防火墙。',
+    };
+  }
+  function fwAllow(port, proto, comment = 'ansgo') {
+    const protos = proto === 'both' ? ['tcp', 'udp'] : [proto];
+    const added = [];
+    for (const pr of protos) {
+      if (fwState.rules.some(r => r.action === 'allow' && r.port_start === port && (r.proto === pr || r.proto === 'any'))) continue;
+      const n = nextFWRule++;
+      fwState.rules.push({
+        id: 'ufw:' + n, port: String(port), port_start: port, port_end: port, proto: pr,
+        action: 'allow', direction: 'in', source: 'Anywhere', ipv6: false, comment,
+        managed: comment.toLowerCase().includes('ansgo'), protected: port === 22 || port === Number(data.settings.panel_port),
+        raw: `[${n}] ${port}/${pr} ALLOW IN Anywhere${comment ? ' # ' + comment : ''}`,
+      });
+      added.push(`${port}/${pr}`);
+    }
+    return added;
+  }
+  function fwRemove(port, proto) {
+    const protos = proto === 'both' ? ['tcp', 'udp'] : [proto];
+    const removed = [];
+    for (const pr of protos) {
+      const before = fwState.rules.length;
+      fwState.rules = fwState.rules.filter(r => !(r.action === 'allow' && r.port_start === port && (r.proto === pr || r.proto === 'any')));
+      if (fwState.rules.length < before) removed.push(`${port}/${pr}`);
+    }
+    return removed;
+  }
   function syncNodes() {
     for (const key of ['ss', 'anytls', 'socks', 'naive']) {
       const n = data.node[key], host = key === 'naive' ? domain : ip;
@@ -55,10 +158,11 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       else if (key === 'anytls') n.uri = `anytls://${secret}@${host}:${n.port}/?sni=${domain}#Demo-AT`;
       else n.uri = `${key === 'socks' ? 'socks5' : 'naive+https'}://${user}:${secret}@${host}:${n.port}#Demo-${key === 'socks' ? 'SK' : 'NV'}`;
     }
-    const defaultOrder = [['anytls', 'AnyTLS'], ['naive', 'NaiveProxy'], ['ss', 'Shadowsocks'], ['socks', 'SOCKS5']];
+    const defaultOrder = [['anytls', 'AnyTLS'], ['naive', 'NaiveProxy'], ['ss', 'Shadowsocks'], ['socks', 'SOCKS5']].filter(([key]) => activeDefaults.has(key));
+    data.dashboard.services_schema = 1;
     data.dashboard.service_items = [
       ...defaultOrder.map(([key, name]) => ({
-        id: key, type: key, name, enabled: !!data.dashboard.svc_enabled[key],
+        id: key, type: key, name: data.node[key].name || name, enabled: !!data.dashboard.svc_enabled[key],
         active: data.dashboard.services[key] || 'inactive', port: data.dashboard.ports[key],
         unit: key === 'naive' ? 'caddy' : 'sing-box', is_default: true,
       })),
@@ -77,8 +181,9 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       else if (s.type === 'anytls') s.uri = `anytls://${secret}@${host}:${s.port}/?sni=${domain}#Demo-AT-${encodeURIComponent(s.name)}`;
       else s.uri = `${s.type === 'socks' ? 'socks5' : 'naive+https'}://${user}:${secret}@${host}:${s.port}#Demo-${s.type === 'socks' ? 'SK' : 'NV'}-${encodeURIComponent(s.name)}`;
     }
+    data.node.services_schema = 1;
     data.node.services = [
-      ...defaultOrder.map(([key, name]) => ({ ...data.node[key], id: key, type: key, name, is_default: true })),
+      ...defaultOrder.map(([key, name]) => ({ ...data.node[key], id: key, type: key, name: data.node[key].name || name, is_default: true })),
       ...extraServices.map(s => ({ ...s, is_default: false })),
     ];
     for (const l of landings) {
@@ -105,6 +210,9 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
         upgradeStep++;
         data[key] = { running: upgradeStep < 3, result: upgradeStep < 3 ? '' : 'success', log: '[fixture] 下载与校验完成\n[fixture] 备份完成\n' + (upgradeStep < 3 ? '正在重新启动面板…' : '升级成功，面板已恢复') };
       }
+      if (key === 'firewall') {
+        return response(buildFirewallSnap());
+      }
       if (key === 'config/overview') {
         const svcs = (data.node.services || []).map(s => ({
           id: s.id, type: s.type, name: s.name, enabled: !!s.enabled, port: s.port,
@@ -118,7 +226,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
           has_uri: Boolean(l.enabled && l.port),
         }));
         return response({
-          version: '1.10.0-dev',
+          version: '1.11.0-dev',
           deploy_mode: docker ? 'docker' : 'metal',
           domain,
           server_ip: ip,
@@ -346,10 +454,12 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       case 'services/update': {
         const sid = String(body.id);
         const defaultNames = { anytls: 'AnyTLS', naive: 'NaiveProxy', ss: 'Shadowsocks', socks: 'SOCKS5' };
-        if (defaultNames[sid]) {
+        if (defaultNames[sid] && activeDefaults.has(sid)) {
           const n = data.node[sid];
+          const oldPort = Number(n.port);
           const keys = Object.keys(body).filter(k => k !== 'id');
           const restarted = !(keys.length === 1 && keys[0] === 'name');
+          if (body.name !== undefined) n.name = body.name;
           if (body.port !== undefined) { data.dashboard.ports[sid] = Number(body.port); n.port = Number(body.port); }
           if (body.enabled !== undefined) {
             const en = Boolean(body.enabled);
@@ -362,9 +472,16 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
           if (body.user !== undefined) n.user = body.user;
           if (body.pass !== undefined) { n.pass = body.pass; n.password = body.pass; }
           if (body.password !== undefined) { n.pass = body.password; n.password = body.password; }
+          let fwSync = null;
+          if (!docker && fwState.auto_sync && body.port !== undefined && Number(body.port) !== oldPort && n.enabled) {
+            const pr = (sid === 'ss' || sid === 'naive' || sid === 'socks') ? 'both' : 'tcp';
+            const opened = fwAllow(Number(body.port), pr, 'ansgo');
+            const removed = fwState.auto_cleanup ? fwRemove(oldPort, pr) : [];
+            fwSync = { backend: 'ufw', skipped: false, opened, removed, msg: 'UFW：已放行 ' + opened.join(', ') + (removed.length ? '；已清理旧规则 ' + removed.join(', ') : '') };
+          }
           syncNodes();
-          const out = { ...data.node[sid], id: sid, type: sid, name: defaultNames[sid], active: data.dashboard.services[sid], is_default: true };
-          return response({ ok: true, restarted, service: out });
+          const out = { ...data.node[sid], id: sid, type: sid, name: n.name || defaultNames[sid], active: data.dashboard.services[sid], is_default: true };
+          return response({ ok: true, restarted, service: out, ...(fwSync ? { firewall: fwSync } : {}) });
         }
         const s = extraServices.find(x => x.id === sid);
         if (!s) return response({ error: '未找到服务' }, 404);
@@ -384,12 +501,12 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
       case 'services/regen': {
         const sid = String(body.id);
         const defaultNames = { anytls: 'AnyTLS', naive: 'NaiveProxy', ss: 'Shadowsocks', socks: 'SOCKS5' };
-        if (defaultNames[sid]) {
+        if (defaultNames[sid] && activeDefaults.has(sid)) {
           const n = data.node[sid];
           if (sid === 'ss') { n.key = ssKey; n.password = ssKey; }
           else { n.pass = 'regen-pass-' + sid; n.password = n.pass; }
           syncNodes();
-          const out = { ...data.node[sid], id: sid, type: sid, name: defaultNames[sid], active: data.dashboard.services[sid], is_default: true };
+          const out = { ...data.node[sid], id: sid, type: sid, name: n.name || defaultNames[sid], active: data.dashboard.services[sid], is_default: true };
           return response({ ok: true, service: out });
         }
         const s = extraServices.find(x => x.id === sid);
@@ -400,17 +517,64 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
         return response({ ok: true, service: s });
       }
       case 'services/delete': {
-        const idx = extraServices.findIndex(x => x.id === String(body.id));
+        const sid = String(body.id);
+        if (activeDefaults.has(sid)) {
+          const oldPort = Number(data.node[sid]?.port || 0);
+          activeDefaults.delete(sid);
+          data.dashboard.svc_enabled[sid] = false;
+          data.dashboard.services[sid] = 'inactive';
+          data.node[sid].enabled = false;
+          data.node[sid].uri = '';
+          let fwSync = null;
+          if (!docker && fwState.auto_sync && fwState.auto_cleanup && oldPort) {
+            const removed = fwRemove(oldPort, (sid === 'ss' || sid === 'naive' || sid === 'socks') ? 'both' : 'tcp');
+            if (removed.length) fwSync = { backend: 'ufw', skipped: false, removed, msg: 'UFW：已清理旧规则 ' + removed.join(', ') };
+          }
+          syncNodes();
+          return response({ ok: true, deleted: sid, ...(fwSync ? { firewall: fwSync } : {}) });
+        }
+        const idx = extraServices.findIndex(x => x.id === sid);
         if (idx < 0) return response({ error: '未找到服务' }, 404);
         extraServices.splice(idx, 1);
         syncNodes();
-        return response({ ok: true, deleted: String(body.id) });
+        return response({ ok: true, deleted: sid });
+      }
+      case 'firewall/sync': {
+        if (docker) return response({ error: 'Docker 部署模式请在宿主机管理防火墙' }, 400);
+        const snap = buildFirewallSnap();
+        const opened = [];
+        for (const q of snap.required_ports) {
+          for (const pr of q.missing_protocols) opened.push(...fwAllow(q.port, pr, 'ansgo'));
+        }
+        return response({ ok: true, opened, errors: [], msg: opened.length ? ('已同步放行 ' + opened.length + ' 项：' + opened.join(', ')) : '全部所需端口已处于放行状态', firewall: buildFirewallSnap() });
+      }
+      case 'firewall/rule': {
+        if (docker) return response({ error: 'Docker 部署模式请在宿主机管理防火墙' }, 400);
+        const port = Number(body.port), proto = body.proto || 'tcp';
+        if (body.action === 'delete' && (port === 22 || port === Number(data.settings.panel_port))) {
+          return response({ error: `端口 ${port} 为受保护端口（SSH 或当前管理面板），为防止失联禁止移除` }, 400);
+        }
+        if (body.action === 'allow') {
+          const added = fwAllow(port, proto, body.comment || 'ansgo');
+          return response({ ok: true, msg: '已放行端口：' + (added.join(', ') || `${port}/${proto}`), firewall: buildFirewallSnap() });
+        }
+        if (body.action === 'delete') {
+          const removed = fwRemove(port, proto);
+          return response({ ok: true, msg: removed.length ? ('已移除放行规则：' + removed.join(', ')) : '未找到对应规则', firewall: buildFirewallSnap() });
+        }
+        return response({ error: 'action 仅支持 allow 或 delete' }, 400);
+      }
+      case 'firewall/settings': {
+        if (docker) return response({ error: 'Docker 部署模式不支持容器内配置宿主机防火墙策略' }, 400);
+        if (body.auto_sync !== undefined) fwState.auto_sync = Boolean(body.auto_sync);
+        if (body.auto_cleanup !== undefined) fwState.auto_cleanup = Boolean(body.auto_cleanup);
+        return response({ ok: true, msg: '防火墙自动同步策略已保存', firewall: buildFirewallSnap() });
       }
       case 'service': data.dashboard.services[body.target] = body.action === 'stop' ? 'inactive' : 'active'; break;
       case 'svc-install': data.dashboard.svc_enabled[body.service] = body.action === 'install'; data.dashboard.services[body.service] = body.action === 'install' ? 'active' : 'inactive'; data.node[body.service].enabled = body.action === 'install'; break;
       case 'regen': data.node[body.target].password = 'fake-regenerated-password'; break;
       case 'repair': return response({ ok: true, results: { 'sing-box': { ok: true, active: 'active' }, caddy: { ok: true, active: 'active' } } });
-      case 'health': return response({ ok: true, target: body.target, unit: body.target === 'naive' ? 'caddy' : 'sing-box', enabled: true, active: 'active', port: '23458', port_listening: 'yes', tcp_connect: 'yes', tcp_ms: 3, landing_remote: body.target.startsWith('landing-') ? 'skip' : '', time_diag: { now_local: '2026-10-24 12:00:00', now_utc: '2026-10-24 04:00:00', timezone: 'Asia/Singapore', offset: '+08:00', ntp_synchronized: docker ? 'host' : 'yes' }, summary: '假数据：入口与 TCP 握手正常' });
+      case 'health': return response({ ok: true, target: body.target, unit: body.target === 'naive' ? 'caddy' : 'sing-box', enabled: true, active: 'active', port: '23458', port_listening: 'yes', tcp_connect: 'yes', tcp_ms: 3, firewall: docker ? { backend: 'docker-host', allowed: 'unknown' } : { backend: 'ufw', allowed: 'yes' }, landing_remote: body.target.startsWith('landing-') ? 'skip' : '', time_diag: { now_local: '2026-10-24 12:00:00', now_utc: '2026-10-24 04:00:00', timezone: 'Asia/Singapore', offset: '+08:00', ntp_synchronized: docker ? 'host' : 'yes' }, summary: '假数据：入口与 TCP 握手正常' });
       case 'config/export': {
         const includeSecrets = body.include_secrets !== false;
         const secSet = new Set(body.sections || []);
@@ -423,7 +587,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
           format: 'ansgo-config-bundle',
           schema_version: 1,
           exported_at: '2026-12-02T07:00:00Z',
-          source_version: '1.10.0-dev',
+          source_version: '1.11.0-dev',
           includes_secrets: includeSecrets,
           source_meta: { domain, server_ip: ip, panel_title: data.settings.panel_title, deploy_mode: docker ? 'docker' : 'metal' },
           sections: [],
@@ -579,7 +743,7 @@ export function createFixture({ docker = false, certMode = 'acme', dynu = 'apike
         }
         return response({ ok: true, mode, port_changes: portChanges, warnings, impact, summary, msg: '配置与节点已导入并生效。' });
       }
-      case 'system/check-update': return response({ ok: true, current: 'v1.10.0-dev', latest: 'v1.10.0', has_update: true, url: '' });
+      case 'system/check-update': return response({ ok: true, current: 'v1.11.0-dev', latest: 'v1.11.0', has_update: true, url: '' });
       case 'system/upgrade': if (docker) return response({ ok: false, error: 'Docker 请在宿主升级', hint: '使用宿主升级命令' }); upgradeStep = 0; return response({ ok: true, started: true });
       case 'system/auto-upgrade': if (docker) return response({ ok: false, error: 'Docker 不支持自动升级' }); data['system/info'].auto_upgrade = body.enabled; return response({ ok: true, enabled: body.enabled });
       case 'system/cleanup': data['system/info'].usage.backups_bytes = 20 * 1024 ** 2; return response({ ok: true, freed_bytes: 22 * 1024 ** 2, log: 'fixture：清理旧备份和过期日志完成' });
@@ -604,7 +768,7 @@ export function startFixture(port = Number(process.env.PORT || 8788)) {
     req.on('data', c => { body += c; if (body.length > 2 * 1024 * 1024) req.destroy(); });
     req.on('end', () => { try { const r = fixture.request(path.slice(5), req.method, body ? JSON.parse(body) : {}); send(r.status, r.body); } catch { send(400, { error: '无效 JSON' }); } });
   });
-  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.10.0 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
+  server.listen(port, '127.0.0.1', () => console.log(`ANS-GO v1.11.0 UI 夹具（假数据） http://127.0.0.1:${port}/fixture01/`));
   return server;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) startFixture();

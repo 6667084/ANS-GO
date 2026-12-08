@@ -643,6 +643,34 @@ func writeServiceCreds(s ProxyService, creds serviceCreds) error {
 	return writeSecretsBatch(nil, nil, ops)
 }
 
+func ensureServiceCredsPresent(s ProxyService) error {
+	normalizeProxyService(&s)
+	m := readAllSecretsMap()
+	creds := readServiceCredsFromMap(s, m)
+	missing := (s.Type == "ss" && creds.Key == "") ||
+		(s.Type == "anytls" && (creds.Pass == "" || creds.UUID == "")) ||
+		((s.Type == "socks" || s.Type == "naive") && (creds.User == "" || creds.Pass == ""))
+	if !missing {
+		return nil
+	}
+	gen, err := generateServiceCreds(s.Type, s.Method)
+	if err != nil {
+		return err
+	}
+	if s.Type == "anytls" && creds.Pass != "" {
+		gen.Pass = creds.Pass
+	}
+	if s.Type == "socks" || s.Type == "naive" {
+		if creds.User != "" {
+			gen.User = creds.User
+		}
+		if creds.Pass != "" {
+			gen.Pass = creds.Pass
+		}
+	}
+	return writeServiceCreds(s, gen)
+}
+
 func generateServiceCreds(svcType, method string) (serviceCreds, error) {
 	var c serviceCreds
 	switch svcType {
@@ -950,7 +978,8 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 	configChangeMu.Lock()
 	defer configChangeMu.Unlock()
 
-	next := cloneConfig(configGet())
+	oldCfg := cloneConfig(configGet())
+	next := cloneConfig(oldCfg)
 	migrateServices(&next)
 
 	switch action {
@@ -1067,13 +1096,18 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			return
 		}
 		cur := configGet()
+		fwSync := syncFirewallForConfigChange(oldCfg, cur)
 		secMap := readAllSecretsMap()
 		sbActive, caddyActive, _ := coreUnitsActive()
 		connHost := nodeConnectHost(cur)
-		jwrite(w, 200, map[string]any{
+		resp := map[string]any{
 			"ok":      true,
 			"service": serviceToMap(cur, svc, secMap, sbActive, caddyActive, connHost, bracketIPv6Host(connHost)),
-		})
+		}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 		return
 
 	case "update":
@@ -1207,13 +1241,21 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			}
 		}
 		cur, freshSec := configAndSecretsSnapshot()
+		var fwSync *fwSyncSummary
+		if metaChanged {
+			fwSync = syncFirewallForConfigChange(oldCfg, cur)
+		}
 		sbActive, caddyActive, _ := coreUnitsActive()
 		connHost := nodeConnectHost(cur)
-		jwrite(w, 200, map[string]any{
+		resp := map[string]any{
 			"ok":        true,
 			"restarted": runtimeChanged,
 			"service":   serviceToMap(cur, svc, freshSec, sbActive, caddyActive, connHost, bracketIPv6Host(connHost)),
-		})
+		}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 		return
 
 	case "regen":
@@ -1274,6 +1316,9 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}
 		removed := next.Services[idx]
 		next.Services = append(next.Services[:idx], next.Services[idx+1:]...)
+		if next.Services == nil {
+			next.Services = []ProxyService{}
+		}
 		syncLegacyServiceFields(&next)
 		applyFn := func() error {
 			if !removed.Enabled {
@@ -1286,15 +1331,23 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			genPaths = nil
 		}
 		if err := applyConfigTransaction(next, func() error {
-			if !isDefaultServiceID(removed.ID) {
-				return writeSecretsBatch(serviceSecretKeys(removed), nil, nil)
-			}
-			return nil
+			// 所有代理服务（含初始默认槽位与扩展实例）删除时均同步清理对应凭证，彻底清除残留。
+			return writeSecretsBatch(serviceSecretKeys(removed), nil, nil)
 		}, applyFn, genPaths); err != nil {
 			jerr(w, 500, err.Error())
 			return
 		}
-		jwrite(w, 200, map[string]any{"ok": true, "deleted": removed.ID})
+		fwSync := syncFirewallForConfigChange(oldCfg, configGet())
+		resp := map[string]any{
+			"ok":           true,
+			"deleted":      removed.ID,
+			"deleted_name": removed.Name,
+			"deleted_port": removed.Port,
+		}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 		return
 	}
 }

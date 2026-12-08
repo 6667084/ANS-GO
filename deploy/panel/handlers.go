@@ -200,6 +200,14 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(repairHandler)(w, r)
 	case rel == "api/logs":
 		requireAuth(logsHandler)(w, r)
+	case rel == "api/firewall":
+		requireAuth(firewallHandler)(w, r)
+	case rel == "api/firewall/sync":
+		requireAuth(firewallSyncHandler)(w, r)
+	case rel == "api/firewall/rule":
+		requireAuth(firewallRuleHandler)(w, r)
+	case rel == "api/firewall/settings":
+		requireAuth(firewallSettingsHandler)(w, r)
 	default:
 		http.NotFound(w, r)
 	}
@@ -368,8 +376,10 @@ func dashboardHandler(w http.ResponseWriter, r *http.Request) {
 			"caddy":    svcStatus(caddyNeeded, caddyActive),
 			"sing-box": svcStatus(sbNeeded, sbActive),
 		},
-		"service_items":    items,
-		"svc_enabled":      map[string]bool{"ss": ssEnabled, "anytls": anytlsEnabled, "socks": socksEnabled, "naive": naiveEnabled},
+		"service_items":      items,
+		"services_schema":    c.ServicesSchema,
+		"firewall_auto_sync": firewallAutoSyncEnabled(c),
+		"svc_enabled":        map[string]bool{"ss": ssEnabled, "anytls": anytlsEnabled, "socks": socksEnabled, "naive": naiveEnabled},
 		"ports":            map[string]int{"naive": c.NaivePort, "anytls": c.AnyTLSPort, "socks": c.SocksPort, "ss": c.SSPort, "panel": c.PanelPort},
 		"domain":           c.Domain,
 		"url":              fmt.Sprintf("https://%s:%d%s", c.Domain, c.PanelPort, c.URLPath),
@@ -580,8 +590,9 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 		"anytls":         map[string]any{"uri": uris["anytls"], "port": c.AnyTLSPort, "password": sec.AnyTLSPass, "sni": c.Domain, "enabled": c.SvcAnyTLSEnabled == "true", "host": connHost},
 		"socks":          map[string]any{"uri": uris["socks"], "port": c.SocksPort, "user": sec.SocksUser, "pass": sec.SocksPass, "password": sec.SocksPass, "enabled": c.SvcSocksEnabled == "true", "host": connHost},
 		"naive":          map[string]any{"uri": uris["naive"], "port": c.NaivePort, "user": sec.NaiveUser, "pass": sec.NaivePass, "password": sec.NaivePass, "sni": c.Domain, "enabled": c.SvcNaiveEnabled == "true", "host": c.Domain},
-		"services":       svcList,
-		"landings":       landings,
+		"services":        svcList,
+		"services_schema": c.ServicesSchema,
+		"landings":        landings,
 	}
 	jwrite(w, 200, resp)
 }
@@ -669,6 +680,10 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 				jerr(w, 400, "端口冲突: "+msg)
 				return
 			}
+			if err := ensureServiceCredsPresent(c.Services[idx]); err != nil {
+				jerr(w, 500, "初始化服务凭证失败: "+err.Error())
+				return
+			}
 		}
 		if err := configSet(c); err != nil {
 			jerr(w, 500, "保存配置失败: "+err.Error())
@@ -688,7 +703,12 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 500, fmt.Sprintf("%v；已回滚服务开关与旧配置", applyErr))
 			return
 		}
-		jwrite(w, 200, map[string]any{"ok": true, "target": b.Target, "action": b.Action})
+		fwSync := syncFirewallForConfigChange(original, c)
+		resp := map[string]any{"ok": true, "target": b.Target, "action": b.Action}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 		return
 	}
 	if (b.Target == "ss" || b.Target == "anytls" || b.Target == "socks" || b.Target == "naive") && (b.Action == "stop" || b.Action == "start") {
@@ -710,6 +730,12 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 			if msg := portConflicts(c); msg != "" {
 				jerr(w, 400, "端口冲突: "+msg)
 				return
+			}
+			if svc, ok := findServiceByID(c, b.Target); ok {
+				if err := ensureServiceCredsPresent(svc); err != nil {
+					jerr(w, 500, "初始化服务凭证失败: "+err.Error())
+					return
+				}
 			}
 		}
 		if err := configSet(c); err != nil {
@@ -739,7 +765,12 @@ func serviceHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 500, fmt.Sprintf("%v；已回滚服务开关与旧配置", applyErr))
 			return
 		}
-		jwrite(w, 200, map[string]any{"ok": true, "target": b.Target, "action": b.Action})
+		fwSync := syncFirewallForConfigChange(original, c)
+		resp := map[string]any{"ok": true, "target": b.Target, "action": b.Action}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 		return
 	}
 	var svcs []string
@@ -790,7 +821,8 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	configChangeMu.Lock()
 	defer configChangeMu.Unlock()
-	c := configGet()
+	oldCfg := cloneConfig(configGet())
+	c := cloneConfig(oldCfg)
 	switch b.Target {
 	case "panel":
 		if b.Port != c.PanelPort {
@@ -810,10 +842,14 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		sessionDeleteAll()
 		clearSessionCookie(w, c.URLPath)
-		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(b.Port)+" accept 2>/dev/null || true").Run()
+		fwSync := syncFirewallForConfigChange(oldCfg, c)
 		newURL := fmt.Sprintf("https://%s:%d%s", c.Domain, b.Port, c.URLPath)
 		scheduleSelfRestart(3)
-		jwrite(w, 200, map[string]any{"ok": true, "restart_in": 3, "new_url": newURL, "msg": fmt.Sprintf("面板将在 3 秒后重启到新端口 %d，请用新地址重新访问（会话已重置，需重新登录）。", b.Port)})
+		resp := map[string]any{"ok": true, "restart_in": 3, "new_url": newURL, "msg": fmt.Sprintf("面板将在 3 秒后重启到新端口 %d，请用新地址重新访问（会话已重置，需重新登录）。", b.Port)}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 	case "ss", "anytls", "socks":
 		if b.Target == "ss" {
 			c.SSPort = b.Port
@@ -831,7 +867,12 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 500, err.Error())
 			return
 		}
-		jwrite(w, 200, map[string]bool{"ok": true})
+		fwSync := syncFirewallForConfigChange(oldCfg, c)
+		resp := map[string]any{"ok": true}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 	case "naive":
 		c.NaivePort = b.Port
 		syncLegacyChangeToServices(&c, "naive")
@@ -843,7 +884,12 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 			jerr(w, 500, err.Error())
 			return
 		}
-		jwrite(w, 200, map[string]bool{"ok": true})
+		fwSync := syncFirewallForConfigChange(oldCfg, c)
+		resp := map[string]any{"ok": true}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 	default:
 		jerr(w, 400, "target 非法")
 	}
@@ -2029,15 +2075,20 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 		sessionDeleteAll()
 		clearSessionCookie(w, c.URLPath)
 	}
+	var fwSync *fwSyncSummary
 	if b.PanelPort != nil && c.PanelPort != originalPanelPort {
-		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(c.PanelPort)+" accept 2>/dev/null || true").Run()
+		fwSync = syncFirewallForConfigChange(prev, c)
 	}
 	if needRestart {
 		sessionDeleteAll()
 		clearSessionCookie(w, prev.URLPath)
 		newURL := fmt.Sprintf("https://%s:%d%s", c.Domain, c.PanelPort, c.URLPath)
 		scheduleSelfRestart(3)
-		jwrite(w, 200, map[string]any{"ok": true, "restart_in": 3, "new_url": newURL, "msg": "设置已保存，面板将在 3 秒后重启（如改了端口/路径需用新地址重新登录）。"})
+		resp := map[string]any{"ok": true, "restart_in": 3, "new_url": newURL, "msg": "设置已保存，面板将在 3 秒后重启（如改了端口/路径需用新地址重新登录）。"}
+		if fwSync != nil {
+			resp["firewall"] = fwSync
+		}
+		jwrite(w, 200, resp)
 		return
 	}
 	if credChanged {
@@ -3196,6 +3247,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	type svcInfo struct {
 		unit, port string
 		enabled    bool
+		protos     []string
 	}
 	info := svcInfo{}
 	var landingForProbe *LandingService
@@ -3203,16 +3255,16 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	caddyActive := needCaddy(c)
 	switch b.Target {
 	case "ss":
-		info = svcInfo{"sing-box", strconv.Itoa(c.SSPort), c.SvcSSEnabled == "true"}
+		info = svcInfo{"sing-box", strconv.Itoa(c.SSPort), c.SvcSSEnabled == "true", []string{"tcp", "udp"}}
 		isSS2022Target = strings.HasPrefix(c.SSMethod, "2022-")
 	case "anytls":
-		info = svcInfo{"sing-box", strconv.Itoa(c.AnyTLSPort), c.SvcAnyTLSEnabled == "true"}
+		info = svcInfo{"sing-box", strconv.Itoa(c.AnyTLSPort), c.SvcAnyTLSEnabled == "true", []string{"tcp"}}
 	case "socks":
-		info = svcInfo{"sing-box", strconv.Itoa(c.SocksPort), c.SvcSocksEnabled == "true"}
+		info = svcInfo{"sing-box", strconv.Itoa(c.SocksPort), c.SvcSocksEnabled == "true", []string{"tcp", "udp"}}
 	case "naive":
-		info = svcInfo{"caddy", strconv.Itoa(c.NaivePort), c.SvcNaiveEnabled == "true"}
+		info = svcInfo{"caddy", strconv.Itoa(c.NaivePort), c.SvcNaiveEnabled == "true", []string{"tcp", "udp"}}
 	case "panel":
-		info = svcInfo{"ansgo-panel", strconv.Itoa(c.PanelPort), true}
+		info = svcInfo{"ansgo-panel", strconv.Itoa(c.PanelPort), true, []string{"tcp"}}
 	case "caddy":
 		port := "443"
 		if c.CaddyEnable != "true" {
@@ -3223,14 +3275,14 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		info = svcInfo{"caddy", port, caddyActive}
+		info = svcInfo{"caddy", port, caddyActive, []string{"tcp", "udp"}}
 	case "anytls2":
 		// v1.5.26 兼容：旧前端书签可能仍用 anytls2，映射到 landings[0]
 		if len(c.Landings) > 0 {
 			landingForProbe = &c.Landings[0]
-			info = svcInfo{"sing-box", strconv.Itoa(c.Landings[0].Port), c.Landings[0].Enabled}
+			info = svcInfo{"sing-box", strconv.Itoa(c.Landings[0].Port), c.Landings[0].Enabled, []string{"tcp"}}
 		} else {
-			info = svcInfo{"sing-box", "0", false}
+			info = svcInfo{"sing-box", "0", false, []string{"tcp"}}
 		}
 	default:
 		if strings.HasPrefix(b.Target, "svc-") {
@@ -3240,7 +3292,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 				jerr(w, 400, "未找到代理服务: "+sid)
 				return
 			}
-			info = svcInfo{serviceUnit(svc.Type), strconv.Itoa(svc.Port), svc.Enabled}
+			info = svcInfo{serviceUnit(svc.Type), strconv.Itoa(svc.Port), svc.Enabled, serviceProtocols(svc.Type)}
 			if svc.Type == "ss" && strings.HasPrefix(ssMethodOrDefault(svc.Method), "2022-") {
 				isSS2022Target = true
 			}
@@ -3258,7 +3310,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			landingForProbe = L
-			info = svcInfo{"sing-box", strconv.Itoa(L.Port), L.Enabled}
+			info = svcInfo{"sing-box", strconv.Itoa(L.Port), L.Enabled, []string{"tcp"}}
 		} else {
 			jerr(w, 400, "target 必须为 ss/anytls/socks/naive/panel/caddy/svc-<id>/landing-<id>")
 			return
@@ -3345,11 +3397,26 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	} else if isSS2022Target && serviceTimeDiag != nil && serviceTimeDiag.NTPSynchronized == "no" {
 		summary = "端口/TCP 正常；但 Shadowsocks 2022 依赖系统时间/NTP，当前显示未同步，如无法使用请先同步服务器时间"
 	}
+	var fwHealth *fwPortHealth
+	if pNum, err := strconv.Atoi(info.port); err == nil && validPort(pNum) {
+		fwHealth = checkPortFirewallHealth(c, pNum, info.protos)
+	}
+	if info.enabled && active == "active" && portListening == "yes" && tcpConnect == "yes" && fwHealth != nil && (fwHealth.Allowed == "no" || fwHealth.Allowed == "partial") {
+		miss := strings.ToUpper(strings.Join(fwHealth.Missing, "/"))
+		if summary == "正常" {
+			summary = fmt.Sprintf("本机端口正常，但防火墙(%s)尚未放行 %s/%s，可在「系统维护 → 防火墙管理」一键同步", fwHealth.Backend, info.port, miss)
+		} else {
+			summary += fmt.Sprintf("；另检测到防火墙(%s)未放行 %s/%s", fwHealth.Backend, info.port, miss)
+		}
+	}
 	timeForResp := landingProbe.Time
 	if timeForResp == nil {
 		timeForResp = serviceTimeDiag
 	}
 	resp := map[string]any{"ok": true, "target": b.Target, "unit": info.unit, "enabled": info.enabled, "active": active, "port": info.port, "port_listening": portListening, "tcp_connect": tcpConnect, "tcp_ms": tcpMs, "landing_remote": landingRemote, "landing_remote_ms": landingRemoteMs, "landing_remote_addr": landingRemoteAddr, "landing_remote_protocol": landingProbe.Protocol, "landing_remote_reason": landingProbe.Reason, "time_diag": timeForResp, "summary": summary}
+	if fwHealth != nil {
+		resp["firewall"] = fwHealth
+	}
 	if len(landingNodes) > 0 {
 		resp["landing_nodes"] = landingNodes
 	}
@@ -4236,6 +4303,14 @@ func svcInstallHandler(w http.ResponseWriter, r *http.Request) {
 		jerr(w, 400, "端口冲突: "+msg)
 		return
 	}
+	if b.Action == "install" {
+		if svc, ok := findServiceByID(c, b.Service); ok {
+			if err := ensureServiceCredsPresent(svc); err != nil {
+				jerr(w, 500, "初始化服务凭证失败: "+err.Error())
+				return
+			}
+		}
+	}
 	if err := configSet(c); err != nil {
 		jerr(w, 500, "保存配置失败: "+err.Error())
 		return
@@ -4294,7 +4369,12 @@ func svcInstallHandler(w http.ResponseWriter, r *http.Request) {
 		_ = command("systemctl", "stop", procName).Run()
 		_ = command("systemctl", "disable", procName).Run()
 	}
-	jwrite(w, 200, map[string]any{"ok": true, "service": b.Service, "installed": b.Action == "install", "proc": procName, "proc_on": needProc || b.Action == "install"})
+	fwSync := syncFirewallForConfigChange(original, c)
+	resp := map[string]any{"ok": true, "service": b.Service, "installed": b.Action == "install", "proc": procName, "proc_on": needProc || b.Action == "install"}
+	if fwSync != nil {
+		resp["firewall"] = fwSync
+	}
+	jwrite(w, 200, resp)
 }
 
 func boolStr(b bool) string {

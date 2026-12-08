@@ -62,7 +62,7 @@ type Config struct {
 	SvcSocksEnabled  string         `json:"svc_socks_enabled"`
 	SvcNaiveEnabled  string         `json:"svc_naive_enabled"`
 	// 多端口代理服务实例列表（services_schema=1；支持同协议或不同协议配置多个独立端口）
-	Services       []ProxyService `json:"services,omitempty"`
+	Services       []ProxyService `json:"services"`
 	ServicesSchema int            `json:"services_schema,omitempty"`
 	ServiceNextID  int            `json:"service_next_id,omitempty"`
 	// v1.5.10: caddy_enable=false 表示 --no-caddy 模式（caddy 不跑 80/443 伪装站）
@@ -77,9 +77,11 @@ type Config struct {
 	LandingNextID  int              `json:"landing_next_id"`
 	SingBoxAPIPort int              `json:"singbox_api_port,omitempty"`
 	Notify         NotifyConfig     `json:"notify,omitempty"`
-	TrustedProxy   string           `json:"trusted_proxy"`
-	AutoUpgrade    string           `json:"auto_upgrade"`
-	BackupKeep     int              `json:"backup_keep"`
+	TrustedProxy        string           `json:"trusted_proxy"`
+	AutoUpgrade         string           `json:"auto_upgrade"`
+	BackupKeep          int              `json:"backup_keep"`
+	FirewallAutoSync    string           `json:"firewall_auto_sync,omitempty"`
+	FirewallAutoCleanup string           `json:"firewall_auto_cleanup,omitempty"`
 	// 证书来源：cert_mode="acme"(默认) 走 cert_dir/fullchain.pem+privkey.pem；
 	// "manual" 用 cert_fullchain/cert_privkey 两个绝对路径（与 acme 二选一）
 	CertMode          string `json:"cert_mode"`
@@ -159,7 +161,7 @@ var (
 	txInFlight         bool
 	txCommittedSecrets map[string]string
 	db                 *sql.DB
-	version            = "1.10.0"
+	version            = "1.11.0"
 	configChangeMu     sync.Mutex
 	loginSlots         = make(chan struct{}, 4)
 	credEpoch          atomic.Int64
@@ -243,6 +245,9 @@ func loadConfig() (Config, error) {
 
 func saveConfig(c Config) error {
 	c.URLPath = normalizePath(c.URLPath)
+	if c.ServicesSchema >= 1 && c.Services == nil {
+		c.Services = []ProxyService{}
+	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return err

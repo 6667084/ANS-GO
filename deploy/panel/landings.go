@@ -973,6 +973,7 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		jerr(w, 400, "端口冲突: "+msg)
 		return
 	}
+	var fwSync *fwSyncSummary
 	if needPersist {
 		var txErr error
 		if needRuntimeApply {
@@ -986,9 +987,13 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}
 		if needRuntimeApply {
 			failoverMgr.NotifyConfigChanged()
+			fwSync = syncFirewallForConfigChange(oldCfg, configGet())
 		}
 	}
 	resp := map[string]any{"ok": true, "restarted": needRuntimeApply && needPersist}
+	if fwSync != nil {
+		resp["firewall"] = fwSync
+	}
 	if action != "delete" {
 		cur, freshSec := configAndSecretsSnapshot()
 		sbActive := svcActive("sing-box") == "active"

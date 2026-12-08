@@ -298,6 +298,8 @@ def normalize_services(source):
             {"id": "ss", "type": "ss", "name": "Shadowsocks", "enabled": SVC_SS, "port": SS_PORT, "method": g("ss_method", "") or "2022-blake3-aes-128-gcm"},
             {"id": "socks", "type": "socks", "name": "SOCKS5", "enabled": SVC_SOCKS, "port": SOCKS_PORT},
         ]
+    if raw_svcs is None:
+        raw_svcs = []
     if not isinstance(raw_svcs, list):
         raise ValueError("services 必须是数组")
     if len(raw_svcs) > 64:

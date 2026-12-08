@@ -1495,9 +1495,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 	if wantLandings {
 		failoverMgr.NotifyConfigChanged()
 	}
-	if next.PanelPort != old.PanelPort {
-		_ = command("sh", "-c", "nft add rule inet filter input tcp dport "+strconv.Itoa(next.PanelPort)+" accept 2>/dev/null || true").Run()
-	}
+	fwSync := syncFirewallForConfigChange(old, next)
 	if credChanged {
 		credEpoch.Add(1)
 	}
@@ -1525,6 +1523,9 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			"reloaded_sb":    reloadSB,
 			"reloaded_caddy": reloadCaddy,
 		},
+	}
+	if fwSync != nil {
+		resp["firewall"] = fwSync
 	}
 	if needPanelRestart {
 		newURL := fmt.Sprintf("https://%s:%d%s", next.Domain, next.PanelPort, next.URLPath)

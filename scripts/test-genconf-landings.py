@@ -353,7 +353,20 @@ finally:
         bad_mp["services"][1]["port"] = 24005
         conf.write_text(json.dumps(bad_mp))
         run(root, "all", ok=False)
-        print("PASS multi-port services: 同协议多端口 sing-box/Caddyfile 生成、独立伪装、全局端口冲突拦截")
+        # 删除全部代理服务后（services=[] 或缺失）且 secrets 清空，genconf 仍可正常生成空入站配置
+        secrets.write_text("")
+        for empty_val in ([], None):
+            empty_cfg = {
+                "domain": "your-domain.com", "panel_port": 15608, "caddy_enable": "false",
+                "services_schema": 1, "service_next_id": 5, "landings": [],
+            }
+            if empty_val is not None:
+                empty_cfg["services"] = empty_val
+            conf.write_text(json.dumps(empty_cfg))
+            run(root, "all")
+            sb_empty = json.loads(generated.read_text())
+            assert sb_empty["inbounds"] == []
+        print("PASS multi-port services: 同协议多端口 sing-box/Caddyfile 生成、独立伪装、空服务清理与全局端口冲突拦截")
     print("PASS: 新旧 SS/SOCKS、双草稿、显式禁用、源配置只读、临时校验、失败原子性、0600、validate 退出码、并发文件锁")
 
 
