@@ -216,7 +216,8 @@ await test('面板与证书页按 Docker/裸金属渲染 SSH 恢复命令', asyn
 
 await test('代理服务卡片展示状态、一键复制、二维码弹窗、健康检测弹窗及日志直达', async () => {
   const b = await boot();
-  await b.tab('nodes');
+  b.fixture.syncNodes();
+  await b.tab('nodes', { refresh: true });
   const naive = b.get('state.services.get("naive")');
   const anytls = b.get('state.services.get("anytls")');
   const socks = b.get('state.services.get("socks")');
@@ -248,7 +249,8 @@ await test('代理服务卡片展示状态、一键复制、二维码弹窗、�
 
 await test('所有代理服务（含默认 4 服务）均支持弹窗编辑、改端口防火墙同步、停用与彻底删除清理', async () => {
   const b = await boot();
-  await b.tab('nodes');
+  b.fixture.syncNodes();
+  await b.tab('nodes', { refresh: true });
   const dlg = b.document.querySelector('#modalDialog');
 
   // 1. 弹窗编辑默认 AnyTLS 端口 -> 仅提交变更字段并提示防火墙同步
@@ -291,11 +293,13 @@ await test('所有代理服务（含默认 4 服务）均支持弹窗编辑、�
   assert.equal(b.get('state.serviceList.length'), 0);
 });
 
-await test('服务编辑弹窗内重置凭证保留未保存草稿；SS256 密钥校验拦截非法输入', async () => {
+await test('服务编辑弹窗内就近提示（不被遮挡）、重置凭证保留草稿、SS256 校验与绑定主/备落地', async () => {
   const b = await boot();
-  await b.tab('nodes');
+  b.fixture.syncNodes();
+  await b.tab('nodes', { refresh: true });
   const dlg = b.document.querySelector('#modalDialog');
 
+  // 1. SS256 密钥随机生成 -> 提示直接显示在对应字段下方（.field-msg.good），而非仅右下角 toast
   await click(findButton(b.get('state.services.get("ss").root'), '编辑'));
   const ssInputs = dlg.querySelectorAll('input').filter(i => !i.disabled);
   // name, port, method, key
@@ -303,8 +307,18 @@ await test('服务编辑弹窗内重置凭证保留未保存草稿；SS256 密�
   const diceBtn = ssInputs[3].parentNode.querySelector('button');
   await click(diceBtn);
   assert.equal(Buffer.from(ssInputs[3].value, 'base64').length, 32);
+  const keyMsg = ssInputs[3].parentNode.nextElementSibling;
+  assert.equal(keyMsg.hidden, false);
+  assert.match(keyMsg.textContent, /已生成随机值，保存后生效/);
+  // 输入非法 SS 密钥 -> 校验错误就近显示在密钥输入框下方并标 aria-invalid="true"
+  input(ssInputs[3], 'not-valid-base64');
+  await click(findButton(dlg, '保存修改'));
+  assert.equal(dlg.open, true);
+  assert.equal(ssInputs[3].getAttribute('aria-invalid'), 'true');
+  assert.match(keyMsg.textContent, /SS2022/);
   b.ctx.closeOverlay(true);
 
+  // 2. AnyTLS 弹窗内绑定主出口落地 + 兜底落地 + 重置凭证保留未保存草稿
   await click(findButton(b.get('state.services.get("anytls").root'), '编辑'));
   const atName = dlg.querySelectorAll('input').filter(i => !i.disabled)[0];
   input(atName, '未保存草稿名');
@@ -312,59 +326,87 @@ await test('服务编辑弹窗内重置凭证保留未保存草稿；SS256 密�
   assert.equal(b.posts.at(-1).key, 'services/regen');
   assert.equal(atName.value, '未保存草稿名');
   assert.match(dlg.textContent, /未保存/);
-  b.ctx.closeOverlay(true);
-});
+  assert.match(dlg.querySelector('.modal-feedback').textContent, /服务凭证已重置/);
 
-// ==================== 3. 落地服务弹窗编辑/新建/故障转移/全链路诊断 ====================
-
-await test('落地弹窗新建支持 URI 导入、试测远端与创建；编辑保留双草稿并处理迟到试测', async () => {
-  const b = await boot();
-  await b.tab('nodes', { subTab: 'landings' });
-  const dlg = b.document.querySelector('#modalDialog');
-
-  // 1. 弹窗新建落地
-  await click(findButton(b.document.querySelector('#sec-landings'), '+ 新增落地服务'));
-  assert.equal(dlg.open, true);
-  // 切到弹窗内「远端出口」子选项卡
-  await click(findTab(dlg, 'remote'));
-  const ssURI = 'ss://' + Buffer.from('2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==').toString('base64url') + '@203.0.113.40:8388#SG-Primary';
-  await click(findButton(dlg, '导入 URI'));
-  const uriInp = dlg.querySelector('.uri-import-bar').querySelector('input');
-  input(uriInp, ssURI);
-  await click(findButton(dlg, '解析填入'));
-
-  // 切到「故障转移」添加兜底
-  await click(findTab(dlg, 'failover'));
+  // 直接在代理服务弹窗选择主出口落地 (#1) 与兜底落地 (#2, direct)
+  const selects = dlg.querySelectorAll('select');
+  const landingSel = selects[1]; // enabled, landing_id, failoverSelect
+  change(landingSel, '1');
   const fSel = dlg.querySelector('.failover-picker').querySelector('select');
-  change(fSel, '1');
+  change(fSel, '2');
   await click(findButton(dlg, '添加兜底'));
   change(fSel, 'direct');
   await click(findButton(dlg, '添加兜底'));
   assert.equal(dlg.querySelectorAll('.failover-item').length, 2);
+  await click(findButton(dlg, '保存修改'));
+  assert.equal(dlg.open, false);
+  const updPost = b.posts.at(-1);
+  assert.equal(updPost.key, 'services/update');
+  assert.equal(updPost.body.landing_id, '1');
+  assert.deepEqual(updPost.body.failover_ids, ['2', 'direct']);
 
-  // 回到远端出口试测
-  await click(findTab(dlg, 'remote'));
-  await click(findButton(dlg, '试测主/备远端'));
+  // 代理服务卡片立即展示出口徽章与故障转移条，且支持立即检测
+  const anytlsCard = b.get('state.services.get("anytls")');
+  assert.match(anytlsCard.root.textContent, /→ 远端出口 · 主备/);
+  assert.equal(anytlsCard.failoverBar.hidden, false);
+  await click(findButton(anytlsCard.failoverBar, '立即检测'));
+  assert.equal(b.posts.at(-1).key, 'services/failover-switch');
+
+  // 3. NaiveProxy 弹窗仅提示 Caddy 固定直连，不显示重复落地控件
+  await click(findButton(b.get('state.services.get("naive").root'), '编辑'));
+  assert.match(dlg.textContent, /NaiveProxy 由 Caddy 进程独立承载，固定走本机直连/);
+  b.ctx.closeOverlay(true);
+});
+
+// ==================== 3. 落地节点精简弹窗（仅协议与远端信息、URI 导入、试测） ====================
+
+await test('落地节点弹窗仅配协议与远端信息，支持 URI 就近反馈、双草稿与迟到试测丢弃', async () => {
+  const b = await boot();
+  await b.tab('nodes', { subTab: 'landings' });
+  const dlg = b.document.querySelector('#modalDialog');
+
+  // 1. 弹窗新增落地节点（无需重复配置入站端口/密码/兜底）
+  await click(findButton(b.document.querySelector('#sec-landings'), '+ 新增落地节点'));
+  assert.equal(dlg.open, true);
+  assert.equal(dlg.querySelector('.failover-picker'), null, '落地节点弹窗不应重复出现故障转移选择器');
+
+  // URI 导入非法字符串 -> 错误就近显示在导入栏下，不依赖隐藏 toast
+  await click(findButton(dlg, '导入 URI'));
+  const uriInp = dlg.querySelector('.uri-import-bar').querySelector('input');
+  input(uriInp, 'vmess://bad');
+  await click(findButton(dlg, '解析填入'));
+  assert.equal(uriInp.getAttribute('aria-invalid'), 'true');
+  assert.match(dlg.querySelector('.uri-import-wrap').querySelector('.field-msg').textContent, /仅支持 ss:\/\/ 或 socks5:\/\//);
+
+  // 导入合法 SS URI -> 自动填入名称与 SS 远端参数
+  const ssURI = 'ss://' + Buffer.from('2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA==').toString('base64url') + '@203.0.113.40:8388#SG-Primary';
+  input(uriInp, ssURI);
+  await click(findButton(dlg, '解析填入'));
+  assert.match(dlg.querySelector('.uri-import-wrap').querySelector('.field-msg').textContent, /已从 URI 自动填入/);
+
+  // 连通性测试
+  await click(findButton(dlg, '测试连通性'));
   assert.equal(b.posts.at(-1).key, 'landings/probe');
   assert.match(dlg.textContent, /远端可用/);
 
-  // 正式创建
-  await click(findButton(dlg, '创建落地'));
+  // 正式创建（纯出站 enabled=false, remote_enabled=true，不提交冗余 port/password）
+  await click(findButton(dlg, '添加落地节点'));
   assert.equal(dlg.open, false);
   const postCreate = b.posts.at(-1);
   assert.equal(postCreate.key, 'landings');
   assert.equal(postCreate.body.name, 'SG-Primary');
-  assert.deepEqual(postCreate.body.failover_ids, ['1', 'direct']);
+  assert.equal(postCreate.body.enabled, false);
+  assert.equal(postCreate.body.remote_enabled, true);
+  assert.equal('port' in postCreate.body, false);
   assert.ok(b.get('state.landings.has("3")'));
 
-  // 2. 编辑落地 1：SS↔SOCKS 双草稿切换 + 迟到试测丢弃
+  // 2. 编辑落地 1：迟到试测结果必须被丢弃
   await click(findButton(b.get('state.landings.get("1").root'), '编辑'));
-  await click(findTab(dlg, 'remote'));
   let resolveProbe;
   b.ctx.intercept = key => key === 'landings/probe' ? new Promise(r => { resolveProbe = r; }) : null;
-  findButton(dlg, '试测主/备远端').click();
+  findButton(dlg, '测试连通性').click();
   await settle();
-  const hostInp = dlg.querySelector('#sec-remote').querySelectorAll('input')[1];
+  const hostInp = dlg.querySelector('#sec-remote').querySelectorAll('input')[0];
   input(hostInp, '203.0.113.99');
   resolveProbe({ status: 200, body: { ok: true, remote_enabled: true, all_ok: true, nodes: [{ role: 'primary', name: '旧结果', protocol: 'ss', status: 'yes', ms: 10 }], summary: '旧草稿试测结果' } });
   await settle();
@@ -373,24 +415,25 @@ await test('落地弹窗新建支持 URI 导入、试测远端与创建；编辑
   b.ctx.closeOverlay(true);
 });
 
-await test('落地卡片故障转移条、切回主节点与全链路检测弹窗', async () => {
+await test('代理服务卡片故障转移条支持切回主落地（services/failover-switch）', async () => {
   const b = await boot();
-  b.fixture.data.landings.landings[1].remote_enabled = true;
-  b.fixture.data.landings.landings[0].failover_ids = ['2'];
-  b.fixture.data.landings.landings[0].failover_state = {
-    landing_id: '1', active_tag: 'landing-out-2', active_id: '2', active_name: '备用线路',
+  b.fixture.data.node.anytls.landing_id = '1';
+  b.fixture.data.node.anytls.failover_ids = ['2'];
+  b.fixture.data.node.anytls.failover_state = {
+    landing_id: 'svc-anytls', active_tag: 'landing-out-2', active_id: '2', active_name: '备用线路',
     failed_over: true, all_down: false, last_check: 1795860000,
     nodes: [
       { id: '1', name: '远端出口', tag: 'landing-out-1', healthy: false, checked: true, delay_ms: 0 },
       { id: '2', name: '备用线路', tag: 'landing-out-2', healthy: true, checked: true, delay_ms: 42 },
     ],
   };
-  await b.tab('nodes', { subTab: 'landings' });
-  const first = b.get('state.landings.get("1")');
+  b.fixture.syncNodes();
+  await b.tab('nodes', { refresh: true });
+  const first = b.get('state.services.get("anytls")');
   assert.match(first.root.textContent, /已转移 → 备用线路/);
   assert.match(first.failoverBar.textContent, /当前出口：备用线路 · 42 ms/);
-  await click(findButton(first.failoverBar, '切回主节点'));
-  assert.deepEqual(b.posts.at(-1), { key: 'landings/failover-switch', body: { id: '1', target: 'landing-out-1' } });
+  await click(findButton(first.failoverBar, '切回主落地'));
+  assert.deepEqual(b.posts.at(-1), { key: 'services/failover-switch', body: { id: 'anytls', target: 'landing-out-1' } });
 });
 
 await test('parseRemoteURI 覆盖 SIP002/Legacy SS、UTF-8 密码及 IPv6 SOCKS5', async () => {
@@ -464,14 +507,14 @@ await test('TLS 证书弹窗展示 Docker 同步脚本（Bash 语法安全），
 
 // ==================== 5. 系统维护：防火墙管理、升级、提醒、迁移与日志 ====================
 
-await test('裸金属防火墙管理：端口对账、一键同步缺失 UDP、弹窗放行/删除与 SSH 保护', async () => {
+await test('裸金属防火墙管理：端口对账、一键同步、编辑来源 IP 白名单、就近校验与 SSH 保护', async () => {
   const b = await boot();
   await b.tab('system', { subTab: 'firewall' });
   const fwRoot = b.document.querySelector('#sec-firewall');
   const dlg = b.document.querySelector('#modalDialog');
 
   // 初始夹具故意缺少 Shadowsocks 23457/udp
-  assert.match(fwRoot.textContent, /UFW.*1 个未放行.*缺少 UDP/);
+  assert.match(fwRoot.textContent, /UFW.*1 个待处理.*缺少 UDP/);
   assert.match(fwRoot.textContent, /受保护/);
 
   // 一键同步全部所需端口 -> 缺失归零
@@ -480,7 +523,37 @@ await test('裸金属防火墙管理：端口对账、一键同步缺失 UDP、�
   assert.match(fwRoot.textContent, /已放行/);
   assert.ok(!fwRoot.textContent.includes('缺少 UDP'));
 
-  // 弹窗手动放行自定义端口
+  // 编辑非受保护端口（AnyTLS :23458）来源 IP 白名单 -> 先校验非法 IP（就近显示在 textarea 旁），再填入当前 IP 并保存
+  const editSrcBtns = fwRoot.querySelectorAll('button').filter(btn => btn.textContent.trim() === '编辑来源');
+  assert.ok(editSrcBtns.length >= 1);
+  // 找到 AnyTLS 23458 行的「编辑来源」按钮
+  const anytlsRow = fwRoot.querySelectorAll('tr').find(tr => tr.textContent.includes(':23458'));
+  assert.ok(anytlsRow);
+  await click(findButton(anytlsRow, '编辑来源'));
+  assert.equal(dlg.open, true);
+  const modeSel = dlg.querySelectorAll('select')[1];
+  change(modeSel, 'custom');
+  const srcTa = dlg.querySelector('textarea');
+  input(srcTa, 'bad-ip-entry');
+  await click(findButton(dlg, '保存来源策略'));
+  assert.equal(dlg.open, true, '非法来源 IP 须被拦截');
+  assert.equal(srcTa.getAttribute('aria-invalid'), 'true');
+  assert.match(srcTa.parentNode.nextElementSibling.textContent, /来源 IP 格式无效/);
+
+  // 清空并点击「填入当前访问 IP」+ 追加 CIDR
+  await click(findButton(dlg, '清空列表'));
+  await click(findButton(dlg, '填入当前访问 IP (198.51.100.42)'));
+  assert.equal(srcTa.value, '198.51.100.42');
+  input(srcTa, '198.51.100.42\n203.0.113.0/24');
+  await click(findButton(dlg, '保存来源策略'));
+  assert.equal(dlg.open, false);
+  assert.deepEqual(b.posts.at(-1), {
+    key: 'firewall/rule',
+    body: { action: 'set', port: 23458, proto: 'tcp', comment: 'ansgo', sources: ['198.51.100.42', '203.0.113.0/24'] },
+  });
+  assert.match(fwRoot.textContent, /仅限 IP.*198\.51\.100\.42/);
+
+  // 弹窗手动放行自定义端口（全部来源）
   await click(findButton(fwRoot, '+ 手动放行端口'));
   assert.equal(dlg.open, true);
   input(dlg.querySelector('input[type="number"]'), 29999);
@@ -502,12 +575,22 @@ await test('裸金属防火墙管理：端口对账、一键同步缺失 UDP、�
   assert.deepEqual(b.posts.at(-1), { key: 'firewall/settings', body: { auto_sync: true, auto_cleanup: false } });
 });
 
-await test('Docker 模式防火墙管理展示宿主机命令选项卡且不显示裸金属策略写按钮', async () => {
+await test('Docker 模式防火墙管理支持编辑端口来源策略并即时刷新 4 套宿主机命令，不显示裸金属自动同步表单', async () => {
   const b = await boot({ docker: true });
   await b.tab('system', { subTab: 'firewall' });
   const fwRoot = b.document.querySelector('#sec-firewall');
+  const dlg = b.document.querySelector('#modalDialog');
   assert.match(fwRoot.textContent, /Docker 宿主机网络.*宿主机防火墙放行命令.*ufw allow/);
   assert.equal(fwRoot.querySelector('#fw_auto_sync'), null);
+
+  // Docker 下也可为非受保护端口设置允许来源 IP，宿主机命令立即切换为带 from <IP> 的精确规则
+  const anytlsRow = fwRoot.querySelectorAll('tr').find(tr => tr.textContent.includes(':23458'));
+  await click(findButton(anytlsRow, '编辑来源'));
+  change(dlg.querySelectorAll('select')[1], 'custom');
+  input(dlg.querySelector('textarea'), '198.51.100.42');
+  await click(findButton(dlg, '保存来源策略'));
+  assert.equal(dlg.open, false);
+  assert.match(fwRoot.textContent, /ufw allow proto tcp from 198\.51\.100\.42 to any port 23458/);
 });
 
 await test('系统维护：资源清理、更新检查与升级轮询、提醒历史弹窗、导入导出与日志过滤', async () => {

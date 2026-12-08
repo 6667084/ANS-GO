@@ -367,6 +367,64 @@ finally:
             sb_empty = json.loads(generated.read_text())
             assert sb_empty["inbounds"] == []
         print("PASS multi-port services: 同协议多端口 sing-box/Caddyfile 生成、独立伪装、空服务清理与全局端口冲突拦截")
+
+        # 回归测试：标准代理服务直接绑定纯出站落地（单落地直路由 + 多兜底 svc-failover-<id> selector + Naive 恒直连）
+        secrets.write_text(
+            f"SS_KEY={key}\nSS_METHOD=2022-blake3-aes-128-gcm\n"
+            "ANYTLS_PASS=at1\nANYTLS_UUID=uuid1\n"
+            "SOCKS_USER=sk1\nSOCKS_PASS=skp1\n"
+            "NAIVE_USER=nv1\nNAIVE_PASS=nvp1\n"
+            "SINGBOX_API_SECRET=svc-clash-secret\n"
+        )
+        svc_ld_cfg = {
+            "domain": "your-domain.com", "panel_port": 15608, "caddy_enable": "false",
+            "services_schema": 1, "service_next_id": 2,
+            "landings_schema": 4, "landing_next_id": 3, "singbox_api_port": 19093,
+            "services": [
+                {"id": "anytls", "type": "anytls", "name": "AnyTLS", "enabled": True, "port": 24101, "landing_id": "1", "failover_ids": ["2", "direct"]},
+                {"id": "ss", "type": "ss", "name": "Shadowsocks", "enabled": True, "port": 24102, "method": "2022-blake3-aes-128-gcm", "landing_id": "2"},
+                {"id": "socks", "type": "socks", "name": "SOCKS5", "enabled": True, "port": 24103, "landing_id": ""},
+                {"id": "naive", "type": "naive", "name": "NaiveProxy", "enabled": True, "port": 24104, "landing_id": "1", "failover_ids": ["2"]},
+            ],
+            "landings": [
+                {
+                    "id": "1", "name": "纯出站SS", "enabled": False, "port": 0,
+                    "remote_type": "ss", "remote_enabled": True,
+                    "remote_ss": {"host": "203.0.113.41", "port": 8388, "method": "2022-blake3-aes-128-gcm", "password": key},
+                    "remote_socks": {},
+                },
+                {
+                    "id": "2", "name": "纯出站SOCKS", "enabled": False, "port": 0,
+                    "remote_type": "socks", "remote_enabled": True,
+                    "remote_ss": {},
+                    "remote_socks": {"host": "203.0.113.42", "port": 1080, "user": "u2", "password": "p2"},
+                },
+            ],
+        }
+        sb_svc_ld = generate(svc_ld_cfg)
+        assert sb_svc_ld["experimental"]["clash_api"]["external_controller"] == "127.0.0.1:19093"
+        assert sb_svc_ld["experimental"]["clash_api"]["secret"] == "svc-clash-secret"
+        assert {i["tag"] for i in sb_svc_ld["inbounds"]} == {"anytls-in", "ss-in", "socks-in"}
+        by_tag = {o["tag"]: o for o in sb_svc_ld["outbounds"]}
+        assert "landing-out-1" in by_tag and "landing-out-2" in by_tag
+        assert by_tag["svc-failover-anytls"]["type"] == "selector"
+        assert by_tag["svc-failover-anytls"]["outbounds"] == ["landing-out-1", "landing-out-2", "direct"]
+        assert by_tag["svc-failover-anytls"]["interrupt_exist_connections"] is False
+        assert "svc-failover-naive" not in by_tag
+        assert sb_svc_ld["route"]["rules"] == [
+            {"inbound": ["anytls-in"], "outbound": "svc-failover-anytls"},
+            {"inbound": ["ss-in"], "outbound": "landing-out-2"},
+        ]
+        # 纯出站落地无需 LANDING_1_PASS/UUID 密钥，且单落地（无 failover_ids）不生成 clash_api
+        single_ld_cfg = copy.deepcopy(svc_ld_cfg)
+        single_ld_cfg["services"][0]["failover_ids"] = []
+        sb_single = generate(single_ld_cfg)
+        assert "experimental" not in sb_single
+        assert sb_single["route"]["rules"] == [
+            {"inbound": ["anytls-in"], "outbound": "landing-out-1"},
+            {"inbound": ["ss-in"], "outbound": "landing-out-2"},
+        ]
+        print("PASS service-bound landings: 代理服务绑定纯出站落地、svc-failover selector、免 LANDING 密钥与 Naive 恒直连")
     print("PASS: 新旧 SS/SOCKS、双草稿、显式禁用、源配置只读、临时校验、失败原子性、0600、validate 退出码、并发文件锁")
 
 

@@ -88,6 +88,90 @@ func landingSelectorTag(id string) string {
 	return "landing-failover-" + id
 }
 
+func serviceSelectorTag(id string) string {
+	return "svc-failover-" + id
+}
+
+func serviceFailoverKey(id string) string {
+	return "svc:" + id
+}
+
+// resolveServiceFailoverChain 展开代理服务的有序故障转移候选链：
+// 主落地（s.LandingID）-> 兜底落地列表（s.FailoverIDs，可含 "direct"，去重且防环）。
+// 仅对启用、非 NaiveProxy、已绑定有效主落地且至少存在 1 个有效兜底节点的服务返回长度 >= 2 的候选链。
+func resolveServiceFailoverChain(c Config, s ProxyService) []failoverCandidate {
+	normalizeProxyService(&s)
+	if !s.Enabled || s.Type == "naive" || s.LandingID == "" {
+		return nil
+	}
+	byID := make(map[string]LandingService, len(c.Landings))
+	for _, item := range c.Landings {
+		normalizeLanding(&item)
+		byID[item.ID] = item
+	}
+	primary, ok := byID[s.LandingID]
+	if !ok || !primary.RemoteEnabled {
+		return nil
+	}
+	trialPrimary := primary
+	if validateLandingRemote(&trialPrimary) != "" {
+		return nil
+	}
+	primaryName := strings.TrimSpace(primary.Name)
+	if primaryName == "" {
+		primaryName = "落地 #" + primary.ID
+	}
+	primaryTag := landingOutboundTag(primary.ID)
+	chain := []failoverCandidate{{
+		ID:   primary.ID,
+		Name: primaryName,
+		Tag:  primaryTag,
+	}}
+	seenTags := map[string]bool{primaryTag: true}
+	visited := map[string]bool{primary.ID: true}
+	for _, fid := range s.FailoverIDs {
+		if len(chain) >= 64 {
+			break
+		}
+		if fid == "direct" {
+			if !seenTags["direct"] {
+				seenTags["direct"] = true
+				chain = append(chain, failoverCandidate{ID: "direct", Name: "本机直连", Tag: "direct"})
+			}
+			break
+		}
+		if visited[fid] {
+			continue
+		}
+		target, ok := byID[fid]
+		if !ok || !target.RemoteEnabled {
+			continue
+		}
+		trial := target
+		if validateLandingRemote(&trial) != "" {
+			continue
+		}
+		visited[fid] = true
+		name := strings.TrimSpace(target.Name)
+		if name == "" {
+			name = "落地 #" + target.ID
+		}
+		ttag := landingOutboundTag(target.ID)
+		if !seenTags[ttag] {
+			seenTags[ttag] = true
+			chain = append(chain, failoverCandidate{
+				ID:   target.ID,
+				Name: name,
+				Tag:  ttag,
+			})
+		}
+	}
+	if len(chain) < 2 {
+		return nil
+	}
+	return chain
+}
+
 // resolveLandingFailoverChain 展开无环有序候选链：主远端 -> 显式 failover_ids[] -> 按 BFS 级联下游兜底（防环，遇 direct 终止）。
 // 仅对启用且开启远端出口、且至少存在 1 个有效备节点的落地返回长度 >= 2 的候选链。
 func resolveLandingFailoverChain(c Config, l LandingService) []failoverCandidate {
@@ -172,6 +256,11 @@ func resolveLandingFailoverChain(c Config, l LandingService) []failoverCandidate
 func hasActiveFailover(c Config) bool {
 	for _, l := range c.Landings {
 		if len(resolveLandingFailoverChain(c, l)) >= 2 {
+			return true
+		}
+	}
+	for _, s := range effectiveServices(c) {
+		if len(resolveServiceFailoverChain(c, s)) >= 2 {
 			return true
 		}
 	}
@@ -347,6 +436,11 @@ func (m *failoverManager) pruneRemoved(c Config) {
 			chains[l.ID] = chain
 		}
 	}
+	for _, s := range effectiveServices(c) {
+		if chain := resolveServiceFailoverChain(c, s); len(chain) >= 2 {
+			chains[serviceFailoverKey(s.ID)] = chain
+		}
+	}
 	m.mu.Lock()
 	for id, tr := range m.trackers {
 		chain, ok := chains[id]
@@ -447,6 +541,40 @@ func (c *cycleProbeCache) Do(tag string, fn func() (int64, error)) (int64, error
 	return ent.ms, ent.err
 }
 
+type failoverTarget struct {
+	Key         string
+	Kind        string // "landing" | "service"
+	ID          string
+	Name        string
+	Port        int
+	SelectorTag string
+	Landing     LandingService
+}
+
+func targetFromLanding(l LandingService) failoverTarget {
+	return failoverTarget{
+		Key:         l.ID,
+		Kind:        "landing",
+		ID:          l.ID,
+		Name:        l.Name,
+		Port:        l.Port,
+		SelectorTag: landingSelectorTag(l.ID),
+		Landing:     l,
+	}
+}
+
+func targetFromService(s ProxyService) failoverTarget {
+	return failoverTarget{
+		Key:         serviceFailoverKey(s.ID),
+		Kind:        "service",
+		ID:          s.ID,
+		Name:        s.Name,
+		Port:        s.Port,
+		SelectorTag: serviceSelectorTag(s.ID),
+		Landing:     LandingService{ID: "svc-" + s.ID, Name: s.Name, Port: s.Port},
+	}
+}
+
 func (m *failoverManager) CheckAll(ctx context.Context) {
 	c := configGet()
 	m.pruneRemoved(c)
@@ -459,14 +587,20 @@ func (m *failoverManager) CheckAll(ctx context.Context) {
 	secret := readSingBoxAPISecret()
 	base := m.apiBase(c)
 	type job struct {
-		landing LandingService
-		chain   []failoverCandidate
+		target failoverTarget
+		chain  []failoverCandidate
 	}
 	var jobs []job
 	for _, l := range c.Landings {
 		chain := resolveLandingFailoverChain(c, l)
 		if len(chain) >= 2 {
-			jobs = append(jobs, job{landing: l, chain: chain})
+			jobs = append(jobs, job{target: targetFromLanding(l), chain: chain})
+		}
+	}
+	for _, s := range effectiveServices(c) {
+		chain := resolveServiceFailoverChain(c, s)
+		if len(chain) >= 2 {
+			jobs = append(jobs, job{target: targetFromService(s), chain: chain})
 		}
 	}
 	if len(jobs) == 0 {
@@ -474,7 +608,7 @@ func (m *failoverManager) CheckAll(ctx context.Context) {
 	}
 	cache := &cycleProbeCache{entries: map[string]*cycleProbeResult{}}
 	if len(jobs) == 1 {
-		m.checkLanding(ctx, base, secret, jobs[0].landing, jobs[0].chain, false, cache)
+		m.checkTarget(ctx, base, secret, jobs[0].target, jobs[0].chain, false, cache)
 		return
 	}
 	sem := make(chan struct{}, 4)
@@ -485,7 +619,7 @@ func (m *failoverManager) CheckAll(ctx context.Context) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			m.checkLanding(ctx, base, secret, j.landing, j.chain, false, cache)
+			m.checkTarget(ctx, base, secret, j.target, j.chain, false, cache)
 		}(j)
 	}
 	wg.Wait()
@@ -510,8 +644,60 @@ func (m *failoverManager) CheckLandingNow(ctx context.Context, landingID string)
 	if m.singBoxActiveFn != nil && !m.singBoxActiveFn() {
 		return nil, errors.New("sing-box 未运行")
 	}
-	m.checkLanding(ctx, m.apiBase(c), readSingBoxAPISecret(), *found, chain, true, nil)
+	m.checkTarget(ctx, m.apiBase(c), readSingBoxAPISecret(), targetFromLanding(*found), chain, true, nil)
 	return m.Snapshot(c, *found), nil
+}
+
+func (m *failoverManager) CheckServiceNow(ctx context.Context, svcID string) (*failoverState, error) {
+	c := configGet()
+	svc, ok := findServiceByID(c, svcID)
+	if !ok {
+		return nil, errors.New("未找到代理服务")
+	}
+	chain := resolveServiceFailoverChain(c, svc)
+	if len(chain) < 2 {
+		return nil, errors.New("该代理服务未启用故障转移")
+	}
+	if m.singBoxActiveFn != nil && !m.singBoxActiveFn() {
+		return nil, errors.New("sing-box 未运行")
+	}
+	m.checkTarget(ctx, m.apiBase(c), readSingBoxAPISecret(), targetFromService(svc), chain, true, nil)
+	return m.SnapshotForService(c, svc), nil
+}
+
+func (m *failoverManager) manualSwitchTarget(ctx context.Context, c Config, target failoverTarget, chain []failoverCandidate, targetTag string) (*failoverState, error) {
+	var chosen *failoverCandidate
+	for i := range chain {
+		if chain[i].Tag == targetTag || chain[i].ID == targetTag {
+			chosen = &chain[i]
+			break
+		}
+	}
+	if chosen == nil {
+		return nil, errors.New("目标不在该故障转移候选链中")
+	}
+	if m.singBoxActiveFn != nil && !m.singBoxActiveFn() {
+		return nil, errors.New("sing-box 未运行")
+	}
+	unlock := m.lockLanding(target.Key)
+	defer unlock()
+	base := m.apiBase(c)
+	secret := readSingBoxAPISecret()
+	if err := m.clashSelect(ctx, base, secret, target.SelectorTag, chosen.Tag); err != nil {
+		return nil, fmt.Errorf("切换出口失败: %w", err)
+	}
+	now := time.Now().Unix()
+	m.mu.Lock()
+	tr := m.getOrCreateLocked(target.Key, chain[0].Tag)
+	tr.activeTag = chosen.Tag
+	tr.failedOver = chosen.Tag != chain[0].Tag
+	tr.allDown = false
+	tr.switchedAt = now
+	tr.lastCheck = now
+	tr.failStreaks = map[string]int{}
+	tr.recoverStreaks = map[string]int{}
+	m.mu.Unlock()
+	return m.snapshotForTarget(target.Key, target.ID, chain), nil
 }
 
 func (m *failoverManager) ManualSwitch(ctx context.Context, landingID, targetTag string) (*failoverState, error) {
@@ -530,38 +716,20 @@ func (m *failoverManager) ManualSwitch(ctx context.Context, landingID, targetTag
 	if len(chain) < 2 {
 		return nil, errors.New("该落地未启用故障转移")
 	}
-	var target *failoverCandidate
-	for i := range chain {
-		if chain[i].Tag == targetTag || chain[i].ID == targetTag {
-			target = &chain[i]
-			break
-		}
+	return m.manualSwitchTarget(ctx, c, targetFromLanding(*found), chain, targetTag)
+}
+
+func (m *failoverManager) ManualSwitchService(ctx context.Context, svcID, targetTag string) (*failoverState, error) {
+	c := configGet()
+	svc, ok := findServiceByID(c, svcID)
+	if !ok {
+		return nil, errors.New("未找到代理服务")
 	}
-	if target == nil {
-		return nil, errors.New("目标不在该落地的故障转移候选链中")
+	chain := resolveServiceFailoverChain(c, svc)
+	if len(chain) < 2 {
+		return nil, errors.New("该代理服务未启用故障转移")
 	}
-	if m.singBoxActiveFn != nil && !m.singBoxActiveFn() {
-		return nil, errors.New("sing-box 未运行")
-	}
-	unlock := m.lockLanding(found.ID)
-	defer unlock()
-	base := m.apiBase(c)
-	secret := readSingBoxAPISecret()
-	if err := m.clashSelect(ctx, base, secret, landingSelectorTag(found.ID), target.Tag); err != nil {
-		return nil, fmt.Errorf("切换出口失败: %w", err)
-	}
-	now := time.Now().Unix()
-	m.mu.Lock()
-	tr := m.getOrCreateLocked(found.ID, chain[0].Tag)
-	tr.activeTag = target.Tag
-	tr.failedOver = target.Tag != chain[0].Tag
-	tr.allDown = false
-	tr.switchedAt = now
-	tr.lastCheck = now
-	tr.failStreaks = map[string]int{}
-	tr.recoverStreaks = map[string]int{}
-	m.mu.Unlock()
-	return m.Snapshot(c, *found), nil
+	return m.manualSwitchTarget(ctx, c, targetFromService(svc), chain, targetTag)
 }
 
 func (m *failoverManager) getOrCreateLocked(id, primaryTag string) *landingFailoverTracker {
@@ -582,12 +750,12 @@ func candidateByTag(chain []failoverCandidate, tag string) (int, failoverCandida
 	return 0, chain[0]
 }
 
-func (m *failoverManager) checkLanding(ctx context.Context, base, secret string, l LandingService, chain []failoverCandidate, probeAll bool, cache *cycleProbeCache) {
-	unlock := m.lockLanding(l.ID)
+func (m *failoverManager) checkTarget(ctx context.Context, base, secret string, target failoverTarget, chain []failoverCandidate, probeAll bool, cache *cycleProbeCache) {
+	unlock := m.lockLanding(target.Key)
 	defer unlock()
 	startEpoch := m.configEpoch.Load()
 
-	selTag := landingSelectorTag(l.ID)
+	selTag := target.SelectorTag
 	primary := chain[0]
 
 	// 1. 同步 sing-box 当前实际选中的出站（处理 sing-box 重启复位到 default 的情况）
@@ -601,7 +769,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 		}
 	} else {
 		m.mu.RLock()
-		if tr, ok := m.trackers[l.ID]; ok && tr.activeTag != "" {
+		if tr, ok := m.trackers[target.Key]; ok && tr.activeTag != "" {
 			activeTag = tr.activeTag
 		}
 		m.mu.RUnlock()
@@ -611,7 +779,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	now := time.Now().Unix()
 
 	m.mu.Lock()
-	tr := m.getOrCreateLocked(l.ID, primary.Tag)
+	tr := m.getOrCreateLocked(target.Key, primary.Tag)
 	tr.activeTag = activeTag
 	tr.failedOver = activeTag != primary.Tag
 	tr.cycle++
@@ -626,7 +794,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 		})
 		if err == nil {
 			m.mu.Lock()
-			tr := m.getOrCreateLocked(l.ID, primary.Tag)
+			tr := m.getOrCreateLocked(target.Key, primary.Tag)
 			tr.nodeStates[cand.Tag] = failoverNodeState{
 				ID: cand.ID, Name: cand.Name, Tag: cand.Tag,
 				Healthy: true, Checked: true, DelayMS: ms,
@@ -641,7 +809,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 		}
 		errMsg := err.Error()
 		m.mu.Lock()
-		tr := m.getOrCreateLocked(l.ID, primary.Tag)
+		tr := m.getOrCreateLocked(target.Key, primary.Tag)
 		tr.nodeStates[cand.Tag] = failoverNodeState{
 			ID: cand.ID, Name: cand.Name, Tag: cand.Tag,
 			Healthy: false, Checked: true, LastError: errMsg,
@@ -654,7 +822,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	probeDirect := func() {
 		probed["direct"] = true
 		m.mu.Lock()
-		tr := m.getOrCreateLocked(l.ID, primary.Tag)
+		tr := m.getOrCreateLocked(target.Key, primary.Tag)
 		tr.nodeStates["direct"] = failoverNodeState{
 			ID: "direct", Name: "本机直连", Tag: "direct",
 			Healthy: true, Checked: true,
@@ -698,7 +866,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 
 	if !activeHealthy {
 		m.mu.Lock()
-		tr := m.getOrCreateLocked(l.ID, primary.Tag)
+		tr := m.getOrCreateLocked(target.Key, primary.Tag)
 		tr.failStreaks[activeCand.Tag]++
 		streak := tr.failStreaks[activeCand.Tag]
 		tr.lastCheck = now
@@ -732,9 +900,9 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 				if err := m.clashSelect(ctx, base, secret, selTag, chosen.Tag); err != nil {
 					log.Printf("failover: 切换 %s -> %s 失败: %v", selTag, chosen.Tag, err)
 				} else {
-					log.Printf("failover: 落地 #%s(%s) 自动故障转移 %s -> %s (%s)", l.ID, l.Name, activeCand.Name, chosen.Name, activeErr)
+					log.Printf("failover: %s(%s) 自动故障转移 %s -> %s (%s)", target.Key, target.Name, activeCand.Name, chosen.Name, activeErr)
 					m.mu.Lock()
-					tr := m.getOrCreateLocked(l.ID, primary.Tag)
+					tr := m.getOrCreateLocked(target.Key, primary.Tag)
 					tr.activeTag = chosen.Tag
 					tr.failedOver = chosen.Tag != primary.Tag
 					tr.allDown = false
@@ -744,14 +912,14 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 					tr.recoverStreaks = map[string]int{}
 					m.mu.Unlock()
 					if m.notifySwitchFn != nil {
-						m.notifySwitchFn(l, activeCand.Name, chosen.Name, activeErr)
+						m.notifySwitchFn(target.Landing, activeCand.Name, chosen.Name, activeErr)
 					}
 					return
 				}
 			} else {
 				shouldAlert := false
 				m.mu.Lock()
-				tr := m.getOrCreateLocked(l.ID, primary.Tag)
+				tr := m.getOrCreateLocked(target.Key, primary.Tag)
 				if !tr.allDown {
 					tr.allDown = true
 					shouldAlert = true
@@ -759,9 +927,9 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 				tr.lastCheck = now
 				m.mu.Unlock()
 				if shouldAlert {
-					log.Printf("failover: 落地 #%s(%s) 全部候选出口不可用: %s", l.ID, l.Name, activeErr)
+					log.Printf("failover: %s(%s) 全部候选出口不可用: %s", target.Key, target.Name, activeErr)
 					if m.notifyAllDownFn != nil {
-						m.notifyAllDownFn(l, activeErr)
+						m.notifyAllDownFn(target.Landing, activeErr)
 					}
 				}
 				return
@@ -772,7 +940,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 
 	// 当前节点健康，清除 allDown
 	m.mu.Lock()
-	tr = m.getOrCreateLocked(l.ID, primary.Tag)
+	tr = m.getOrCreateLocked(target.Key, primary.Tag)
 	tr.allDown = false
 	tr.lastCheck = now
 	m.mu.Unlock()
@@ -789,7 +957,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 				continue
 			}
 			m.mu.Lock()
-			tr := m.getOrCreateLocked(l.ID, primary.Tag)
+			tr := m.getOrCreateLocked(target.Key, primary.Tag)
 			tr.recoverStreaks[cand.Tag]++
 			rStreak := tr.recoverStreaks[cand.Tag]
 			m.mu.Unlock()
@@ -800,9 +968,9 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 				if err := m.clashSelect(ctx, base, secret, selTag, cand.Tag); err != nil {
 					log.Printf("failover: 回切 %s -> %s 失败: %v", selTag, cand.Tag, err)
 				} else {
-					log.Printf("failover: 落地 #%s(%s) 已恢复回切 %s -> %s (%dms)", l.ID, l.Name, activeCand.Name, cand.Name, ms)
+					log.Printf("failover: %s(%s) 已恢复回切 %s -> %s (%dms)", target.Key, target.Name, activeCand.Name, cand.Name, ms)
 					m.mu.Lock()
-					tr := m.getOrCreateLocked(l.ID, primary.Tag)
+					tr := m.getOrCreateLocked(target.Key, primary.Tag)
 					tr.activeTag = cand.Tag
 					tr.failedOver = cand.Tag != primary.Tag
 					tr.switchedAt = now
@@ -810,7 +978,7 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 					tr.recoverStreaks = map[string]int{}
 					m.mu.Unlock()
 					if m.notifyRecoverFn != nil {
-						m.notifyRecoverFn(l, activeCand.Name, cand.Name, ms)
+						m.notifyRecoverFn(target.Landing, activeCand.Name, cand.Name, ms)
 					}
 				}
 				return
@@ -828,14 +996,13 @@ func (m *failoverManager) checkLanding(ctx context.Context, base, secret string,
 	}
 }
 
-func (m *failoverManager) Snapshot(c Config, l LandingService) *failoverState {
-	chain := resolveLandingFailoverChain(c, l)
+func (m *failoverManager) snapshotForTarget(key, id string, chain []failoverCandidate) *failoverState {
 	if len(chain) < 2 {
 		return nil
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	tr := m.trackers[l.ID]
+	tr := m.trackers[key]
 	activeTag := chain[0].Tag
 	failedOver := false
 	allDown := false
@@ -866,7 +1033,7 @@ func (m *failoverManager) Snapshot(c Config, l LandingService) *failoverState {
 		})
 	}
 	return &failoverState{
-		LandingID:  l.ID,
+		LandingID:  id,
 		ActiveTag:  activeCand.Tag,
 		ActiveID:   activeCand.ID,
 		ActiveName: activeCand.Name,
@@ -876,6 +1043,16 @@ func (m *failoverManager) Snapshot(c Config, l LandingService) *failoverState {
 		SwitchedAt: switchedAt,
 		Nodes:      nodes,
 	}
+}
+
+func (m *failoverManager) Snapshot(c Config, l LandingService) *failoverState {
+	chain := resolveLandingFailoverChain(c, l)
+	return m.snapshotForTarget(l.ID, l.ID, chain)
+}
+
+func (m *failoverManager) SnapshotForService(c Config, s ProxyService) *failoverState {
+	chain := resolveServiceFailoverChain(c, s)
+	return m.snapshotForTarget(serviceFailoverKey(s.ID), s.ID, chain)
 }
 
 func (m *failoverManager) clashRequest(ctx context.Context, method, rawURL, secret string, body any) (int, []byte, error) {
@@ -1019,6 +1196,43 @@ func landingFailoverSwitchHandler(w http.ResponseWriter, r *http.Request) {
 		st, err = failoverMgr.CheckLandingNow(r.Context(), b.ID)
 	} else {
 		st, err = failoverMgr.ManualSwitch(r.Context(), b.ID, b.Target)
+	}
+	if err != nil {
+		jerr(w, 400, err.Error())
+		return
+	}
+	jwrite(w, 200, map[string]any{"ok": true, "failover_state": st})
+}
+
+// serviceFailoverSwitchHandler 处理代理服务的故障转移立即探测或手动切换出口。
+// POST {id, target?}
+func serviceFailoverSwitchHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		jerr(w, 405, "方法不允许")
+		return
+	}
+	var b struct {
+		ID     string `json:"id"`
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+		jerr(w, 400, "请求格式错误")
+		return
+	}
+	b.ID = strings.TrimSpace(b.ID)
+	b.Target = strings.TrimSpace(b.Target)
+	if b.ID == "" {
+		jerr(w, 400, "缺少代理服务 id")
+		return
+	}
+	var (
+		st  *failoverState
+		err error
+	)
+	if b.Target == "" {
+		st, err = failoverMgr.CheckServiceNow(r.Context(), b.ID)
+	} else {
+		st, err = failoverMgr.ManualSwitchService(r.Context(), b.ID, b.Target)
 	}
 	if err != nil {
 		jerr(w, 400, err.Error())

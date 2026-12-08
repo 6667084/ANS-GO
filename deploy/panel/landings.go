@@ -366,7 +366,9 @@ func migrateLandingsWithSplit(c *Config) (bool, []string) {
 		c.Landings[i].FailoverRemotes = nil
 	}
 
-	c.LandingsSchema = 3
+	if c.LandingsSchema < 3 {
+		c.LandingsSchema = 3
+	}
 	after, _ := json.Marshal(c)
 	return string(before) != string(after), splitIDs
 }
@@ -501,7 +503,7 @@ func (p landingPatch) apply(l *LandingService) string {
 	if l.Name == "" || utf8.RuneCountInString(l.Name) > 64 {
 		return "名称需为 1-64 字符"
 	}
-	if !validPort(l.Port) {
+	if (l.Enabled || l.Port != 0) && !validPort(l.Port) {
 		return "端口必须在 1-65535 范围"
 	}
 	if p.Password != nil && (strings.TrimSpace(*p.Password) == "" || strings.ContainsAny(*p.Password, "\r\n")) {
@@ -781,22 +783,34 @@ func stringSliceEqual(a, b []string) bool {
 	return true
 }
 
+func landingRemoteSpecChanged(oldL, newL LandingService) bool {
+	normalizeLanding(&oldL)
+	normalizeLanding(&newL)
+	if oldL.RemoteEnabled != newL.RemoteEnabled {
+		return true
+	}
+	if !newL.RemoteEnabled {
+		return false
+	}
+	return oldL.RemoteType != newL.RemoteType ||
+		oldL.RemoteHost != newL.RemoteHost ||
+		oldL.RemotePort != newL.RemotePort ||
+		oldL.RemoteMethod != newL.RemoteMethod ||
+		oldL.RemoteUser != newL.RemoteUser ||
+		oldL.RemotePassword != newL.RemotePassword
+}
+
 func landingRuntimeChanged(oldL, newL LandingService, oldPass, newPass string) bool {
 	normalizeLanding(&oldL)
 	normalizeLanding(&newL)
-	if oldL.Enabled != newL.Enabled || oldL.Port != newL.Port || oldL.RemoteEnabled != newL.RemoteEnabled {
+	if oldL.Enabled != newL.Enabled || (newL.Enabled && oldL.Port != newL.Port) || (oldL.Enabled && newL.Enabled && oldL.RemoteEnabled != newL.RemoteEnabled) {
 		return true
 	}
 	if newL.Enabled && oldPass != newPass {
 		return true
 	}
-	if newL.RemoteEnabled {
-		if oldL.RemoteType != newL.RemoteType ||
-			oldL.RemoteHost != newL.RemoteHost ||
-			oldL.RemotePort != newL.RemotePort ||
-			oldL.RemoteMethod != newL.RemoteMethod ||
-			oldL.RemoteUser != newL.RemoteUser ||
-			oldL.RemotePassword != newL.RemotePassword {
+	if newL.Enabled && newL.RemoteEnabled {
+		if landingRemoteSpecChanged(oldL, newL) {
 			return true
 		}
 		if !stringSliceEqual(effectiveFailoverIDs(oldL), effectiveFailoverIDs(newL)) {
@@ -861,7 +875,9 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 			jerr(w, 400, fmt.Sprintf("落地服务最多 %d 个", maxLandings))
 			return
 		}
-		if p.Port == nil || *p.Port == 0 {
+		pureOutbound := p.Enabled != nil && !*p.Enabled && p.Password == nil && (p.Port == nil || *p.Port == 0)
+		wantSecrets := !pureOutbound
+		if !pureOutbound && (p.Port == nil || *p.Port == 0) {
 			autoPort, err := pickAvailableLandingPort(c)
 			if err != nil {
 				jerr(w, 500, err.Error())
@@ -877,7 +893,10 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 				customPass = strings.TrimSpace(*p.Password)
 			}
 		}
-		l := LandingService{ID: strconv.Itoa(c.LandingNextID), Enabled: true, RemoteType: "ss"}
+		l := LandingService{ID: strconv.Itoa(c.LandingNextID), Enabled: !pureOutbound, RemoteType: "ss"}
+		if pureOutbound && p.RemoteEnabled == nil {
+			l.RemoteEnabled = true
+		}
 		if msg := p.apply(&l); msg != "" {
 			jerr(w, 400, msg)
 			return
@@ -885,12 +904,19 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		c.LandingNextID++
 		c.Landings = append(c.Landings, l)
 		idx = len(c.Landings) - 1
-		prev := secretChange
-		secretChange = func() error {
-			if err := prev(); err != nil {
-				return err
+		if !wantSecrets {
+			needRuntimeApply = len(splitIDs) > 0
+		} else {
+			if !l.Enabled {
+				needRuntimeApply = len(splitIDs) > 0
 			}
-			return generateLandingSecretsWithPassword(l.ID, customPass)
+			prev := secretChange
+			secretChange = func() error {
+				if err := prev(); err != nil {
+					return err
+				}
+				return generateLandingSecretsWithPassword(l.ID, customPass)
+			}
 		}
 	} else {
 		if idx < 0 {
@@ -905,6 +931,14 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 				jerr(w, 400, msg)
 				return
 			}
+			if c.Landings[idx].Enabled && !validPort(c.Landings[idx].Port) {
+				autoPort, err := pickAvailableLandingPort(c)
+				if err != nil {
+					jerr(w, 500, err.Error())
+					return
+				}
+				c.Landings[idx].Port = autoPort
+			}
 			newPass := oldPass
 			passChanged := false
 			if p.Password != nil && strings.TrimSpace(*p.Password) != oldPass {
@@ -918,8 +952,32 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 					}
 					return setLandingPassword(p.ID, pw)
 				}
+			} else if c.Landings[idx].Enabled && (secMapBefore["LANDING_"+p.ID+"_PASS"] == "" || secMapBefore["LANDING_"+p.ID+"_UUID"] == "") {
+				prev := secretChange
+				lid := p.ID
+				secretChange = func() error {
+					if err := prev(); err != nil {
+						return err
+					}
+					return generateLandingSecrets(lid)
+				}
 			}
-			needRuntimeApply = len(splitIDs) > 0 || landingRuntimeChanged(oldL, c.Landings[idx], oldPass, newPass)
+			refByActive := false
+			for _, s := range effectiveServices(c) {
+				if s.Enabled && serviceReferencesLanding(s, p.ID) {
+					refByActive = true
+					break
+				}
+			}
+			if !refByActive {
+				for _, other := range c.Landings {
+					if other.ID != p.ID && other.Enabled && landingReferencesTarget(other, p.ID) {
+						refByActive = true
+						break
+					}
+				}
+			}
+			needRuntimeApply = len(splitIDs) > 0 || landingRuntimeChanged(oldL, c.Landings[idx], oldPass, newPass) || (refByActive && landingRemoteSpecChanged(oldL, c.Landings[idx]))
 			oldJSON, _ := json.Marshal(oldL)
 			newJSON, _ := json.Marshal(c.Landings[idx])
 			needPersist = len(splitIDs) > 0 || passChanged || string(oldJSON) != string(newJSON)
@@ -930,9 +988,15 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 					return
 				}
 			}
+			for _, svc := range effectiveServices(c) {
+				if serviceReferencesLanding(svc, p.ID) {
+					jerr(w, 400, fmt.Sprintf("该落地节点正被代理服务「%s」设为出口或兜底落地，请先修改「%s」的落地设置后再删除", svc.Name, svc.Name))
+					return
+				}
+			}
 			removedL := c.Landings[idx]
 			c.Landings = append(c.Landings[:idx], c.Landings[idx+1:]...)
-			needRuntimeApply = len(splitIDs) > 0 || removedL.Enabled || removedL.RemoteEnabled
+			needRuntimeApply = len(splitIDs) > 0 || removedL.Enabled
 			prev := secretChange
 			secretChange = func() error {
 				if err := prev(); err != nil {
@@ -952,6 +1016,10 @@ func landingMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}
 	}
 	if msg := validateAllLandingsFailover(c); msg != "" {
+		jerr(w, 400, msg)
+		return
+	}
+	if msg := validateAllServicesFailover(c); msg != "" {
 		jerr(w, 400, msg)
 		return
 	}

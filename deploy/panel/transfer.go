@@ -27,18 +27,20 @@ type configBundleMeta struct {
 }
 
 type exportedService struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Enabled  bool   `json:"enabled"`
-	Port     int    `json:"port"`
-	Method   string `json:"method,omitempty"`
-	Key      string `json:"key,omitempty"`
-	User     string `json:"user,omitempty"`
-	Pass     string `json:"pass,omitempty"`
-	UUID     string `json:"uuid,omitempty"`
-	Disguise string `json:"disguise,omitempty"`
-	URI      string `json:"uri,omitempty"`
+	ID          string   `json:"id"`
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	Enabled     bool     `json:"enabled"`
+	Port        int      `json:"port"`
+	Method      string   `json:"method,omitempty"`
+	Key         string   `json:"key,omitempty"`
+	User        string   `json:"user,omitempty"`
+	Pass        string   `json:"pass,omitempty"`
+	UUID        string   `json:"uuid,omitempty"`
+	Disguise    string   `json:"disguise,omitempty"`
+	LandingID   string   `json:"landing_id,omitempty"`
+	FailoverIDs []string `json:"failover_ids,omitempty"`
+	URI         string   `json:"uri,omitempty"`
 }
 
 type exportedLanding struct {
@@ -159,14 +161,20 @@ func configOverviewHandler(w http.ResponseWriter, r *http.Request) {
 	for _, s := range svcs {
 		creds := readServiceCredsFromMap(s, secMap)
 		uri := buildServiceURI(c, s, creds, bracketHost)
+		fids := normalizeFailoverIDs(s.FailoverIDs)
+		if fids == nil {
+			fids = []string{}
+		}
 		svcSummary = append(svcSummary, map[string]any{
-			"id":         s.ID,
-			"type":       s.Type,
-			"name":       s.Name,
-			"enabled":    s.Enabled,
-			"port":       s.Port,
-			"is_default": isDefaultServiceID(s.ID),
-			"has_uri":    s.Enabled && uri != "",
+			"id":           s.ID,
+			"type":         s.Type,
+			"name":         s.Name,
+			"enabled":      s.Enabled,
+			"port":         s.Port,
+			"is_default":   isDefaultServiceID(s.ID),
+			"landing_id":   s.LandingID,
+			"failover_ids": fids,
+			"has_uri":      s.Enabled && uri != "",
 		})
 	}
 
@@ -331,13 +339,15 @@ func configExportHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			creds := readServiceCredsFromMap(s, secMap)
 			es := exportedService{
-				ID:       s.ID,
-				Type:     s.Type,
-				Name:     s.Name,
-				Enabled:  s.Enabled,
-				Port:     s.Port,
-				Method:   s.Method,
-				Disguise: s.Disguise,
+				ID:          s.ID,
+				Type:        s.Type,
+				Name:        s.Name,
+				Enabled:     s.Enabled,
+				Port:        s.Port,
+				Method:      s.Method,
+				Disguise:    s.Disguise,
+				LandingID:   s.LandingID,
+				FailoverIDs: normalizeFailoverIDs(s.FailoverIDs),
 			}
 			if s.Type == "ss" {
 				es.Method = creds.Method
@@ -659,6 +669,11 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		secPlan          secretMutationPlan
 		importedSvcIDs   = map[string]bool{}
 		importedLdIDs    = map[string]bool{}
+		rawSvcLandingRef = map[string]struct {
+			landingID   string
+			failoverIDs []string
+		}{}
+		importedLdIDMap  = map[string]string{}
 		impactAddedSvc   = []string{}
 		impactUpdatedSvc = []string{}
 		impactDisableSvc = []string{}
@@ -990,6 +1005,15 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			usedSvcIDs[targetID] = true
 			importedSvcIDs[targetID] = true
+			if svcType != "naive" && strings.TrimSpace(imp.LandingID) != "" {
+				rawSvcLandingRef[targetID] = struct {
+					landingID   string
+					failoverIDs []string
+				}{
+					landingID:   strings.TrimSpace(imp.LandingID),
+					failoverIDs: normalizeFailoverIDs(imp.FailoverIDs),
+				}
+			}
 			if err := secPlan.addServiceCreds(svc, creds); err != nil {
 				jerr(w, 500, "准备服务凭证失败: "+err.Error())
 				return
@@ -1067,7 +1091,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 				jerr(w, 400, fmt.Sprintf("落地服务名称非法（需为 1-64 字符且不含换行）: %s", imp.Name))
 				return
 			}
-			if !validPort(imp.Port) {
+			if (imp.Enabled || imp.Port != 0) && !validPort(imp.Port) {
 				jerr(w, 400, fmt.Sprintf("落地服务「%s」端口非法: %d", name, imp.Port))
 				return
 			}
@@ -1083,6 +1107,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			usedLdIDs[targetID] = true
 			if origID != "" {
 				idMap[origID] = targetID
+				importedLdIDMap[origID] = targetID
 			}
 
 			l := LandingService{
@@ -1118,34 +1143,36 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			l.FailoverID = ""
 			l.FailoverRemotes = nil
 
-			// 准备落地入站 AnyTLS 密码和 UUID
+			// 准备落地入站 AnyTLS 密码和 UUID（纯出口落地节点无入站端口时无需生成多余密钥）
 			pass := strings.TrimSpace(imp.Password)
 			uuid := strings.TrimSpace(imp.UUID)
 			if strings.ContainsAny(pass, "\r\n\x00") || strings.ContainsAny(uuid, "\r\n\x00") {
 				jerr(w, 400, fmt.Sprintf("落地服务「%s」入站凭证包含非法换行字符", l.Name))
 				return
 			}
-			if pass == "" {
-				var err error
-				pass, err = randomHexBytes(32)
-				if err != nil {
-					jerr(w, 500, "生成落地密码失败: "+err.Error())
-					return
+			if l.Enabled || l.Port > 0 || pass != "" || uuid != "" {
+				if pass == "" {
+					var err error
+					pass, err = randomHexBytes(32)
+					if err != nil {
+						jerr(w, 500, "生成落地密码失败: "+err.Error())
+						return
+					}
+					if l.Enabled || !b.IncludesSecrets {
+						warnings = append(warnings, fmt.Sprintf("落地「%s」未包含入站密码，已自动生成新密码", l.Name))
+					}
 				}
-				if l.Enabled || !b.IncludesSecrets {
-					warnings = append(warnings, fmt.Sprintf("落地「%s」未包含入站密码，已自动生成新密码", l.Name))
+				if uuid == "" {
+					var err error
+					uuid, err = randomUUIDv4()
+					if err != nil {
+						jerr(w, 500, "生成落地 UUID 失败: "+err.Error())
+						return
+					}
 				}
+				secPlan.addPair("LANDING_"+targetID+"_PASS", pass)
+				secPlan.addPair("LANDING_"+targetID+"_UUID", uuid)
 			}
-			if uuid == "" {
-				var err error
-				uuid, err = randomUUIDv4()
-				if err != nil {
-					jerr(w, 500, "生成落地 UUID 失败: "+err.Error())
-					return
-				}
-			}
-			secPlan.addPair("LANDING_"+targetID+"_PASS", pass)
-			secPlan.addPair("LANDING_"+targetID+"_UUID", uuid)
 
 			idx := len(next.Landings)
 			next.Landings = append(next.Landings, l)
@@ -1204,13 +1231,99 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 			secPlan.removePrefixes = append(secPlan.removePrefixes, "LANDING_")
 		}
 
-		next.LandingsSchema = 3
+		if next.LandingsSchema < 3 {
+			next.LandingsSchema = 3
+		}
 		if msg := validateAllLandingsFailover(next); msg != "" {
 			jerr(w, 400, msg)
 			return
 		}
 		reloadSB = true
 		appliedSections = append(appliedSections, "landings")
+	}
+
+	// ---- 4.5 代理服务落地引用重映射 ----
+	if len(rawSvcLandingRef) > 0 || (wantLandings && mode == "replace") {
+		ldByID := make(map[string]LandingService, len(next.Landings))
+		for _, l := range next.Landings {
+			normalizeLanding(&l)
+			ldByID[l.ID] = l
+		}
+		resolveRef := func(orig string) (string, bool) {
+			if orig == "direct" {
+				return "direct", true
+			}
+			if wantLandings {
+				mapped, ok := importedLdIDMap[orig]
+				if !ok {
+					return "", false
+				}
+				t, ex := ldByID[mapped]
+				if !ex || !t.RemoteEnabled {
+					return "", false
+				}
+				return mapped, true
+			}
+			t, ex := ldByID[orig]
+			if !ex || !t.RemoteEnabled {
+				return "", false
+			}
+			return orig, true
+		}
+		for i := range next.Services {
+			s := &next.Services[i]
+			if ref, hasRef := rawSvcLandingRef[s.ID]; hasRef {
+				mappedPrimary, ok := resolveRef(ref.landingID)
+				if !ok || mappedPrimary == "direct" {
+					warnings = append(warnings, fmt.Sprintf("代理服务「%s」所绑定的落地节点 #%s 未一同导入或无有效远端，已回退为 direct 直连", s.Name, ref.landingID))
+					s.LandingID = ""
+					s.FailoverIDs = nil
+					continue
+				}
+				s.LandingID = mappedPrimary
+				remapped := make([]string, 0, len(ref.failoverIDs))
+				seen := map[string]bool{mappedPrimary: true}
+				for _, fid := range ref.failoverIDs {
+					mID, ok2 := resolveRef(fid)
+					if !ok2 {
+						warnings = append(warnings, fmt.Sprintf("代理服务「%s」已跳过未一同导入或无效的兜底落地 #%s", s.Name, fid))
+						continue
+					}
+					if seen[mID] || len(remapped) >= maxFailoverIDs {
+						continue
+					}
+					seen[mID] = true
+					remapped = append(remapped, mID)
+				}
+				s.FailoverIDs = remapped
+				normalizeProxyService(s)
+				reloadSB = true
+			} else if wantLandings && mode == "replace" && s.LandingID != "" {
+				// 仅覆盖导入了落地列表，原有代理服务若指向已不存在的落地则安全回退 direct
+				if t, ok := ldByID[s.LandingID]; !ok || !t.RemoteEnabled {
+					warnings = append(warnings, fmt.Sprintf("原有代理服务「%s」原绑定的落地 #%s 在新落地列表中不存在，已自动回退为 direct 直连", s.Name, s.LandingID))
+					s.LandingID = ""
+					s.FailoverIDs = nil
+					reloadSB = true
+				} else if len(s.FailoverIDs) > 0 {
+					kept := make([]string, 0, len(s.FailoverIDs))
+					for _, fid := range s.FailoverIDs {
+						if fid == "direct" {
+							kept = append(kept, "direct")
+							continue
+						}
+						if bt, ok2 := ldByID[fid]; ok2 && bt.RemoteEnabled {
+							kept = append(kept, fid)
+						}
+					}
+					s.FailoverIDs = kept
+				}
+			}
+		}
+		if msg := validateAllServicesFailover(next); msg != "" {
+			jerr(w, 400, msg)
+			return
+		}
 	}
 
 	// ---- 5. 消息提醒配置 ----
@@ -1492,7 +1605,7 @@ func configImportHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if wantLandings {
+	if wantLandings || wantServices {
 		failoverMgr.NotifyConfigChanged()
 	}
 	fwSync := syncFirewallForConfigChange(old, next)

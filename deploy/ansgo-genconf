@@ -248,9 +248,6 @@ def resolve_failover_chain(L):
         append_targets(cur.get("failover_ids") or [])
     return chain if len(chain) >= 2 else []
 
-def has_active_failover():
-    return any(len(resolve_failover_chain(L)) >= 2 for L in LANDINGS)
-
 try:
     SINGBOX_API_PORT = int(g("singbox_api_port", 0) or 0)
 except (ValueError, TypeError):
@@ -293,10 +290,10 @@ def normalize_services(source):
     use_list = int(source.get("services_schema") or 0) >= 1 or (isinstance(raw_svcs, list) and len(raw_svcs) > 0)
     if not use_list:
         return [
-            {"id": "anytls", "type": "anytls", "name": "AnyTLS", "enabled": SVC_ANYTLS, "port": ANYTLS_PORT},
-            {"id": "naive", "type": "naive", "name": "NaiveProxy", "enabled": SVC_NAIVE, "port": NAIVE_PORT, "disguise": ""},
-            {"id": "ss", "type": "ss", "name": "Shadowsocks", "enabled": SVC_SS, "port": SS_PORT, "method": g("ss_method", "") or "2022-blake3-aes-128-gcm"},
-            {"id": "socks", "type": "socks", "name": "SOCKS5", "enabled": SVC_SOCKS, "port": SOCKS_PORT},
+            {"id": "anytls", "type": "anytls", "name": "AnyTLS", "enabled": SVC_ANYTLS, "port": ANYTLS_PORT, "landing_id": "", "failover_ids": []},
+            {"id": "naive", "type": "naive", "name": "NaiveProxy", "enabled": SVC_NAIVE, "port": NAIVE_PORT, "disguise": "", "landing_id": "", "failover_ids": []},
+            {"id": "ss", "type": "ss", "name": "Shadowsocks", "enabled": SVC_SS, "port": SS_PORT, "method": g("ss_method", "") or "2022-blake3-aes-128-gcm", "landing_id": "", "failover_ids": []},
+            {"id": "socks", "type": "socks", "name": "SOCKS5", "enabled": SVC_SOCKS, "port": SOCKS_PORT, "landing_id": "", "failover_ids": []},
         ]
     if raw_svcs is None:
         raw_svcs = []
@@ -323,6 +320,18 @@ def normalize_services(source):
         enabled = _to_bool(item.get("enabled"))
         if enabled and not (1 <= port <= 65535):
             raise ValueError(f"启用的代理服务 {sid} 端口非法: {port}")
+        landing_id = str(item.get("landing_id") or "").strip()
+        if landing_id.lower() == "direct":
+            landing_id = ""
+        if stype == "naive":
+            landing_id = ""
+            svc_fids = []
+        else:
+            svc_fids = _normalize_failover_ids(item.get("failover_ids"), "")
+            if landing_id:
+                svc_fids = [fid for fid in svc_fids if fid != landing_id]
+            else:
+                svc_fids = []
         out.append({
             "id": sid,
             "type": stype,
@@ -331,10 +340,63 @@ def normalize_services(source):
             "port": port,
             "method": str(item.get("method") or "").strip(),
             "disguise": str(item.get("disguise") or "").strip(),
+            "landing_id": landing_id,
+            "failover_ids": svc_fids,
         })
     return out
 
 SERVICES = normalize_services(cfg)
+
+def resolve_service_failover_chain(svc):
+    if not svc.get("enabled") or svc.get("type") == "naive":
+        return []
+    lid = str(svc.get("landing_id") or "").strip()
+    if not lid:
+        return []
+    primary = LANDING_BY_ID.get(lid)
+    if not primary or not _landing_remote_ready(primary):
+        return []
+    primary_tag = f"landing-out-{lid}"
+    chain = [primary_tag]
+    seen_tags = {primary_tag}
+    visited = {lid}
+    queue = []
+    hit_direct = False
+
+    def append_targets(ids):
+        nonlocal hit_direct
+        for fid in ids:
+            if len(chain) >= 64 or hit_direct:
+                return
+            if fid == "direct":
+                if "direct" not in seen_tags:
+                    seen_tags.add("direct")
+                    chain.append("direct")
+                hit_direct = True
+                return
+            if fid in visited:
+                continue
+            target = LANDING_BY_ID.get(fid)
+            if not target or not _landing_remote_ready(target):
+                continue
+            visited.add(fid)
+            ttag = f"landing-out-{fid}"
+            if ttag not in seen_tags:
+                seen_tags.add(ttag)
+                chain.append(ttag)
+                queue.append(target)
+
+    append_targets(svc.get("failover_ids") or [])
+    while not hit_direct and queue and len(chain) < 64:
+        cur = queue.pop(0)
+        append_targets(cur.get("failover_ids") or [])
+    return chain if len(chain) >= 2 else []
+
+def has_active_failover():
+    return (
+        any(len(resolve_service_failover_chain(s)) >= 2 for s in SERVICES)
+        or any(len(resolve_failover_chain(L)) >= 2 for L in LANDINGS)
+    )
 
 # ---- 读取密钥 ----
 secrets = {}
@@ -503,6 +565,26 @@ def write_singbox_config(config):
 def gen_singbox():
     inbounds = []
     svc_notes = []
+    outbounds = [{
+        "type": "direct",
+        "tag": "direct",
+        "connect_timeout": "5s",
+        "tcp_keep_alive": "5m",
+        "tcp_keep_alive_interval": "30s",
+    }]
+    added_outbounds = {"direct"}
+    rules = []
+    failover_used = False
+
+    def ensure_outbound_by_tag(tag):
+        if tag in added_outbounds:
+            return tag
+        spec = OUTBOUND_SPECS.get(tag)
+        if spec is not None:
+            outbounds.append(spec)
+            added_outbounds.add(tag)
+        return tag
+
     for svc in SERVICES:
         if not svc["enabled"] or svc["type"] == "naive":
             continue
@@ -532,28 +614,34 @@ def gen_singbox():
                 "listen": "::", "listen_port": sport,
                 "users": [{"username": creds["user"], "password": creds["pass"]}],
             })
-        svc_notes.append(f"{svc['name']}({stype})={sport}")
+        via_note = ""
+        lid = svc.get("landing_id") or ""
+        if lid:
+            primary = LANDING_BY_ID.get(lid)
+            if not primary or not _landing_remote_ready(primary):
+                raise ValueError(f"代理服务 {svc['name']} 绑定的落地节点 #{lid} 不存在或未配置完整远端")
+            out_tag = ensure_outbound_by_tag(f"landing-out-{lid}")
+            chain = resolve_service_failover_chain(svc)
+            if len(chain) >= 2:
+                for t in chain[1:]:
+                    ensure_outbound_by_tag(t)
+                sel_tag = f"svc-failover-{sid}"
+                outbounds.append({
+                    "type": "selector",
+                    "tag": sel_tag,
+                    "outbounds": chain,
+                    "default": chain[0],
+                    "interrupt_exist_connections": False,
+                })
+                rules.append({"inbound": [tag], "outbound": sel_tag})
+                failover_used = True
+                via_note = f"->landing#{lid}(failover:{len(chain)})"
+            else:
+                rules.append({"inbound": [tag], "outbound": out_tag})
+                via_note = f"->landing#{lid}"
+        svc_notes.append(f"{svc['name']}({stype})={sport}{via_note}")
 
-    # v1.5.26 / v1.7.0: 多落地服务 inbound + outbound + 故障转移 selector + route 规则。
-    outbounds = [{
-        "type": "direct",
-        "tag": "direct",
-        "connect_timeout": "5s",
-        "tcp_keep_alive": "5m",
-        "tcp_keep_alive_interval": "30s",
-    }]
-    added_outbounds = {"direct"}
-    rules = []
-    failover_used = False
-
-    def ensure_outbound_by_tag(tag):
-        if tag in added_outbounds:
-            return tag
-        spec = OUTBOUND_SPECS.get(tag)
-        if spec is not None:
-            outbounds.append(spec)
-            added_outbounds.add(tag)
-        return tag
+    # 兼容历史独立落地入站（landings[] 中 enabled=true 的条目）
 
     for L in LANDINGS:
         if not _landing_enabled(L):

@@ -471,4 +471,377 @@ func TestFirewallNFTablesFirewalldIPTablesAndDocker(t *testing.T) {
 	if w := fwReq(firewallSyncHandler, "POST", `{}`); w.Code != 400 {
 		t.Fatalf("Docker 模式 sync 应返回 400: %d", w.Code)
 	}
+	// Docker 模式允许为非受保护端口保存来源白名单并实时更新 4 套宿主机命令
+	wDocSet := fwReq(firewallRuleHandler, "POST", `{"action":"set","port":23458,"proto":"tcp","sources":["203.0.113.10","2001:db8::/32"],"comment":"office"}`)
+	if wDocSet.Code != 200 {
+		t.Fatalf("Docker 保存来源策略失败: %d %s", wDocSet.Code, wDocSet.Body.String())
+	}
+	var docSetResp struct {
+		Firewall fwSnapshot `json:"firewall"`
+	}
+	_ = json.Unmarshal(wDocSet.Body.Bytes(), &docSetResp)
+	if len(docSetResp.Firewall.HostCommands) != 4 {
+		t.Fatalf("Docker 应返回 4 套宿主机命令（ufw/firewalld/nftables/iptables），got %d", len(docSetResp.Firewall.HostCommands))
+	}
+	cmdByTool := map[string]string{}
+	for _, g := range docSetResp.Firewall.HostCommands {
+		cmdByTool[g.Tool] = g.Commands
+	}
+	if !strings.Contains(cmdByTool["ufw"], "ufw allow proto tcp from 203.0.113.10 to any port 23458") ||
+		!strings.Contains(cmdByTool["firewalld"], `rule family="ipv6" source address="2001:db8::/32" port port="23458" protocol="tcp" accept`) ||
+		!strings.Contains(cmdByTool["nftables"], "ip saddr 203.0.113.10 tcp dport 23458") ||
+		!strings.Contains(cmdByTool["iptables"], "ip6tables -A INPUT -s 2001:db8::/32 -p tcp --dport 23458 -j ACCEPT") {
+		t.Fatalf("Docker 来源白名单宿主机命令生成异常: %+v", cmdByTool)
+	}
+	// Docker 模式下受保护端口依然禁止限制来源
+	if w := fwReq(firewallRuleHandler, "POST", `{"action":"set","port":23456,"proto":"tcp","sources":["203.0.113.10"]}`); w.Code != 400 {
+		t.Fatalf("Docker 模式受保护端口限制来源应被 400 拒绝: %d", w.Code)
+	}
+}
+
+func TestFirewallSourceNormalizationAndProtection(t *testing.T) {
+	// 1. 合法 IPv4/IPv6 与 CIDR 规范化
+	srcs, msg := parseFirewallSources([]string{"203.0.113.10/32", "198.51.100.7/24", "2001:0db8::1/128", "2001:0db8:0:1::5/64", "203.0.113.10"})
+	if msg != "" {
+		t.Fatalf("合法来源列表应通过校验，got: %s", msg)
+	}
+	want := []string{"203.0.113.10", "198.51.100.0/24", "2001:db8::1", "2001:db8:0:1::/64"}
+	if len(srcs) != len(want) {
+		t.Fatalf("规范化去重结果长度不符: got %v want %v", srcs, want)
+	}
+	for i := range want {
+		if srcs[i] != want[i] {
+			t.Fatalf("规范化项[%d]不符: got %q want %q", i, srcs[i], want[i])
+		}
+	}
+
+	// 2. 非法格式、通配网段与注入字符必须拒绝
+	for _, bad := range [][]string{
+		{"0.0.0.0/0"},
+		{"::/0"},
+		{"203.0.113.10; rm -rf /"},
+		{"999.1.1.1"},
+		{"198.51.100.0/33"},
+		{"any", "203.0.113.10"},
+	} {
+		if _, errMsg := parseFirewallSources(bad); errMsg == "" {
+			t.Fatalf("非法来源 %v 应被拒绝", bad)
+		}
+	}
+}
+
+func TestFirewallUFWSourceControlReplaceDeleteAndPortMigration(t *testing.T) {
+	landingFixture(t)
+	dir, _ := installMockSystemBinaries(t)
+	oldSB, oldCaddy := serviceSingBoxPath, serviceCaddyPath
+	serviceSingBoxPath = filepath.Join(dir, "sing-box.json")
+	serviceCaddyPath = filepath.Join(dir, "Caddyfile")
+	t.Cleanup(func() {
+		serviceSingBoxPath = oldSB
+		serviceCaddyPath = oldCaddy
+	})
+
+	c := configGet()
+	c.PanelPort = 23456
+	c.AnyTLSPort = 23458
+	c.CaddyEnable = "false"
+	c.SvcAnyTLSEnabled = "true"
+	c.SvcSSEnabled = "false"
+	c.SvcNaiveEnabled = "false"
+	c.SvcSocksEnabled = "false"
+	c.Landings = nil
+	migrateServices(&c)
+	if err := configSet(c); err != nil {
+		t.Fatal(err)
+	}
+	_ = writeSecretsBatch(nil, nil, []secretKV{
+		{"ANYTLS_PASS", "pass123"},
+		{"ANYTLS_UUID", "11111111-2222-4333-8444-555555555555"},
+	})
+
+	type ufwEntry struct {
+		spec    string
+		from    string
+		comment string
+	}
+	entries := []ufwEntry{
+		{"22/tcp", "Anywhere", "OpenSSH"},
+		{"23456/tcp", "Anywhere", "ansgo"},
+		{"23458/tcp", "Anywhere", "ansgo"},
+	}
+	var ops []string
+
+	renderNumbered := func() string {
+		var b strings.Builder
+		b.WriteString("Status: active\n\n     To                         Action      From\n     --                         ------      ----\n")
+		for i, e := range entries {
+			line := fmt.Sprintf("[%2d] %-26s ALLOW IN    %s", i+1, e.spec, e.from)
+			if e.comment != "" {
+				line += " # " + e.comment
+			}
+			b.WriteString(line + "\n")
+		}
+		return b.String()
+	}
+
+	mockFWEnv(t, func(name string) (string, error) {
+		if name == "ufw" {
+			return "/usr/sbin/ufw", nil
+		}
+		return "", os.ErrNotExist
+	}, func(name string, args ...string) (string, string, error) {
+		if name != "ufw" {
+			return "", "", os.ErrNotExist
+		}
+		if len(args) >= 2 && args[0] == "status" && args[1] == "verbose" {
+			return "Status: active\nDefault: deny (incoming), allow (outgoing)\n", "", nil
+		}
+		if len(args) >= 2 && args[0] == "status" && args[1] == "numbered" {
+			return renderNumbered(), "", nil
+		}
+		ops = append(ops, strings.Join(args, " "))
+		if len(args) >= 2 && args[0] == "allow" {
+			if len(args) >= 9 && args[1] == "proto" && args[3] == "from" {
+				comment := ""
+				if len(args) >= 11 && args[9] == "comment" {
+					comment = args[10]
+				}
+				entries = append(entries, ufwEntry{spec: args[8] + "/" + args[2], from: args[4], comment: comment})
+				return "Rule added\n", "", nil
+			}
+			comment := ""
+			if len(args) >= 4 && args[2] == "comment" {
+				comment = args[3]
+			}
+			entries = append(entries, ufwEntry{spec: args[1], from: "Anywhere", comment: comment})
+			return "Rule added\n", "", nil
+		}
+		if len(args) >= 3 && args[0] == "--force" && args[1] == "delete" {
+			n := 0
+			_, _ = fmt.Sscanf(args[2], "%d", &n)
+			if n >= 1 && n <= len(entries) {
+				entries = append(entries[:n-1], entries[n:]...)
+				return "Rule deleted\n", "", nil
+			}
+			return "", "bad num", fmt.Errorf("bad num")
+		}
+		return "", "", nil
+	})
+
+	// 1. 受保护端口（SSH 22/2222、面板 23456）禁止限制来源 IP
+	for _, port := range []int{22, 2222, 23456} {
+		w := fwReq(firewallRuleHandler, "POST", fmt.Sprintf(`{"action":"set","port":%d,"proto":"tcp","sources":["203.0.113.10"]}`, port))
+		if w.Code != 400 {
+			t.Fatalf("受保护端口 %d 限制来源应返回 400，got %d %s", port, w.Code, w.Body.String())
+		}
+	}
+
+	// 2. 将 AnyTLS 23458 限制为两个来源 IP/CIDR：应先加新规则再删旧 Anywhere 规则，并持久化策略
+	ops = nil
+	wSet := fwReq(firewallRuleHandler, "POST", `{"action":"set","port":23458,"proto":"tcp","sources":["203.0.113.10","198.51.100.5/24"],"comment":"office"}`)
+	if wSet.Code != 200 {
+		t.Fatalf("设置来源白名单失败: %d %s", wSet.Code, wSet.Body.String())
+	}
+	if len(ops) != 3 || !strings.HasPrefix(ops[0], "allow proto tcp from 203.0.113.10") || !strings.HasPrefix(ops[1], "allow proto tcp from 198.51.100.0/24") || ops[2] != "--force delete 3" {
+		t.Fatalf("UFW 来源替换顺序应为先增后删，got ops=%v", ops)
+	}
+	var setResp struct {
+		Firewall fwSnapshot `json:"firewall"`
+	}
+	_ = json.Unmarshal(wSet.Body.Bytes(), &setResp)
+	if setResp.Firewall.MissingCount != 0 {
+		t.Fatalf("来源限制后对账应零缺失，got %+v", setResp.Firewall)
+	}
+	var anytlsReq *fwRequiredPort
+	for i := range setResp.Firewall.RequiredPorts {
+		if setResp.Firewall.RequiredPorts[i].Port == 23458 {
+			anytlsReq = &setResp.Firewall.RequiredPorts[i]
+		}
+	}
+	if anytlsReq == nil || !anytlsReq.SourceRestricted || len(anytlsReq.PolicySources) != 2 {
+		t.Fatalf("23458 对账应体现来源限制策略，got %+v", anytlsReq)
+	}
+
+	// 3. 修改 AnyTLS 端口 23458 -> 24458：策略自动迁移到 24458，自动同步按 2 个来源放行而非 Anywhere！
+	wUpd := fwReq(serviceUpdateHandler, "POST", `{"id":"anytls","port":24458}`)
+	if wUpd.Code != 200 {
+		t.Fatalf("修改端口失败: %d %s", wUpd.Code, wUpd.Body.String())
+	}
+	var hasNewSrc1, hasNewSrc2, hasNewAny, hasOld bool
+	for _, e := range entries {
+		if e.spec == "24458/tcp" {
+			if e.from == "203.0.113.10" {
+				hasNewSrc1 = true
+			} else if e.from == "198.51.100.0/24" {
+				hasNewSrc2 = true
+			} else if e.from == "Anywhere" {
+				hasNewAny = true
+			}
+		}
+		if e.spec == "23458/tcp" {
+			hasOld = true
+		}
+	}
+	if !hasNewSrc1 || !hasNewSrc2 || hasNewAny || hasOld {
+		t.Fatalf("改端口后应按原来源白名单放行 24458 且清理 23458，entries=%+v", entries)
+	}
+
+	// 4. 精确按 rule_id 删除单条来源规则（保留另一条来源）
+	snapNow := inspectFirewallState(configGet())
+	var delID string
+	for _, r := range snapNow.Rules {
+		if r.PortStart == 24458 && r.Source == "203.0.113.10" {
+			delID = r.ID
+			break
+		}
+	}
+	if delID == "" {
+		t.Fatalf("未找到 24458 来源 203.0.113.10 规则: %+v", snapNow.Rules)
+	}
+	wDelOne := fwReq(firewallRuleHandler, "POST", fmt.Sprintf(`{"action":"delete","rule_id":%q}`, delID))
+	if wDelOne.Code != 200 {
+		t.Fatalf("按 rule_id 删除单条来源规则失败: %d %s", wDelOne.Code, wDelOne.Body.String())
+	}
+	pol := findFirewallPolicyForPort(configGet().FirewallPolicies, 24458)
+	if pol == nil || len(pol.Sources) != 1 || pol.Sources[0] != "198.51.100.0/24" {
+		t.Fatalf("删除单条来源后持久化策略应仅剩 198.51.100.0/24，got %+v", pol)
+	}
+
+	// 5. 恢复为全部来源（sources: []）：放行 Anywhere、删除旧限流规则并移除持久化策略
+	wReset := fwReq(firewallRuleHandler, "POST", `{"action":"set","port":24458,"proto":"tcp","sources":[]}`)
+	if wReset.Code != 200 {
+		t.Fatalf("恢复全部来源失败: %d %s", wReset.Code, wReset.Body.String())
+	}
+	if findFirewallPolicyForPort(configGet().FirewallPolicies, 24458) != nil {
+		t.Fatalf("恢复全部来源后应清理持久化策略")
+	}
+}
+
+func TestFirewallAllBackendsSourceParsingAndCommands(t *testing.T) {
+	landingFixture(t)
+	c := configGet()
+	c.PanelPort = 23456
+	c.CaddyEnable = "false"
+	c.SvcAnyTLSEnabled = "true"
+	c.AnyTLSPort = 23458
+	c.SvcSSEnabled = "false"
+	c.SvcNaiveEnabled = "false"
+	c.SvcSocksEnabled = "false"
+	migrateServices(&c)
+	_ = configSet(c)
+
+	// 1. firewalld rich rules 解析与增删
+	var fwdCmds []string
+	fwdOut := `public (active)
+  target: default
+  services: ssh
+  ports: 23456/tcp
+  rich rules:
+	rule family="ipv4" source address="203.0.113.10" port port="23458" protocol="tcp" accept
+	rule family="ipv6" source address="2001:db8::/32" port port="23458" protocol="tcp" accept
+`
+	mockFWEnv(t, func(name string) (string, error) {
+		if name == "firewall-cmd" {
+			return "/usr/bin/firewall-cmd", nil
+		}
+		return "", os.ErrNotExist
+	}, func(name string, args ...string) (string, string, error) {
+		fwdCmds = append(fwdCmds, name+" "+strings.Join(args, " "))
+		if len(args) == 1 && args[0] == "--state" {
+			return "running\n", "", nil
+		}
+		if len(args) == 1 && args[0] == "--list-all" {
+			return fwdOut, "", nil
+		}
+		return "success\n", "", nil
+	})
+	snapFWD := inspectFirewallState(c)
+	var richCount int
+	for _, r := range snapFWD.Rules {
+		if r.PortStart == 23458 && (r.Source == "203.0.113.10" || r.Source == "2001:db8::/32") {
+			richCount++
+		}
+	}
+	if richCount != 2 {
+		t.Fatalf("firewalld rich rules 解析数量应为 2，got %d (%+v)", richCount, snapFWD.Rules)
+	}
+	if err := openFirewallPortSourceOnSnap(snapFWD, 23458, "tcp", "198.51.100.0/24", "ansgo"); err != nil {
+		t.Fatalf("firewalld 添加 rich rule 失败: %v", err)
+	}
+	if !strings.Contains(strings.Join(fwdCmds, "\n"), `--permanent --add-rich-rule=rule family="ipv4" source address="198.51.100.0/24" port port="23458" protocol="tcp" accept`) {
+		t.Fatalf("firewalld rich rule 命令异常: %v", fwdCmds)
+	}
+
+	// 2. nftables ip/ip6 saddr 解析与插在 drop handle 前
+	var nftCmds []string
+	nftRuleset := `table inet filter {
+	chain input { # handle 1
+		type filter hook input priority 0; policy accept;
+		tcp dport 22 accept # handle 2
+		ip saddr 203.0.113.10 tcp dport 23458 accept comment "ansgo" # handle 5
+		ip6 saddr 2001:db8::/32 tcp dport 23458 accept comment "ansgo" # handle 6
+		drop # handle 99
+	}
+}`
+	mockFWEnv(t, func(name string) (string, error) {
+		if name == "nft" {
+			return "/usr/sbin/nft", nil
+		}
+		return "", os.ErrNotExist
+	}, func(name string, args ...string) (string, string, error) {
+		nftCmds = append(nftCmds, name+" "+strings.Join(args, " "))
+		if name == "nft" && len(args) >= 3 && args[0] == "-a" && args[1] == "list" {
+			return nftRuleset, "", nil
+		}
+		return "", "", nil
+	})
+	snapNFT := inspectFirewallState(c)
+	var nftSrcHit int
+	for _, r := range snapNFT.Rules {
+		if r.PortStart == 23458 && (r.Source == "203.0.113.10" || (r.Source == "2001:db8::/32" && r.IPv6)) {
+			nftSrcHit++
+		}
+	}
+	if nftSrcHit != 2 {
+		t.Fatalf("nftables saddr 解析异常: %+v", snapNFT.Rules)
+	}
+	if err := openFirewallPortSourceOnSnap(snapNFT, 23458, "tcp", "198.51.100.0/24", "ansgo"); err != nil {
+		t.Fatalf("nftables 添加 saddr 规则失败: %v", err)
+	}
+	if want := "nft insert rule inet filter input position 99 ip saddr 198.51.100.0/24 tcp dport 23458 accept comment ansgo"; nftCmds[len(nftCmds)-1] != want {
+		t.Fatalf("nftables saddr 插入命令异常:\ngot : %s\nwant: %s", nftCmds[len(nftCmds)-1], want)
+	}
+
+	// 3. iptables + ip6tables -s 解析，及限制为纯 IPv4 来源时自动清理宽泛 IPv6 放行规则
+	var iptCmds []string
+	ipt4 := "-P INPUT DROP\n-A INPUT -p tcp --dport 22 -j ACCEPT\n-A INPUT -p tcp --dport 23456 -j ACCEPT\n-A INPUT -p tcp --dport 23458 -j ACCEPT\n"
+	ipt6 := "-P INPUT DROP\n-A INPUT -p tcp --dport 22 -j ACCEPT\n-A INPUT -p tcp --dport 23458 -j ACCEPT\n"
+	mockFWEnv(t, func(name string) (string, error) {
+		if name == "iptables" || name == "ip6tables" {
+			return "/usr/sbin/" + name, nil
+		}
+		return "", os.ErrNotExist
+	}, func(name string, args ...string) (string, string, error) {
+		iptCmds = append(iptCmds, name+" "+strings.Join(args, " "))
+		if name == "iptables" && len(args) == 2 && args[0] == "-S" {
+			return ipt4, "", nil
+		}
+		if name == "ip6tables" && len(args) == 2 && args[0] == "-S" {
+			return ipt6, "", nil
+		}
+		if len(args) >= 2 && args[0] == "-C" {
+			return "", "no rule", fmt.Errorf("exit 1")
+		}
+		return "", "", nil
+	})
+	wIptSet := fwReq(firewallRuleHandler, "POST", `{"action":"set","port":23458,"proto":"tcp","sources":["203.0.113.10"],"comment":"ansgo"}`)
+	if wIptSet.Code != 200 {
+		t.Fatalf("iptables 来源替换失败: %d %s", wIptSet.Code, wIptSet.Body.String())
+	}
+	joinedIPT := strings.Join(iptCmds, "\n")
+	if !strings.Contains(joinedIPT, "iptables -A INPUT -s 203.0.113.10 -p tcp --dport 23458") ||
+		!strings.Contains(joinedIPT, "iptables -D INPUT -p tcp --dport 23458 -j ACCEPT") ||
+		!strings.Contains(joinedIPT, "ip6tables -D INPUT -p tcp --dport 23458 -j ACCEPT") {
+		t.Fatalf("限制为纯 IPv4 来源时应添加 IPv4 -s 并清理 IPv4/IPv6 宽泛放行规则:\n%s", joinedIPT)
+	}
 }

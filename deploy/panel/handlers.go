@@ -146,6 +146,8 @@ func rootHandler(w http.ResponseWriter, r *http.Request) {
 		requireAuth(serviceDeleteHandler)(w, r)
 	case rel == "api/services/regen":
 		requireAuth(serviceRegenHandler)(w, r)
+	case rel == "api/services/failover-switch":
+		requireAuth(serviceFailoverSwitchHandler)(w, r)
 	case rel == "api/port":
 		requireAuth(portHandler)(w, r)
 	case rel == "api/regen":
@@ -354,16 +356,27 @@ func dashboardHandler(w http.ResponseWriter, r *http.Request) {
 		if unit == "caddy" {
 			carrier = caddyActive
 		}
-		items = append(items, map[string]any{
-			"id":         s.ID,
-			"type":       s.Type,
-			"name":       s.Name,
-			"enabled":    s.Enabled,
-			"active":     svcStatus(s.Enabled, carrier),
-			"port":       s.Port,
-			"unit":       unit,
-			"is_default": isDefaultServiceID(s.ID),
-		})
+		fids := normalizeFailoverIDs(s.FailoverIDs)
+		if fids == nil {
+			fids = []string{}
+		}
+		itemMap := map[string]any{
+			"id":           s.ID,
+			"type":         s.Type,
+			"name":         s.Name,
+			"enabled":      s.Enabled,
+			"active":       svcStatus(s.Enabled, carrier),
+			"port":         s.Port,
+			"unit":         unit,
+			"is_default":   isDefaultServiceID(s.ID),
+			"landing_id":   s.LandingID,
+			"failover_ids": fids,
+		}
+		if chain := resolveServiceFailoverChain(c, s); len(chain) >= 2 {
+			itemMap["failover_chain"] = chain
+			itemMap["failover_state"] = failoverMgr.SnapshotForService(c, s)
+		}
+		items = append(items, itemMap)
 	}
 	_, ipHint := resolveServerIP(c)
 	resp := map[string]any{
@@ -507,15 +520,53 @@ func nodeHandler(w http.ResponseWriter, r *http.Request) {
 		if s.Type == "naive" {
 			host = c.Domain
 		}
+		fids := normalizeFailoverIDs(s.FailoverIDs)
+		if fids == nil {
+			fids = []string{}
+		}
+		remoteVia := "direct"
+		landingName := ""
+		landingRemoteType := ""
+		landingRemoteAddr := ""
+		if s.Type != "naive" && s.LandingID != "" {
+			for _, l := range c.Landings {
+				if l.ID == s.LandingID {
+					normalizeLanding(&l)
+					landingName = l.Name
+					if l.RemoteEnabled {
+						landingRemoteType = l.RemoteType
+						if l.RemoteType == "socks" {
+							remoteVia = "socks5-landing"
+						} else {
+							remoteVia = "ss-landing"
+						}
+						if strings.TrimSpace(l.RemoteHost) != "" && validPort(l.RemotePort) {
+							landingRemoteAddr = fmt.Sprintf("%s:%d", strings.TrimSpace(l.RemoteHost), l.RemotePort)
+						}
+					}
+					break
+				}
+			}
+		}
 		entry := map[string]any{
-			"id":         s.ID,
-			"type":       s.Type,
-			"name":       s.Name,
-			"enabled":    s.Enabled,
-			"port":       s.Port,
-			"host":       host,
-			"uri":        buildServiceURI(c, s, creds, bracketHost),
-			"is_default": isDefaultServiceID(s.ID),
+			"id":                  s.ID,
+			"type":                s.Type,
+			"name":                s.Name,
+			"enabled":             s.Enabled,
+			"port":                s.Port,
+			"host":                host,
+			"uri":                 buildServiceURI(c, s, creds, bracketHost),
+			"is_default":          isDefaultServiceID(s.ID),
+			"landing_id":          s.LandingID,
+			"landing_name":        landingName,
+			"landing_remote_type": landingRemoteType,
+			"landing_remote_addr": landingRemoteAddr,
+			"failover_ids":        fids,
+			"remote_via":          remoteVia,
+		}
+		if chain := resolveServiceFailoverChain(c, s); len(chain) >= 2 {
+			entry["failover_chain"] = chain
+			entry["failover_state"] = failoverMgr.SnapshotForService(c, s)
 		}
 		switch s.Type {
 		case "ss":
@@ -851,14 +902,19 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jwrite(w, 200, resp)
 	case "ss", "anytls", "socks":
+		var oldPort int
 		if b.Target == "ss" {
+			oldPort = c.SSPort
 			c.SSPort = b.Port
 		} else if b.Target == "anytls" {
+			oldPort = c.AnyTLSPort
 			c.AnyTLSPort = b.Port
 		} else {
+			oldPort = c.SocksPort
 			c.SocksPort = b.Port
 		}
 		syncLegacyChangeToServices(&c, b.Target)
+		migrateFirewallPolicyPort(&c, oldPort, b.Port)
 		if msg := portConflicts(c); msg != "" {
 			jerr(w, 400, "端口冲突: "+msg)
 			return
@@ -874,8 +930,10 @@ func portHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		jwrite(w, 200, resp)
 	case "naive":
+		oldPort := c.NaivePort
 		c.NaivePort = b.Port
 		syncLegacyChangeToServices(&c, "naive")
+		migrateFirewallPolicyPort(&c, oldPort, b.Port)
 		if msg := portConflicts(c); msg != "" {
 			jerr(w, 400, "端口冲突: "+msg)
 			return
@@ -1069,7 +1127,13 @@ func setLandingPassword(id, pass string) error {
 func cloneConfig(c Config) Config {
 	out := c
 	if c.Services != nil {
-		out.Services = append([]ProxyService{}, c.Services...)
+		out.Services = make([]ProxyService, len(c.Services))
+		for i, s := range c.Services {
+			if s.FailoverIDs != nil {
+				s.FailoverIDs = append([]string{}, s.FailoverIDs...)
+			}
+			out.Services[i] = s
+		}
 	}
 	if c.Landings != nil {
 		out.Landings = make([]LandingService, len(c.Landings))
@@ -1081,6 +1145,15 @@ func cloneConfig(c Config) Config {
 				l.FailoverRemotes = append([]FailoverRemote{}, l.FailoverRemotes...)
 			}
 			out.Landings[i] = l
+		}
+	}
+	if c.FirewallPolicies != nil {
+		out.FirewallPolicies = make([]FirewallPolicy, len(c.FirewallPolicies))
+		for i, p := range c.FirewallPolicies {
+			if p.Sources != nil {
+				p.Sources = append([]string{}, p.Sources...)
+			}
+			out.FirewallPolicies[i] = p
 		}
 	}
 	return out
@@ -2989,6 +3062,173 @@ func collectLandingEndpointSpecs(c Config, L LandingService) []remoteEndpointSpe
 	return specs
 }
 
+func collectServiceEndpointSpecs(c Config, s ProxyService) []remoteEndpointSpec {
+	normalizeProxyService(&s)
+	if s.Type == "naive" || s.LandingID == "" {
+		return nil
+	}
+	byID := make(map[string]LandingService, len(c.Landings))
+	for _, item := range c.Landings {
+		normalizeLanding(&item)
+		byID[item.ID] = item
+	}
+	primary, ok := byID[s.LandingID]
+	if !ok || !primary.RemoteEnabled {
+		return nil
+	}
+	primaryName := strings.TrimSpace(primary.Name)
+	if primaryName == "" {
+		primaryName = "落地 #" + primary.ID
+	}
+	primaryTag := landingOutboundTag(primary.ID)
+	specs := []remoteEndpointSpec{{
+		Role:     "primary",
+		ID:       primary.ID,
+		Name:     primaryName,
+		Tag:      primaryTag,
+		Protocol: primary.RemoteType,
+		Host:     primary.RemoteHost,
+		Port:     primary.RemotePort,
+		Method:   primary.RemoteMethod,
+		User:     primary.RemoteUser,
+		Password: primary.RemotePassword,
+	}}
+	seenTags := map[string]bool{primaryTag: true}
+	visited := map[string]bool{primary.ID: true}
+	for _, fid := range s.FailoverIDs {
+		if len(specs) >= 64 {
+			break
+		}
+		if fid == "direct" {
+			if !seenTags["direct"] {
+				seenTags["direct"] = true
+				specs = append(specs, remoteEndpointSpec{
+					Role: "fallback", ID: "direct", Name: "本机直连", Tag: "direct", Protocol: "direct",
+				})
+			}
+			break
+		}
+		if visited[fid] {
+			continue
+		}
+		target, ok := byID[fid]
+		if !ok || !target.RemoteEnabled {
+			continue
+		}
+		visited[fid] = true
+		name := strings.TrimSpace(target.Name)
+		if name == "" {
+			name = "落地 #" + target.ID
+		}
+		ttag := landingOutboundTag(target.ID)
+		if !seenTags[ttag] {
+			seenTags[ttag] = true
+			specs = append(specs, remoteEndpointSpec{
+				Role:     "backup",
+				ID:       target.ID,
+				Name:     name,
+				Tag:      ttag,
+				Protocol: target.RemoteType,
+				Host:     target.RemoteHost,
+				Port:     target.RemotePort,
+				Method:   target.RemoteMethod,
+				User:     target.RemoteUser,
+				Password: target.RemotePassword,
+			})
+		}
+	}
+	return specs
+}
+
+func probeServiceAllEndpoints(ctx context.Context, c Config, s ProxyService, timeout time.Duration, refreshFailover bool) ([]landingNodeProbeResult, *failoverState) {
+	specs := collectServiceEndpointSpecs(c, s)
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	var st *failoverState
+	clashByTag := map[string]failoverNodeState{}
+	if refreshFailover && len(resolveServiceFailoverChain(c, s)) >= 2 {
+		if fresh, err := failoverMgr.CheckServiceNow(ctx, s.ID); err == nil && fresh != nil {
+			st = fresh
+		} else {
+			st = failoverMgr.SnapshotForService(c, s)
+		}
+		if st != nil {
+			for _, n := range st.Nodes {
+				if n.Tag != "" {
+					clashByTag[n.Tag] = n
+				}
+			}
+		}
+	}
+	return probeEndpointSpecsConcurrent(ctx, specs, timeout, clashByTag, st), st
+}
+
+func probeEndpointSpecsConcurrent(ctx context.Context, specs []remoteEndpointSpec, timeout time.Duration, clashByTag map[string]failoverNodeState, st *failoverState) []landingNodeProbeResult {
+	results := make([]landingNodeProbeResult, len(specs))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, sp := range specs {
+		wg.Add(1)
+		go func(idx int, spec remoteEndpointSpec) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx] = landingNodeProbeResult{
+					Role: spec.Role, ID: spec.ID, Name: spec.Name, Protocol: spec.Protocol,
+					Status: "skip", Reason: "请求已取消",
+				}
+				return
+			}
+			addr := ""
+			if spec.Protocol != "direct" && strings.TrimSpace(spec.Host) != "" && validPort(spec.Port) {
+				addr = net.JoinHostPort(strings.TrimSpace(spec.Host), strconv.Itoa(spec.Port))
+			}
+			if spec.Tag != "" {
+				if cn, ok := clashByTag[spec.Tag]; ok && cn.Checked && cn.Healthy {
+					reason := "本机直连兜底"
+					var td *timeDiag
+					if spec.Protocol == "ss" {
+						reason = "远端 Shadowsocks 协议代理成功"
+						if idx == 0 {
+							td = currentTimeDiag()
+						}
+					} else if spec.Protocol == "socks" {
+						reason = "远端 SOCKS5 协议代理成功"
+					}
+					results[idx] = landingNodeProbeResult{
+						Role: spec.Role, ID: spec.ID, Name: spec.Name, Tag: spec.Tag,
+						Protocol: spec.Protocol, Addr: addr, Status: "yes", MS: cn.DelayMS,
+						Reason: reason, Time: td,
+					}
+					return
+				}
+			}
+			d := probeRemoteEndpointDetailCtx(ctx, spec, timeout)
+			results[idx] = landingNodeProbeResult{
+				Role: spec.Role, ID: spec.ID, Name: spec.Name, Tag: spec.Tag,
+				Protocol: d.Protocol, Addr: d.Addr, Status: d.Status, MS: d.MS,
+				Reason: d.Reason, Time: d.Time,
+			}
+		}(i, sp)
+	}
+	wg.Wait()
+	activeTag := ""
+	if st != nil {
+		activeTag = st.ActiveTag
+	}
+	for i := range results {
+		if activeTag != "" {
+			results[i].Active = results[i].Tag == activeTag
+		} else if i == 0 {
+			results[i].Active = true
+		}
+	}
+	return results
+}
+
 func probeLandingAllEndpoints(ctx context.Context, c Config, L LandingService, timeout time.Duration, refreshFailover bool) ([]landingNodeProbeResult, *failoverState) {
 	specs := collectLandingEndpointSpecs(c, L)
 	if len(specs) == 0 {
@@ -3010,87 +3250,7 @@ func probeLandingAllEndpoints(ctx context.Context, c Config, L LandingService, t
 			}
 		}
 	}
-
-	results := make([]landingNodeProbeResult, len(specs))
-	sem := make(chan struct{}, 4)
-	var wg sync.WaitGroup
-	for i, sp := range specs {
-		wg.Add(1)
-		go func(idx int, spec remoteEndpointSpec) {
-			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-ctx.Done():
-				results[idx] = landingNodeProbeResult{
-					Role: spec.Role, ID: spec.ID, Name: spec.Name, Protocol: spec.Protocol,
-					Status: "skip", Reason: "请求已取消",
-				}
-				return
-			}
-
-			addr := ""
-			if spec.Protocol != "direct" && strings.TrimSpace(spec.Host) != "" && validPort(spec.Port) {
-				addr = net.JoinHostPort(strings.TrimSpace(spec.Host), strconv.Itoa(spec.Port))
-			}
-			// 若运行中 sing-box clash_api 刚刚探测成功，直接复用其结果以减少临时子进程开销；
-			// 失败或未走 clash_api 时则执行独立协议探测，以获取精确诊断（如密码错/SOCKS5认证失败/SS2022时间差）。
-			if spec.Tag != "" {
-				if cn, ok := clashByTag[spec.Tag]; ok && cn.Checked && cn.Healthy {
-					reason := "本机直连兜底"
-					var td *timeDiag
-					if spec.Protocol == "ss" {
-						reason = "远端 Shadowsocks 协议代理成功"
-						if idx == 0 {
-							td = currentTimeDiag()
-						}
-					} else if spec.Protocol == "socks" {
-						reason = "远端 SOCKS5 协议代理成功"
-					}
-					results[idx] = landingNodeProbeResult{
-						Role:     spec.Role,
-						ID:       spec.ID,
-						Name:     spec.Name,
-						Tag:      spec.Tag,
-						Protocol: spec.Protocol,
-						Addr:     addr,
-						Status:   "yes",
-						MS:       cn.DelayMS,
-						Reason:   reason,
-						Time:     td,
-					}
-					return
-				}
-			}
-			d := probeRemoteEndpointDetailCtx(ctx, spec, timeout)
-			results[idx] = landingNodeProbeResult{
-				Role:     spec.Role,
-				ID:       spec.ID,
-				Name:     spec.Name,
-				Tag:      spec.Tag,
-				Protocol: d.Protocol,
-				Addr:     d.Addr,
-				Status:   d.Status,
-				MS:       d.MS,
-				Reason:   d.Reason,
-				Time:     d.Time,
-			}
-		}(i, sp)
-	}
-	wg.Wait()
-
-	activeTag := ""
-	if st != nil {
-		activeTag = st.ActiveTag
-	}
-	for i := range results {
-		if activeTag != "" {
-			results[i].Active = results[i].Tag == activeTag
-		} else if i == 0 {
-			results[i].Active = true
-		}
-	}
-	return results, st
+	return probeEndpointSpecsConcurrent(ctx, specs, timeout, clashByTag, st), st
 }
 
 func summarizeLandingEndpoints(nodes []landingNodeProbeResult, st *failoverState) string {
@@ -3251,16 +3411,26 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	info := svcInfo{}
 	var landingForProbe *LandingService
+	var serviceForProbe *ProxyService
 	isSS2022Target := false
 	caddyActive := needCaddy(c)
 	switch b.Target {
 	case "ss":
 		info = svcInfo{"sing-box", strconv.Itoa(c.SSPort), c.SvcSSEnabled == "true", []string{"tcp", "udp"}}
 		isSS2022Target = strings.HasPrefix(c.SSMethod, "2022-")
+		if s, ok := findServiceByID(c, "ss"); ok {
+			serviceForProbe = &s
+		}
 	case "anytls":
 		info = svcInfo{"sing-box", strconv.Itoa(c.AnyTLSPort), c.SvcAnyTLSEnabled == "true", []string{"tcp"}}
+		if s, ok := findServiceByID(c, "anytls"); ok {
+			serviceForProbe = &s
+		}
 	case "socks":
 		info = svcInfo{"sing-box", strconv.Itoa(c.SocksPort), c.SvcSocksEnabled == "true", []string{"tcp", "udp"}}
+		if s, ok := findServiceByID(c, "socks"); ok {
+			serviceForProbe = &s
+		}
 	case "naive":
 		info = svcInfo{"caddy", strconv.Itoa(c.NaivePort), c.SvcNaiveEnabled == "true", []string{"tcp", "udp"}}
 	case "panel":
@@ -3292,6 +3462,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 				jerr(w, 400, "未找到代理服务: "+sid)
 				return
 			}
+			serviceForProbe = &svc
 			info = svcInfo{serviceUnit(svc.Type), strconv.Itoa(svc.Port), svc.Enabled, serviceProtocols(svc.Type)}
 			if svc.Type == "ss" && strings.HasPrefix(ssMethodOrDefault(svc.Method), "2022-") {
 				isSS2022Target = true
@@ -3349,27 +3520,33 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 				landingFailover = failoverMgr.Snapshot(c, *landingForProbe)
 			}
 		} else if !info.enabled && landingForProbe.RemoteEnabled {
-			// 纯备用落地（入站关闭但启用远端）：仍允许直接检测其主/备远端出口连通性
+			// 纯出口落地节点（无独立入站）：直接检测其远端出口连通性
 			landingNodes, _ = probeLandingAllEndpoints(r.Context(), c, *landingForProbe, 4*time.Second, false)
 		} else {
 			landingFailover = failoverMgr.Snapshot(c, *landingForProbe)
 		}
-		if len(landingNodes) > 0 {
-			p0 := landingNodes[0]
-			landingProbe = landingRemoteProbeDetail{
-				Status:   p0.Status,
-				Protocol: p0.Protocol,
-				Addr:     p0.Addr,
-				MS:       p0.MS,
-				Reason:   p0.Reason,
-				Time:     p0.Time,
-			}
-			if landingProbe.Time == nil {
-				for _, nd := range landingNodes {
-					if nd.Time != nil {
-						landingProbe.Time = nd.Time
-						break
-					}
+	} else if serviceForProbe != nil && serviceForProbe.Type != "naive" && serviceForProbe.LandingID != "" {
+		if info.enabled && active == "active" && portListening == "yes" && tcpConnect == "yes" {
+			landingNodes, landingFailover = probeServiceAllEndpoints(r.Context(), c, *serviceForProbe, 4*time.Second, true)
+		} else {
+			landingFailover = failoverMgr.SnapshotForService(c, *serviceForProbe)
+		}
+	}
+	if len(landingNodes) > 0 {
+		p0 := landingNodes[0]
+		landingProbe = landingRemoteProbeDetail{
+			Status:   p0.Status,
+			Protocol: p0.Protocol,
+			Addr:     p0.Addr,
+			MS:       p0.MS,
+			Reason:   p0.Reason,
+			Time:     p0.Time,
+		}
+		if landingProbe.Time == nil {
+			for _, nd := range landingNodes {
+				if nd.Time != nil {
+					landingProbe.Time = nd.Time
+					break
 				}
 			}
 		}
@@ -3380,9 +3557,9 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 	summary := "正常"
 	if !info.enabled {
 		if landingForProbe != nil && landingForProbe.RemoteEnabled && len(landingNodes) > 0 {
-			summary = "纯备用落地（入站已关闭）；" + summarizeLandingEndpoints(landingNodes, landingFailover)
+			summary = summarizeLandingEndpoints(landingNodes, landingFailover)
 		} else if landingForProbe != nil {
-			summary = "落地入站已关闭"
+			summary = "落地节点未启用远端出口"
 		} else {
 			summary = "服务未启用（请先在服务管理页安装）"
 		}
@@ -3392,7 +3569,7 @@ func healthHandler(w http.ResponseWriter, r *http.Request) {
 		summary = "端口 " + info.port + " 未监听（检查服务日志）"
 	} else if tcpConnect != "yes" {
 		summary = "端口监听但 TCP 握手失败（防火墙或服务异常）"
-	} else if landingForProbe != nil && landingForProbe.RemoteEnabled && len(landingNodes) > 0 {
+	} else if len(landingNodes) > 0 {
 		summary = summarizeLandingEndpoints(landingNodes, landingFailover)
 	} else if isSS2022Target && serviceTimeDiag != nil && serviceTimeDiag.NTPSynchronized == "no" {
 		summary = "端口/TCP 正常；但 Shadowsocks 2022 依赖系统时间/NTP，当前显示未同步，如无法使用请先同步服务器时间"
@@ -4162,6 +4339,7 @@ func landingToMapForConfigWithSecrets(c Config, L LandingService, secMap map[str
 		"remote_via":      remoteVia,
 		"failover_ids":    failoverIDs,
 		"failover_id":     firstFailover,
+		"used_by":         landingUsedByServices(c, L.ID),
 	}
 	if chain := resolveLandingFailoverChain(c, L); len(chain) >= 2 {
 		out["failover_chain"] = chain

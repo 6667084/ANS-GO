@@ -468,6 +468,27 @@ dialog.modal-dialog::backdrop {
   flex: 1;
   min-height: 0;
 }
+.modal-feedback {
+  padding: 10px 20px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  flex-shrink: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.modal-feedback::before { flex-shrink: 0; font-weight: 700; }
+.modal-feedback.bad { background: color-mix(in srgb, var(--bad) 10%, var(--surface)); color: var(--bad); }
+.modal-feedback.bad::before { content: "✕"; }
+.modal-feedback.warn { background: color-mix(in srgb, var(--warn) 10%, var(--surface)); color: var(--warn); }
+.modal-feedback.warn::before { content: "!"; }
+.modal-feedback.good { background: color-mix(in srgb, var(--good) 10%, var(--surface)); color: var(--good); }
+.modal-feedback.good::before { content: "✓"; }
+.modal-feedback.info { background: var(--raised); color: var(--text); }
+.modal-feedback.info::before { content: "i"; }
 .modal-foot {
   display: flex;
   align-items: center;
@@ -597,8 +618,46 @@ dialog.modal-dialog::backdrop {
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field > span, .field > label { font-size: 12px; color: var(--muted); font-weight: 500; }
 .field-wrap { display: flex; align-items: center; gap: 6px; }
-.field-wrap > input { min-width: 0; }
+.field-wrap > input, .field-wrap > select, .field-wrap > textarea { min-width: 0; flex: 1; }
 .field-wrap button { min-height: 36px; flex-shrink: 0; }
+.field-msg {
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+.field-msg::before { flex-shrink: 0; font-weight: 700; line-height: 1.45; }
+.field-msg.bad { color: var(--bad); }
+.field-msg.bad::before { content: "✕"; }
+.field-msg.good { color: var(--good); }
+.field-msg.good::before { content: "✓"; }
+.field-msg.warn { color: var(--warn); }
+.field-msg.warn::before { content: "!"; }
+.field-msg.info { color: var(--muted); }
+.field-msg.info::before { content: "i"; }
+input:user-invalid, select:user-invalid, textarea:user-invalid,
+input.is-invalid, select.is-invalid, textarea.is-invalid {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--bad) 24%, transparent);
+}
+textarea.field-textarea {
+  width: 100%;
+  min-height: 88px;
+  max-height: 220px;
+  resize: vertical;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  color: var(--text);
+  font: 12px/1.6 var(--mono);
+  transition: border-color .12s;
+}
+textarea.field-textarea:hover:not(:disabled) { border-color: var(--muted); }
+textarea.field-textarea:focus { border-color: var(--text); outline: none; }
+.source-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .dirty { color: var(--warn); font-size: 11px; font-weight: 500; white-space: nowrap; }
 
 /* App chrome */
@@ -780,6 +839,7 @@ body.narrow .workspace { --side: 60px; }
 .probe-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .probe-status { margin-left: auto; }
 .probe-reason { font-size: 11px; color: var(--warn); overflow-wrap: anywhere; }
+.uri-import-wrap { display: flex; flex-direction: column; gap: 6px; }
 .uri-import-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .uri-import-bar input { flex: 1; min-width: 200px; font-family: var(--mono); font-size: 12px; }
 .sub-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -924,7 +984,7 @@ textarea.json-input:focus { border-color: var(--text); outline: none; }
   .item-card { padding: 12px 14px; }
   .data-list { grid-template-columns: 92px minmax(0, 1fr); }
   .top-actions #topuser { max-width: 72px; overflow: hidden; text-overflow: ellipsis; }
-  .modal-head, .modal-body, .modal-foot { padding-left: 16px; padding-right: 16px; }
+  .modal-head, .modal-body, .modal-feedback, .modal-foot { padding-left: 16px; padding-right: 16px; }
   .toast { right: 14px; bottom: 14px; }
   .tabs-extra { display: none; }
 }
@@ -1009,6 +1069,7 @@ const state = {
   modalGuard: null,
   modalLocked: false,
   modalCleanup: null,
+  modalFeedback: null,
 };
 
 const pages = {
@@ -1131,12 +1192,16 @@ function invalidateDashboard() {
   state.dashboardPromiseGen = -1;
 }
 
-function toast(message) {
+function toast(message, kind = 'info') {
   const t = $('#toast');
   t.textContent = message;
   t.hidden = false;
   clearTimeout(t._timer);
   t._timer = setTimeout(() => { t.hidden = true; }, 6500);
+  // 若原生 <dialog> 正处于 Top Layer 打开状态，同步写入弹窗内反馈条避免被遮罩挡住
+  if (modalEl()?.open && state.modalFeedback) {
+    state.modalFeedback(message, kind);
+  }
 }
 
 function fwToastSuffix(fw) {
@@ -1221,7 +1286,8 @@ async function run(b, fn) {
 let fieldSequence = 0;
 function field(label, value = '', options = {}) {
   const wrap = el('div', 'field');
-  const input = el(options.choices ? 'select' : 'input');
+  const input = el(options.choices ? 'select' : options.textarea ? 'textarea' : 'input');
+  if (options.textarea) input.className = 'field-textarea';
   const caption = el('label', '', label);
   input.id = options.id || 'field-' + (++fieldSequence);
   caption.htmlFor = input.id;
@@ -1232,11 +1298,12 @@ function field(label, value = '', options = {}) {
       o.value = v;
       input.append(o);
     }
-  } else {
+  } else if (!options.textarea) {
     input.type = options.type || 'text';
   }
   input.value = String(value ?? '');
   if (options.placeholder) input.placeholder = options.placeholder;
+  if (options.rows && options.textarea) input.rows = options.rows;
   if (options.type === 'number') {
     input.min = options.min ?? 1;
     input.max = options.max ?? 65535;
@@ -1247,8 +1314,72 @@ function field(label, value = '', options = {}) {
   const line = el('div', 'field-wrap');
   line.append(input);
   wrap.append(line);
-  if (options.help) wrap.append(help(options.help));
-  return { wrap, input, line };
+
+  const msgEl = el('div', 'field-msg');
+  msgEl.id = input.id + '-msg';
+  msgEl.hidden = true;
+  wrap.append(msgEl);
+
+  let helpEl = null;
+  if (options.help) {
+    helpEl = help(options.help);
+    helpEl.id = input.id + '-help';
+    input.setAttribute('aria-describedby', helpEl.id);
+    wrap.append(helpEl);
+  }
+
+  let clearTimer = null;
+  const syncDescribedBy = showMsg => {
+    const ids = [];
+    if (showMsg) ids.push(msgEl.id);
+    if (helpEl) ids.push(helpEl.id);
+    if (ids.length) input.setAttribute('aria-describedby', ids.join(' '));
+    else input.removeAttribute('aria-describedby');
+  };
+
+  const clearFeedback = () => {
+    clearTimeout(clearTimer);
+    msgEl.textContent = '';
+    msgEl.className = 'field-msg';
+    msgEl.hidden = true;
+    msgEl.removeAttribute('role');
+    delete msgEl.dataset.transient;
+    input.classList.remove('is-invalid');
+    input.removeAttribute('aria-invalid');
+    syncDescribedBy(false);
+  };
+
+  const setFeedback = (text, kind = 'bad', { autoClearMs = 0 } = {}) => {
+    clearTimeout(clearTimer);
+    if (!text) { clearFeedback(); return; }
+    msgEl.textContent = text;
+    msgEl.className = 'field-msg ' + kind;
+    msgEl.hidden = false;
+    if (kind === 'bad') {
+      msgEl.setAttribute('role', 'alert');
+      input.classList.add('is-invalid');
+      input.setAttribute('aria-invalid', 'true');
+      delete msgEl.dataset.transient;
+    } else {
+      msgEl.setAttribute('role', 'status');
+      input.classList.remove('is-invalid');
+      input.removeAttribute('aria-invalid');
+      msgEl.dataset.transient = '1';
+    }
+    syncDescribedBy(true);
+    if (autoClearMs > 0) {
+      clearTimer = setTimeout(() => { if (msgEl.isConnected) clearFeedback(); }, autoClearMs);
+    }
+  };
+
+  input.addEventListener('input', () => {
+    if (input.classList.contains('is-invalid') || msgEl.dataset.transient === '1') clearFeedback();
+  });
+  input.addEventListener('change', () => {
+    if (input.classList.contains('is-invalid') || msgEl.dataset.transient === '1') clearFeedback();
+  });
+
+  return { wrap, input, line, msgEl, setFeedback, clearFeedback };
 }
 
 function randomize(f, fn) {
@@ -1256,11 +1387,12 @@ function randomize(f, fn) {
     f.input.value = fn();
     f.input.dispatchEvent(new Event('input', { bubbles: true }));
     f.input.focus();
-    toast('已生成随机值，保存后生效');
+    f.setFeedback('已生成随机值，保存后生效', 'good');
   }, 'quiet', 'dice');
   b.title = '随机生成，不自动保存';
   b.setAttribute('aria-label', '随机生成');
   f.line.append(b);
+  return f;
 }
 
 function randString(n = 20) {
@@ -1372,23 +1504,54 @@ function parseRemoteURI(raw) {
 }
 
 function createURIImport(onParsed) {
+  const container = el('div', 'uri-import-wrap');
   const bar = el('div', 'uri-import-bar');
   bar.hidden = true;
   const inp = el('input');
   inp.type = 'text';
   inp.placeholder = '粘贴 ss://... 或 socks5://... 节点 URI 自动填入';
   inp.setAttribute('aria-label', '粘贴节点 URI');
+  const msgEl = el('div', 'field-msg');
+  msgEl.id = 'uri-import-msg-' + (++fieldSequence);
+  msgEl.hidden = true;
+  const clearMsg = () => {
+    msgEl.textContent = '';
+    msgEl.className = 'field-msg';
+    msgEl.hidden = true;
+    msgEl.removeAttribute('role');
+    inp.classList.remove('is-invalid');
+    inp.removeAttribute('aria-invalid');
+    inp.removeAttribute('aria-describedby');
+  };
+  const showMsg = (text, kind = 'bad') => {
+    msgEl.textContent = text;
+    msgEl.className = 'field-msg ' + kind;
+    msgEl.hidden = false;
+    if (kind === 'bad') {
+      msgEl.setAttribute('role', 'alert');
+      inp.classList.add('is-invalid');
+      inp.setAttribute('aria-invalid', 'true');
+      inp.setAttribute('aria-describedby', msgEl.id);
+    } else {
+      msgEl.setAttribute('role', 'status');
+      inp.classList.remove('is-invalid');
+      inp.removeAttribute('aria-invalid');
+      inp.removeAttribute('aria-describedby');
+    }
+  };
   const apply = () => {
     try {
       const parsed = parseRemoteURI(inp.value);
       inp.value = '';
       bar.hidden = true;
       onParsed(parsed);
-      toast('已从 URI 填入（' + (parsed.type === 'socks' ? 'SOCKS5' : 'Shadowsocks') + '）');
+      showMsg('已从 URI 自动填入（' + (parsed.type === 'socks' ? 'SOCKS5' : 'Shadowsocks') + '），请核对后保存', 'good');
     } catch (e) {
-      toast(e.message || 'URI 解析失败');
+      showMsg(e.message || 'URI 解析失败', 'bad');
+      inp.focus();
     }
   };
+  inp.addEventListener('input', () => { if (inp.classList.contains('is-invalid')) clearMsg(); });
   inp.addEventListener('keydown', e => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -1398,13 +1561,68 @@ function createURIImport(onParsed) {
   bar.append(inp, plainButton('解析填入', apply, 'secondary sm'), plainButton('取消', () => {
     inp.value = '';
     inp.dispatchEvent(new Event('input', { bubbles: true }));
+    clearMsg();
     bar.hidden = true;
   }, 'quiet sm'));
+  container.append(bar, msgEl);
   const toggleBtn = plainButton('导入 URI', () => {
     bar.hidden = !bar.hidden;
-    if (!bar.hidden) inp.focus();
+    if (!bar.hidden) { clearMsg(); inp.focus(); }
   }, 'secondary sm', '粘贴 ss:// 或 socks5:// URI 一键填充');
-  return { toggleBtn, bar, input: inp };
+  return { toggleBtn, bar: container, input: inp, showMsg, clearMsg };
+}
+
+function isValidIPv4(s) {
+  const parts = String(s || '').split('.');
+  if (parts.length !== 4) return false;
+  return parts.every(p => /^(?:0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+}
+
+function isValidIPv6(s) {
+  const v = String(s || '');
+  if (!v || v.includes(':::') || !/^[0-9a-fA-F:]+$/.test(v)) return false;
+  const halves = v.split('::');
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const all = [...left, ...right];
+  if (!all.every(g => /^[0-9a-fA-F]{1,4}$/.test(g))) return false;
+  return halves.length === 2 ? all.length < 8 : all.length === 8;
+}
+
+function parseFirewallSourcesClient(raw) {
+  const tokens = String(raw || '').split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+  const out = [];
+  const seen = new Set();
+  for (const tok of tokens) {
+    if (/^(any|anywhere|all|\*)$/i.test(tok)) {
+      throw new Error('限制来源时无需填写 Any/Anywhere，如需放行全部请切换上方选项');
+    }
+    if (tok.includes('/')) {
+      const segs = tok.split('/');
+      if (segs.length !== 2 || !/^\d+$/.test(segs[1])) {
+        throw new Error('来源网段格式无效：' + tok + '（示例：198.51.100.0/24、2001:db8::/32）');
+      }
+      const [addr, bitsStr] = segs;
+      const bits = Number(bitsStr);
+      if (bits === 0) throw new Error('无需填写 0.0.0.0/0 或 ::/0，请直接选择「全部来源」');
+      if (isValidIPv4(addr)) {
+        if (bits < 1 || bits > 32) throw new Error('IPv4 掩码须在 1–32 之间：' + tok);
+      } else if (isValidIPv6(addr)) {
+        if (bits < 1 || bits > 128) throw new Error('IPv6 掩码须在 1–128 之间：' + tok);
+      } else {
+        throw new Error('来源网段 IP 格式无效：' + tok);
+      }
+    } else if (!isValidIPv4(tok) && !isValidIPv6(tok)) {
+      throw new Error('来源 IP 格式无效：' + tok + '（示例：203.0.113.10、2001:db8::1）');
+    }
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+      if (out.length > 32) throw new Error('单端口最多配置 32 条允许来源 IP/网段');
+    }
+  }
+  return out;
 }
 
 function validPort(value) {
@@ -1694,9 +1912,31 @@ function openModal(title, options = {}) {
     head.append(closeBtn);
   }
   const body = el('div', 'modal-body');
+  const feedback = el('div', 'modal-feedback');
+  feedback.hidden = true;
+  let fbTimer = null;
+  const clearFeedback = () => {
+    clearTimeout(fbTimer);
+    feedback.textContent = '';
+    feedback.className = 'modal-feedback';
+    feedback.hidden = true;
+    feedback.removeAttribute('role');
+  };
+  const setFeedback = (msg, kind = 'bad', { autoClearMs = 0 } = {}) => {
+    clearTimeout(fbTimer);
+    if (!msg) { clearFeedback(); return; }
+    feedback.textContent = msg;
+    feedback.className = 'modal-feedback ' + kind;
+    feedback.hidden = false;
+    feedback.setAttribute('role', kind === 'bad' ? 'alert' : 'status');
+    if (autoClearMs > 0) {
+      fbTimer = setTimeout(() => { if (feedback.isConnected) clearFeedback(); }, autoClearMs);
+    }
+  };
+  state.modalFeedback = setFeedback;
   const foot = el('div', 'modal-foot');
   foot.hidden = true;
-  dlg.append(head, body, foot);
+  dlg.append(head, body, feedback, foot);
 
   if (typeof dlg.showModal === 'function') {
     if (!dlg.open) dlg.showModal();
@@ -1704,7 +1944,7 @@ function openModal(title, options = {}) {
     dlg.open = true;
     dlg.hidden = false;
   }
-  return { dialog: dlg, head, body, foot, titleEl: h };
+  return { dialog: dlg, head, body, feedback, setFeedback, clearFeedback, foot, titleEl: h };
 }
 
 function closeOverlay(force = false) {
@@ -1716,6 +1956,7 @@ function closeOverlay(force = false) {
   }
   state.modalGuard = null;
   state.modalLocked = false;
+  state.modalFeedback = null;
   if (state.modalCleanup) {
     const fn = state.modalCleanup;
     state.modalCleanup = null;
@@ -1767,6 +2008,7 @@ function showConfirmModal({ title, message, detail = '', confirmLabel = '确认'
     }
     state.modalGuard = null;
     state.modalLocked = false;
+    state.modalFeedback = null;
     if ('returnValue' in dlg) dlg.returnValue = '';
   });
   // Modern Web Guidance: closedby="any" 仅在不支持 closedBy 的浏览器补充点击外部关闭
@@ -1881,8 +2123,11 @@ function appendTimeDiag(parent, t) {
 
 function fwAllowedLabel(fw) {
   if (!fw) return null;
-  if (fw.allowed === 'yes') return (fw.backend || '本机防火墙') + ' · 已放行';
-  if (fw.allowed === 'partial') return (fw.backend || '本机防火墙') + ' · 缺少 ' + (fw.missing || []).join('/').toUpperCase();
+  const srcSuffix = fw.source_restricted && Array.isArray(fw.sources) && fw.sources.length
+    ? ('（限 ' + fw.sources.slice(0, 2).join(', ') + (fw.sources.length > 2 ? ' 等 ' + fw.sources.length + ' 项' : '') + '）')
+    : '';
+  if (fw.allowed === 'yes') return (fw.backend || '本机防火墙') + ' · 已放行' + srcSuffix;
+  if (fw.allowed === 'partial') return (fw.backend || '本机防火墙') + ' · 缺少 ' + (fw.missing || []).join('/').toUpperCase() + srcSuffix;
   if (fw.allowed === 'no') return (fw.backend || '本机防火墙') + ' · 未放行（建议同步）';
   if (fw.allowed === 'unrestricted') return '未启用限制性防火墙（全放行）';
   return '宿主机管理（请检查宿主防火墙）';
@@ -2244,6 +2489,14 @@ function resolveDashboardServices(d) {
       port: item.port || 0,
       unit: item.unit || (item.type === 'naive' ? 'caddy' : 'sing-box'),
       is_default: item.is_default !== undefined ? !!item.is_default : Object.prototype.hasOwnProperty.call(serviceNames, String(item.id)),
+      landing_id: item.landing_id ? String(item.landing_id) : '',
+      landing_name: item.landing_name || '',
+      landing_remote_type: item.landing_remote_type || '',
+      landing_remote_addr: item.landing_remote_addr || '',
+      failover_ids: Array.isArray(item.failover_ids) ? item.failover_ids.map(String) : [],
+      remote_via: item.remote_via || '',
+      failover_chain: Array.isArray(item.failover_chain) ? item.failover_chain : null,
+      failover_state: item.failover_state || null,
     }));
   }
   return Object.entries(serviceNames).map(([key, title]) => ({
@@ -2255,6 +2508,8 @@ function resolveDashboardServices(d) {
     port: d?.ports?.[key] || 0,
     unit: key === 'naive' ? 'caddy' : 'sing-box',
     is_default: true,
+    landing_id: '',
+    failover_ids: [],
   }));
 }
 
@@ -2266,6 +2521,8 @@ function resolveNodeServices(n) {
       type: String(item.type),
       name: item.name || serviceNames[item.type] || String(item.type),
       is_default: item.is_default !== undefined ? !!item.is_default : Object.prototype.hasOwnProperty.call(serviceNames, String(item.id)),
+      landing_id: item.landing_id ? String(item.landing_id) : '',
+      failover_ids: Array.isArray(item.failover_ids) ? item.failover_ids.map(String) : [],
     }));
   }
   return Object.entries(serviceNames).map(([key, title]) => ({
@@ -2274,6 +2531,8 @@ function resolveNodeServices(n) {
     type: key,
     name: title,
     is_default: true,
+    landing_id: '',
+    failover_ids: [],
   }));
 }
 
@@ -2337,7 +2596,7 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
     root.append(ipNote);
   }
 
-  // 2. 页内选项卡：代理服务 | 落地服务
+  // 2. 页内选项卡：代理服务 | 落地节点
   const svcPanelContent = el('div', 'stack');
   const ldPanelContent = el('div', 'stack');
 
@@ -2345,7 +2604,7 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
 
   const tabs = createSubTabs('节点与服务分组', [
     { key: 'services', id: 'sec-services', label: '代理服务', count: '0/0', content: svcPanelContent },
-    { key: 'landings', id: 'sec-landings', label: '落地服务', count: '0/0', content: ldPanelContent },
+    { key: 'landings', id: 'sec-landings', label: '落地节点', count: '0 个', content: ldPanelContent },
   ], navOpts.subTab || state.subTabs.nodes || 'services', {
     extra: fwQuickBtn,
     onSelect: key => { state.subTabs.nodes = key; },
@@ -2408,11 +2667,11 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
   };
   state.renderServicesList = paintServices;
 
-  // ---- Tab 2: 落地服务 ----
+  // ---- Tab 2: 落地节点（纯协议与远端节点定义，在代理服务中直接选用主出口与兜底） ----
   const ldToolbar = el('div', 'list-toolbar');
   ldToolbar.append(
-    help('每个落地包含独立 AnyTLS 入站与可选 SS/SOCKS5 远端出口，支持多节点自动故障转移。'),
-    plainButton('+ 新增落地服务', () => openLandingModal(null, ctx), 'primary')
+    help('落地节点只需填写协议（Shadowsocks / SOCKS5）与远端节点信息；在「代理服务」中可直接选择主出口落地与兜底落地，无需重复配置入站。'),
+    plainButton('+ 新增落地节点', () => openLandingModal(null, ctx), 'primary')
   );
   const landingListEl = el('div', 'item-list');
   landingListEl.id = 'landingList';
@@ -2424,8 +2683,8 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
     if (!state.landingList.length) {
       const em = el('div', 'empty');
       em.append(
-        el('div', '', '暂无落地服务'),
-        plainButton('+ 新增落地服务', () => openLandingModal(null, ctx), 'primary')
+        el('div', '', '暂无落地节点；添加后即可在任意 AnyTLS / Shadowsocks / SOCKS5 代理服务中选择作为主出口或兜底出口'),
+        plainButton('+ 新增落地节点', () => openLandingModal(null, ctx), 'primary')
       );
       landingListEl.append(em);
       return;
@@ -2439,14 +2698,14 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
   const refreshCounts = () => {
     const svcs = state.serviceList;
     const enabledSvcs = svcs.filter(x => x.enabled).length;
-    const failedSvcs = svcs.filter(x => x.enabled && x.active !== 'active').length;
-    const enabledLds = state.landingList.filter(x => x.enabled).length;
+    const failedSvcs = svcs.filter(x => (x.enabled && x.active !== 'active') || x.failover_state?.all_down).length;
+    const readyLds = state.landingList.filter(x => x.remote_enabled).length;
     const failedLds = state.landingList.filter(x => x.failover_state?.all_down).length;
     tabs.setCount('services', enabledSvcs + '/' + svcs.length, failedSvcs ? 'bad' : '');
-    tabs.setCount('landings', enabledLds + '/' + state.landingList.length, failedLds ? 'bad' : '');
+    tabs.setCount('landings', readyLds + ' 个', failedLds ? 'bad' : '');
     const valNode = nodesStat.querySelector('.stat-value');
     const subNode = nodesStat.querySelector('small');
-    if (valNode) valNode.textContent = enabledSvcs + ' 代理 · ' + enabledLds + ' 落地';
+    if (valNode) valNode.textContent = enabledSvcs + ' 代理 · ' + readyLds + ' 落地';
     if (subNode) {
       const abnormal = failedSvcs + failedLds;
       subNode.textContent = 'TCP ' + (d.tcp ?? '—') + (abnormal ? ' · ' + abnormal + ' 异常' : '');
@@ -2457,6 +2716,89 @@ function renderNodes(root, { d, n, l }, navOpts = {}) {
   paintServices();
   paintLandings();
   refreshCounts();
+}
+
+function findLandingByIDUI(id) {
+  if (!id) return null;
+  return (state.landingList || []).find(x => String(x.id) === String(id)) || null;
+}
+
+function landingSummaryText(l) {
+  if (!l) return '';
+  const proto = l.remote_type === 'socks' ? 'SOCKS5' : 'SS';
+  const r = l.remote_type === 'socks' ? l.remote_socks : l.remote_ss;
+  const addr = r?.host && r?.port ? (r.host + ':' + r.port) : '';
+  return (l.name || ('落地 #' + l.id)) + '（' + proto + (addr ? ' · ' + addr : '') + '）';
+}
+
+function serviceExitBadge(svc) {
+  if (svc.type === 'naive') return null;
+  const lid = String(svc.landing_id || '').trim();
+  if (!lid) return badge('直连');
+  const st = svc.failover_state;
+  if (st?.all_down) return badge('出口异常', 'bad');
+  if (st?.failed_over) return badge('已转移 → ' + (st.active_name || st.active_id), 'warning');
+  const ld = findLandingByIDUI(lid);
+  const name = ld?.name || svc.landing_name || ('落地 #' + lid);
+  const hasBackup = Array.isArray(svc.failover_ids) && svc.failover_ids.length > 0;
+  return badge('→ ' + name + (hasBackup ? ' · 主备' : ''), 'good');
+}
+
+function renderServiceFailoverBar(bar, entry, st) {
+  if (!st || !Array.isArray(st.nodes) || st.nodes.length < 2) {
+    bar.hidden = true;
+    bar.replaceChildren();
+    return;
+  }
+  bar.hidden = false;
+  const activeNode = st.nodes.find(n => n.tag === st.active_tag);
+  const delayText = activeNode?.checked && activeNode.healthy && activeNode.delay_ms > 0 ? ' · ' + activeNode.delay_ms + ' ms' : '';
+  const chainText = st.nodes.map(n => n.name + (n.checked ? (n.healthy ? (n.delay_ms > 0 ? '(' + n.delay_ms + 'ms)' : '(正常)') : '(故障)') : '(未检测)')).join(' → ');
+  const info = el('div', 'failover-info');
+  info.append(
+    el('strong', '', st.all_down ? '全部候选出口不可用' : '当前出口：' + (st.active_name || st.active_id) + delayText),
+    help('候选链：' + chainText)
+  );
+  const failedNodes = st.nodes.filter(n => n.checked && !n.healthy && n.last_error);
+  if (failedNodes.length) {
+    info.append(help('异常详情：' + failedNodes.map(n => n.name + '（' + n.last_error + '）').join('；')));
+  }
+  const primaryTag = st.nodes[0]?.tag || ('landing-out-' + (entry.raw.landing_id || ''));
+  const ops = el('div', 'actions');
+  ops.append(button('立即检测', async () => {
+    const j = await post('services/failover-switch', { id: entry.id });
+    if (j.failover_state && entry.root.isConnected) {
+      syncServiceFailoverUI(entry, j.failover_state);
+      toast('已完成主/备落地故障转移检测');
+    }
+  }, 'secondary sm'));
+  if (st.failed_over && primaryTag) {
+    ops.append(button('切回主落地', async () => {
+      const j = await post('services/failover-switch', { id: entry.id, target: primaryTag });
+      if (j.failover_state && entry.root.isConnected) {
+        syncServiceFailoverUI(entry, j.failover_state);
+        invalidateDashboard();
+        toast('已切换回主落地节点');
+      }
+    }, 'sm'));
+  }
+  bar.replaceChildren(info, ops);
+}
+
+function syncServiceFailoverUI(entry, st) {
+  if (!st || !entry.root.isConnected || !entry.failoverBar) return;
+  entry.raw.failover_state = st;
+  const idx = state.serviceList.findIndex(x => String(x.id) === String(entry.id));
+  if (idx >= 0) state.serviceList[idx].failover_state = st;
+  renderServiceFailoverBar(entry.failoverBar, entry, st);
+  if (entry.exitBadge) {
+    const nextBadge = serviceExitBadge(entry.raw);
+    if (nextBadge) {
+      entry.exitBadge.replaceWith(nextBadge);
+      entry.exitBadge = nextBadge;
+    }
+  }
+  state.refreshNodesOverviewCounts?.();
 }
 
 function renderServiceRow(svc, ctx) {
@@ -2475,15 +2817,18 @@ function renderServiceRow(svc, ctx) {
   const card = el('article', 'item-card' + (enabled ? '' : ' is-off'));
   card.dataset.serviceId = id;
 
-  // 头部：状态点 + 名称 + 协议（与名称不同时显示避免重复）+ 端口 + 运行徽章
+  // 头部：状态点 + 名称 + 协议 + 端口 + 出口徽章 + 运行徽章
   const head = el('div', 'item-head');
   const left = el('div', 'item-id');
-  left.append(el('span', serviceDotClass(enabled, active)), el('span', 'item-name', title));
+  const dotCls = svc.failover_state?.all_down ? 'dot bad' : serviceDotClass(enabled, active);
+  left.append(el('span', dotCls), el('span', 'item-name', title));
   if (title !== protoLabel) left.append(badge(protoLabel));
   left.append(el('span', 'item-port', ':' + (port || '—')));
+  const exitBadge = serviceExitBadge(svc);
+  if (exitBadge) left.append(exitBadge);
   head.append(left, serviceStatus(enabled, active));
 
-  // 元信息条：一眼看清连接地址、加密/SNI、承载进程
+  // 元信息条：一眼看清连接地址、出口落地、加密/SNI、承载进程
   const meta = el('div', 'item-meta');
   const addMeta = (k, v) => {
     if (!v) return;
@@ -2494,7 +2839,22 @@ function renderServiceRow(svc, ctx) {
   addMeta('地址', addr ? (addr + ':' + port) : '');
   if (type === 'ss') addMeta('加密', svc.method || '2022-blake3-aes-128-gcm');
   if (type === 'anytls' || type === 'naive') addMeta('SNI', svc.sni || ctx.domain);
+  if (type === 'naive') {
+    addMeta('出口', '本机直连 (Caddy)');
+  } else if (svc.landing_id) {
+    const ld = findLandingByIDUI(svc.landing_id);
+    const ldDesc = ld ? landingSummaryText(ld) : ((svc.landing_name || ('落地 #' + svc.landing_id)) + (svc.landing_remote_addr ? (' · ' + svc.landing_remote_addr) : ''));
+    const backupCnt = Array.isArray(svc.failover_ids) ? svc.failover_ids.length : 0;
+    addMeta('出口', ldDesc + (backupCnt ? (' + ' + backupCnt + ' 兜底') : ''));
+  } else {
+    addMeta('出口', '本机直连');
+  }
   addMeta('承载', svc.unit || (type === 'naive' ? 'caddy' : 'sing-box'));
+
+  const failoverBar = el('div', 'failover-bar');
+  failoverBar.hidden = true;
+  const entry = { root: card, id, type, isDefault, enabled, active, raw: svc, exitBadge, failoverBar };
+  renderServiceFailoverBar(failoverBar, entry, svc.failover_state);
 
   // 操作栏：左（查看/测试/编辑），右（启停/日志/删除并清理）
   const ops = el('div', 'item-ops');
@@ -2502,6 +2862,9 @@ function renderServiceRow(svc, ctx) {
   const manageOps = el('div', 'item-ops-group');
 
   if (hasURI) {
+    const exitLabel = type === 'naive' ? 'direct（本机直连）'
+      : svc.landing_id ? (findLandingByIDUI(svc.landing_id)?.name || svc.landing_name || ('落地 #' + svc.landing_id))
+      : 'direct（本机直连）';
     primaryOps.append(
       button('复制 URI', () => copy(svc.uri), 'secondary sm', 'copy'),
       plainButton('节点与二维码', () => showQR(title, svc.uri, [
@@ -2510,11 +2873,14 @@ function renderServiceRow(svc, ctx) {
         ['端口', port],
         ['SNI', svc.sni],
         ['加密方式', type === 'ss' ? svc.method : ''],
+        ['出口线路', exitLabel],
       ]), 'secondary sm')
     );
   }
   primaryOps.append(
-    button('健康检测', () => openHealthModal(title, healthTarget), 'secondary sm'),
+    button('健康检测', () => openHealthModal(title, healthTarget, {
+      onResult: j => { if (j.failover_state) syncServiceFailoverUI(entry, j.failover_state); },
+    }), 'secondary sm'),
     plainButton('编辑', () => openServiceModal(svc, ctx), 'primary sm')
   );
 
@@ -2524,7 +2890,7 @@ function renderServiceRow(svc, ctx) {
         showConfirmModal({
           title: '停用代理服务',
           message: '停用「' + title + ' (:' + port + ')」？',
-          detail: '停用会停止端口监听，但保留端口与凭证配置，随时可再次启用。',
+          detail: '停用会停止端口监听，但保留端口、凭证与落地绑定配置，随时可再次启用。',
           confirmLabel: '确认停用',
           onConfirm: async () => {
             const j = await post('services/update', { id, enabled: false });
@@ -2566,9 +2932,8 @@ function renderServiceRow(svc, ctx) {
   );
 
   ops.append(primaryOps, manageOps);
-  card.append(head, meta, ops);
+  card.append(head, meta, failoverBar, ops);
 
-  const entry = { root: card, id, type, isDefault, enabled, active, raw: svc };
   state.services.set(id, entry);
   return entry;
 }
@@ -2579,12 +2944,14 @@ function updateServiceInState(updated) {
   if (idx >= 0) state.serviceList[idx] = { ...state.serviceList[idx], ...updated, id };
   else state.serviceList.push({ ...updated, id });
   state.renderServicesList?.();
+  state.renderLandingsList?.();
   state.refreshNodesOverviewCounts?.();
 }
 
 function removeServiceFromState(id) {
   state.serviceList = state.serviceList.filter(x => String(x.id) !== String(id));
   state.renderServicesList?.();
+  state.renderLandingsList?.();
   state.refreshNodesOverviewCounts?.();
 }
 
@@ -2636,7 +3003,38 @@ function validateCredentials(key, b) {
   }
 }
 
-// 弹出式：新增 / 编辑代理服务弹窗
+function findLocalPortConflict(port, excludeSvcID = '') {
+  const p = Number(port);
+  if (!Number.isInteger(p) || p < 1 || p > 65535) return '';
+  const panelPort = Number(state.dashboard?.ports?.panel || 0);
+  if (panelPort && p === panelPort) return '管理面板 (:' + panelPort + ')';
+  for (const s of state.serviceList || []) {
+    if (excludeSvcID && String(s.id) === String(excludeSvcID)) continue;
+    if (s.enabled && Number(s.port) === p) return serviceDisplayTitle(s) + ' (:' + p + ')';
+  }
+  return '';
+}
+
+function routeServiceServerError(msg, fields, modal) {
+  const m = String(msg || '操作失败');
+  let targetKey = '';
+  if (/端口/.test(m)) targetKey = 'port';
+  else if (/加密方式|method/i.test(m)) targetKey = 'method';
+  else if (/SS2022|SS 密钥|base64|密钥/i.test(m)) targetKey = 'key';
+  else if (/AnyTLS 密码/i.test(m)) targetKey = 'at_pass';
+  else if (/用户名/.test(m)) targetKey = 'user';
+  else if (/密码/.test(m)) targetKey = fields.at_pass && !fields.at_pass.wrap.parentNode?.hidden ? 'at_pass' : 'pass';
+  else if (/伪装/.test(m)) targetKey = 'disguise';
+  else if (/落地|兜底/.test(m)) targetKey = 'landing_id';
+  else if (/名称/.test(m)) targetKey = 'name';
+  if (targetKey && fields[targetKey]) {
+    fields[targetKey].setFeedback(m, 'bad');
+    fields[targetKey].input.focus?.();
+  }
+  modal.setFeedback(m, 'bad');
+}
+
+// 弹出式：新增 / 编辑代理服务弹窗（支持直接选择主出口落地与兜底落地 + 全部提示就近展示）
 function openServiceModal(svc, ctx) {
   const isCreate = !svc;
   const typeInit = isCreate ? 'anytls' : String(svc.type);
@@ -2653,10 +3051,12 @@ function openServiceModal(svc, ctx) {
   });
 
   const inputs = {};
+  const fields = {};
   const baseGrid = el('div', 'grid');
   function add(parent, k, label, val, opts = {}) {
     const f = field(label, val, opts);
     inputs[k] = f.input;
+    fields[k] = f;
     parent.append(f.wrap);
     return f;
   }
@@ -2673,7 +3073,7 @@ function openServiceModal(svc, ctx) {
     placeholder: isCreate ? '留空自动命名（如 AnyTLS-2）' : defaultProtoName(typeInit),
   });
   nameField.input.setAttribute('autofocus', '');
-  randomize(add(baseGrid, 'port', '监听端口', isCreate ? '' : (svc.port || ''), {
+  const portField = randomize(add(baseGrid, 'port', '监听端口', isCreate ? '' : (svc.port || ''), {
     type: 'number',
     placeholder: isCreate ? '留空自动分配不冲突端口' : '1–65535',
   }), () => randPort());
@@ -2682,22 +3082,183 @@ function openServiceModal(svc, ctx) {
   });
 
   const secSS = el('div', 'grid');
-  add(secSS, 'method', '加密方式', isCreate ? '2022-blake3-aes-128-gcm' : (svc.method || '2022-blake3-aes-128-gcm'), { maxLength: 64 });
-  randomize(add(secSS, 'key', 'SS 密钥', isCreate ? '' : (svc.key || svc.password || ''), {
+  const methodField = add(secSS, 'method', '加密方式', isCreate ? '2022-blake3-aes-128-gcm' : (svc.method || '2022-blake3-aes-128-gcm'), { maxLength: 64 });
+  const keyField = randomize(add(secSS, 'key', 'SS 密钥', isCreate ? '' : (svc.key || svc.password || ''), {
     placeholder: isCreate ? '留空自动生成随机密钥' : '',
   }), () => randKey(inputs.method.value));
 
   const secAT = el('div', 'stack');
-  randomize(add(secAT, 'at_pass', 'AnyTLS 密码', isCreate ? '' : (svc.pass || svc.password || ''), {
+  const atPassField = randomize(add(secAT, 'at_pass', 'AnyTLS 密码', isCreate ? '' : (svc.pass || svc.password || ''), {
     placeholder: isCreate ? '留空自动生成随机密码' : '',
   }), () => randString());
 
   const secUserPass = el('div', 'grid');
-  randomize(add(secUserPass, 'user', '用户名', isCreate ? '' : (svc.user || ''), { placeholder: isCreate ? '留空自动生成' : '' }), () => randString(8));
-  randomize(add(secUserPass, 'pass', '密码', isCreate ? '' : (svc.pass || svc.password || ''), { placeholder: isCreate ? '留空自动生成' : '' }), () => randString());
-  const disguiseWrap = add(secUserPass, 'disguise', '独立伪装站（可选）', isCreate ? '' : (svc.disguise || ''), {
+  const userField = randomize(add(secUserPass, 'user', '用户名', isCreate ? '' : (svc.user || ''), { placeholder: isCreate ? '留空自动生成' : '' }), () => randString(8));
+  const passField = randomize(add(secUserPass, 'pass', '密码', isCreate ? '' : (svc.pass || svc.password || ''), { placeholder: isCreate ? '留空自动生成' : '' }), () => randString());
+  const disguiseField = add(secUserPass, 'disguise', '独立伪装站（可选）', isCreate ? '' : (svc.disguise || ''), {
     placeholder: '留空沿用全局 Naive 伪装配置',
-  }).wrap;
+  });
+  const disguiseWrap = disguiseField.wrap;
+
+  // ---- 出口落地与兜底分区（单一配置源：直接在代理服务里选主落地与兜底落地） ----
+  const initLandingID = (!isCreate && typeInit !== 'naive') ? String(svc.landing_id || '') : '';
+  const initFailoverIDs = (!isCreate && typeInit !== 'naive' && initLandingID && Array.isArray(svc.failover_ids))
+    ? svc.failover_ids.map(String).filter(fid => fid && fid !== initLandingID)
+    : [];
+
+  const exitSection = el('div', 'sub-section');
+  const exitNaiveHint = help('NaiveProxy 由 Caddy 进程独立承载，固定走本机直连（direct）；如需经落地节点转发请使用 AnyTLS / Shadowsocks / SOCKS5。');
+  const exitControls = el('div', 'stack-sm');
+
+  const landingChoices = [['', '本机直连（direct）']];
+  const readyLandings = (state.landingList || []).filter(item => item.remote_enabled || String(item.id) === initLandingID);
+  for (const item of readyLandings) {
+    landingChoices.push([String(item.id), landingSummaryText(item) + ' (#' + item.id + ')']);
+  }
+  const landingField = add(exitControls, 'landing_id', '出口落地节点', initLandingID, { choices: landingChoices });
+  if (!readyLandings.length) {
+    const emptyLandingBar = el('div', 'row');
+    emptyLandingBar.append(
+      help('尚未添加落地节点，当前仅可本机直连。'),
+      plainButton('+ 添加落地节点', () => {
+        if (!closeOverlay()) return;
+        state.activeTabControl?.activate('landings', { skipGuard: true });
+        openLandingModal(null, ctx);
+      }, 'secondary sm')
+    );
+    exitControls.append(emptyLandingBar);
+  }
+
+  // 兜底落地选择器（仅选择了主出口落地时展示，不重复显示无效控件）
+  const failoverIDs = [...initFailoverIDs];
+  const failoverHiddenInput = el('input');
+  failoverHiddenInput.value = JSON.stringify(failoverIDs);
+  inputs.failover_ids = failoverHiddenInput;
+
+  const failoverBox = el('div', 'failover-sec');
+  const failoverList = el('div', 'failover-list');
+  const failoverPicker = el('div', 'failover-picker');
+  const failoverSelect = el('select');
+  failoverSelect.setAttribute('aria-label', '选择兜底落地节点');
+  const failoverMsg = el('div', 'field-msg');
+  failoverMsg.hidden = true;
+
+  const setFailoverHint = (text, kind = 'info') => {
+    if (!text) { failoverMsg.hidden = true; failoverMsg.textContent = ''; return; }
+    failoverMsg.textContent = text;
+    failoverMsg.className = 'field-msg ' + kind;
+    failoverMsg.hidden = false;
+  };
+
+  const rebuildServiceFailoverChoices = () => {
+    const prev = failoverSelect.value;
+    const primaryID = String(inputs.landing_id.value || '').trim();
+    const choices = failoverAddChoices(primaryID, failoverIDs);
+    failoverSelect.replaceChildren();
+    for (const [v, t] of choices) {
+      const o = el('option', '', t);
+      o.value = v;
+      failoverSelect.append(o);
+    }
+    failoverSelect.value = choices.some(([v]) => v === prev) ? prev : '';
+  };
+
+  const renderServiceFailoverPicker = (changed = true, focusIntent = null) => {
+    failoverList.replaceChildren();
+    const rowButtons = [];
+    failoverIDs.forEach((fid, idx) => {
+      const row = el('div', 'failover-item');
+      const ops = el('div', 'failover-item-ops');
+      const upBtn = plainButton('↑', () => {
+        if (idx <= 0) return;
+        const [x] = failoverIDs.splice(idx, 1);
+        failoverIDs.splice(idx - 1, 0, x);
+        renderServiceFailoverPicker(true, { action: 'up', index: idx - 1 });
+      }, 'quiet', '上移');
+      const downBtn = plainButton('↓', () => {
+        if (idx >= failoverIDs.length - 1) return;
+        const [x] = failoverIDs.splice(idx, 1);
+        failoverIDs.splice(idx + 1, 0, x);
+        renderServiceFailoverPicker(true, { action: 'down', index: idx + 1 });
+      }, 'quiet', '下移');
+      const delBtn = plainButton('移除', () => {
+        failoverIDs.splice(idx, 1);
+        renderServiceFailoverPicker(true, { action: 'remove', index: idx });
+      }, 'danger', '移除兜底落地');
+      upBtn.disabled = idx === 0;
+      downBtn.disabled = idx === failoverIDs.length - 1;
+      ops.append(upBtn, downBtn, delBtn);
+      row.append(el('span', 'failover-idx', '备 ' + (idx + 1)), el('span', 'failover-label', failoverNodeLabel(fid)), ops);
+      failoverList.append(row);
+      rowButtons.push({ upBtn, downBtn, delBtn });
+    });
+    failoverList.hidden = !failoverIDs.length;
+    inputs.failover_ids.value = JSON.stringify(failoverIDs);
+    rebuildServiceFailoverChoices();
+    if (focusIntent) {
+      if (focusIntent.action === 'up' || focusIntent.action === 'down') {
+        const rb = rowButtons[focusIntent.index];
+        if (rb) {
+          const pri = focusIntent.action === 'up' ? rb.upBtn : rb.downBtn;
+          const fb = focusIntent.action === 'up' ? rb.downBtn : rb.upBtn;
+          (!pri.disabled ? pri : !fb.disabled ? fb : rb.delBtn).focus();
+        }
+      } else if (focusIntent.action === 'remove') {
+        if (rowButtons.length) rowButtons[Math.min(focusIntent.index, rowButtons.length - 1)].delBtn.focus();
+        else failoverSelect.focus();
+      }
+    }
+    if (changed) form?.update();
+  };
+
+  failoverPicker.append(failoverSelect, plainButton('添加兜底', () => {
+    const fid = String(failoverSelect.value || '').trim();
+    if (!fid) { setFailoverHint('请先从下拉框选择一个兜底落地节点', 'warn'); failoverSelect.focus(); return; }
+    if (failoverIDs.includes(fid)) return;
+    if (failoverIDs.length >= 16) { setFailoverHint('每个代理服务最多选择 16 个兜底落地', 'bad'); return; }
+    setFailoverHint('');
+    failoverIDs.push(fid);
+    failoverSelect.value = '';
+    renderServiceFailoverPicker(true);
+  }, 'secondary'));
+
+  failoverBox.append(
+    el('div', 'sub-title', '兜底落地（可选：主落地故障时按以下顺序自动无重启热切）'),
+    failoverList,
+    failoverPicker,
+    failoverMsg
+  );
+  exitControls.append(failoverBox);
+  exitSection.append(el('div', 'sub-title', '出口路由与兜底'), exitControls, exitNaiveHint);
+
+  const syncExitUI = () => {
+    const t = isCreate ? inputs.type.value : typeInit;
+    const isNaive = t === 'naive';
+    exitControls.hidden = isNaive;
+    exitNaiveHint.hidden = !isNaive;
+    const hasPrimary = !isNaive && Boolean(String(inputs.landing_id.value || '').trim());
+    failoverBox.hidden = !hasPrimary;
+    if (hasPrimary) rebuildServiceFailoverChoices();
+  };
+
+  inputs.landing_id.addEventListener('change', () => {
+    const lid = String(inputs.landing_id.value || '').trim();
+    setFailoverHint('');
+    if (!lid) {
+      if (failoverIDs.length) {
+        failoverIDs.length = 0;
+        renderServiceFailoverPicker(true);
+      }
+    } else if (failoverIDs.includes(lid)) {
+      const idx = failoverIDs.indexOf(lid);
+      if (idx >= 0) failoverIDs.splice(idx, 1);
+      renderServiceFailoverPicker(true);
+      landingField.setFeedback('已自动从兜底列表移除新主落地，避免重复', 'info');
+    } else {
+      rebuildServiceFailoverChoices();
+    }
+    syncExitUI();
+  });
 
   const syncProto = () => {
     const t = isCreate ? inputs.type.value : typeInit;
@@ -2705,38 +3266,131 @@ function openServiceModal(svc, ctx) {
     secAT.hidden = t !== 'anytls';
     secUserPass.hidden = t !== 'socks' && t !== 'naive';
     disguiseWrap.hidden = t !== 'naive' || isDefault;
+    syncExitUI();
   };
   if (isCreate) inputs.type.addEventListener('change', syncProto);
+  renderServiceFailoverPicker(false);
   syncProto();
 
-  m.body.append(baseGrid, secSS, secAT, secUserPass);
+  // ---- 失焦就近校验（Modern Web Guidance: 交互后再校验，改对即清） ----
+  portField.input.addEventListener('blur', () => {
+    const raw = String(portField.input.value ?? '').trim();
+    if (!raw && isCreate) { portField.clearFeedback(); return; }
+    try {
+      const p = validPort(raw);
+      const conflict = findLocalPortConflict(p, isCreate ? '' : String(svc.id));
+      if (conflict && inputs.enabled.value === 'true') {
+        portField.setFeedback('端口 ' + p + ' 已被 ' + conflict + ' 占用，请换一个端口或点击右侧随机生成', 'bad');
+      } else {
+        portField.clearFeedback();
+      }
+    } catch (e) {
+      portField.setFeedback(e.message, 'bad');
+    }
+  });
+  const checkSSKeyInline = () => {
+    const k = keyField.input.value.trim();
+    if (!k) return;
+    try {
+      validateCredentials('ss', { method: methodField.input.value.trim() || '2022-blake3-aes-128-gcm', key: k });
+      keyField.clearFeedback();
+    } catch (e) {
+      keyField.setFeedback(e.message, 'bad');
+    }
+  };
+  keyField.input.addEventListener('blur', checkSSKeyInline);
+  methodField.input.addEventListener('blur', checkSSKeyInline);
+  const checkUserPassInline = () => {
+    const t = isCreate ? inputs.type.value : typeInit;
+    if (t !== 'naive' && t !== 'socks') return;
+    const u = userField.input.value, pw = passField.input.value;
+    if (t === 'naive') {
+      if (/[\s{}#:"'\\$]/.test(u)) userField.setFeedback('不能包含空白、冒号、引号、#、$、\\ 或花括号', 'bad');
+      if (/[\s{}#:"'\\$]/.test(pw)) passField.setFeedback('不能包含空白、冒号、引号、#、$、\\ 或花括号', 'bad');
+    } else if (t === 'socks') {
+      if (/[:\s]/.test(u)) userField.setFeedback('SOCKS5 用户名不能包含冒号或空白', 'bad');
+      if (/[:\s]/.test(pw)) passField.setFeedback('SOCKS5 密码不能包含冒号或空白', 'bad');
+    }
+  };
+  userField.input.addEventListener('blur', checkUserPassInline);
+  passField.input.addEventListener('blur', checkUserPassInline);
+
+  m.body.append(baseGrid, secSS, secAT, secUserPass, exitSection);
   if (state.deployMode === 'metal') {
-    m.body.append(help('提示：裸金属部署下修改端口或启用服务时，若已开启防火墙自动同步，将自动为新端口放行对应 TCP/UDP 规则。'));
+    m.body.append(help('提示：裸金属修改端口或启用服务时，若已开启防火墙自动同步，将自动放行对应端口（若该端口配了来源 IP 白名单也会同步保留）。'));
   }
 
   form = watchForm(m.dialog, inputs, dirtyMark);
 
+  const clearAllFieldFeedback = () => {
+    m.clearFeedback();
+    setFailoverHint('');
+    for (const f of Object.values(fields)) f.clearFeedback();
+  };
+
+  const failField = (key, msg) => {
+    const f = fields[key];
+    if (f) {
+      f.setFeedback(msg, 'bad');
+      f.input.focus?.();
+    } else {
+      m.setFeedback(msg, 'bad');
+    }
+    return false;
+  };
+
   const submitService = async ({ forceEnable = false } = {}) => {
+    clearAllFieldFeedback();
     const t = isCreate ? inputs.type.value : typeInit;
     if (isCreate) {
       const body = { type: t, name: inputs.name.value.trim(), enabled: inputs.enabled.value === 'true' };
       const rawPort = String(inputs.port.value ?? '').trim();
-      if (rawPort !== '') body.port = validPort(rawPort);
+      if (rawPort !== '') {
+        let p;
+        try { p = validPort(rawPort); } catch (e) { return failField('port', e.message); }
+        const conflict = findLocalPortConflict(p, '');
+        if (conflict && body.enabled) return failField('port', '端口 ' + p + ' 已被 ' + conflict + ' 占用');
+        body.port = p;
+      }
       if (t === 'ss') {
         body.method = inputs.method.value.trim() || '2022-blake3-aes-128-gcm';
         const k = inputs.key.value.trim();
-        if (k) { validateCredentials('ss', { method: body.method, key: k }); body.key = k; }
+        if (k) {
+          try { validateCredentials('ss', { method: body.method, key: k }); } catch (e) { return failField('key', e.message); }
+          body.key = k;
+        }
       } else if (t === 'anytls') {
         if (inputs.at_pass.value.trim()) body.pass = inputs.at_pass.value;
       } else {
         const u = inputs.user.value.trim(), pw = inputs.pass.value.trim();
         if (u) body.user = u;
         if (pw) body.pass = pw;
-        if (u && pw) validateCredentials(t, { user: u, pass: pw });
+        if (u || pw) {
+          if (t === 'naive') {
+            if (u && /[\s{}#:"'\\$]/.test(u)) return failField('user', 'NaiveProxy 用户名不能包含空白、冒号、引号、#、$、\\ 或花括号');
+            if (pw && /[\s{}#:"'\\$]/.test(pw)) return failField('pass', 'NaiveProxy 密码不能包含空白、冒号、引号、#、$、\\ 或花括号');
+          } else if (t === 'socks') {
+            if (u && /[:\s]/.test(u)) return failField('user', 'SOCKS5 用户名不能包含冒号或空白');
+            if (pw && /[:\s]/.test(pw)) return failField('pass', 'SOCKS5 密码不能包含冒号或空白');
+          }
+        }
         if (t === 'naive' && inputs.disguise.value.trim()) body.disguise = inputs.disguise.value.trim();
       }
-      const j = await post('services', body);
-      if (!j.service) throw new Error('创建响应缺少服务信息，请刷新核实');
+      if (t !== 'naive') {
+        const lid = String(inputs.landing_id.value || '').trim();
+        if (lid) {
+          body.landing_id = lid;
+          if (failoverIDs.length) body.failover_ids = [...failoverIDs];
+        }
+      }
+      let j;
+      try {
+        j = await post('services', body, { quiet: true });
+      } catch (e) {
+        if (!e.staleAuth) routeServiceServerError(e.message, fields, m);
+        return;
+      }
+      if (!j.service) { m.setFeedback('创建响应缺少服务信息，请刷新核实', 'bad'); return; }
       invalidateDashboard();
       updateServiceInState(j.service);
       form.accept();
@@ -2749,16 +3403,19 @@ function openServiceModal(svc, ctx) {
     const changed = new Set(Object.keys(inputs).filter(k => inputs[k].value !== form.initial[k]));
     const willEnable = forceEnable ? true : inputs.enabled.value === 'true';
     if (forceEnable && form.initial.enabled !== 'true') changed.add('enabled');
-    if (!changed.size) { toast('没有需要保存的修改'); return; }
+    if (!changed.size) { m.setFeedback('当前没有需要保存的修改', 'info'); return; }
 
     const body = { id: String(svc.id) };
     if (changed.has('name')) {
       const name = inputs.name.value.trim();
-      if (!name) throw new Error('服务名称不能为空');
+      if (!name) return failField('name', '服务名称不能为空');
       body.name = name;
     }
     if (changed.has('port') || willEnable) {
-      const port = validPort(inputs.port.value);
+      let port;
+      try { port = validPort(inputs.port.value); } catch (e) { return failField('port', e.message); }
+      const conflict = findLocalPortConflict(port, String(svc.id));
+      if (conflict && willEnable) return failField('port', '端口 ' + port + ' 已被 ' + conflict + ' 占用');
       if (changed.has('port')) body.port = port;
     }
     if (changed.has('enabled')) body.enabled = willEnable;
@@ -2766,25 +3423,46 @@ function openServiceModal(svc, ctx) {
       const method = inputs.method.value.trim() || '2022-blake3-aes-128-gcm';
       const key = inputs.key.value;
       if (changed.has('method') || changed.has('key') || (willEnable && key.trim())) {
-        validateCredentials('ss', { method, key });
+        try { validateCredentials('ss', { method, key }); } catch (e) { return failField('key', e.message); }
       }
       if (changed.has('method')) body.method = method;
       if (changed.has('key')) body.key = key;
     } else if (t === 'anytls') {
       const pass = inputs.at_pass.value;
-      if (changed.has('at_pass') || (willEnable && pass.trim())) validateCredentials('anytls', { pass });
+      if (changed.has('at_pass') || (willEnable && pass.trim())) {
+        try { validateCredentials('anytls', { pass }); } catch (e) { return failField('at_pass', e.message); }
+      }
       if (changed.has('at_pass')) body.pass = pass;
     } else {
       const user = inputs.user.value, pass = inputs.pass.value;
       if (changed.has('user') || changed.has('pass') || (willEnable && (user.trim() || pass.trim()))) {
-        validateCredentials(t, { user, pass });
+        if (!user.trim()) return failField('user', '用户名不能为空，或点击右侧按钮随机生成');
+        if (!pass.trim()) return failField('pass', '密码不能为空，或点击右侧按钮随机生成');
+        try { validateCredentials(t, { user, pass }); } catch (e) {
+          return failField(t === 'naive' && /[\s{}#:"'\\$]/.test(user) || t === 'socks' && /[:\s]/.test(user) ? 'user' : 'pass', e.message);
+        }
       }
       if (changed.has('user')) body.user = user;
       if (changed.has('pass')) body.pass = pass;
       if (t === 'naive' && !isDefault && changed.has('disguise')) body.disguise = inputs.disguise.value.trim();
     }
-    const j = await post('services/update', body);
-    if (!j.service) throw new Error('保存响应缺少服务信息，请刷新核实');
+    if (t !== 'naive') {
+      if (changed.has('landing_id')) {
+        body.landing_id = String(inputs.landing_id.value || '').trim();
+        if (!body.landing_id) body.failover_ids = [];
+      }
+      if (changed.has('failover_ids') && String(inputs.landing_id.value || '').trim()) {
+        body.failover_ids = [...failoverIDs];
+      }
+    }
+    let j;
+    try {
+      j = await post('services/update', body, { quiet: true });
+    } catch (e) {
+      if (!e.staleAuth) routeServiceServerError(e.message, fields, m);
+      return;
+    }
+    if (!j.service) { m.setFeedback('保存响应缺少服务信息，请刷新核实', 'bad'); return; }
     invalidateDashboard();
     updateServiceInState(j.service);
     form.accept();
@@ -2800,31 +3478,44 @@ function openServiceModal(svc, ctx) {
     footLeft.append(
       button('重置凭证', () => formAction(form, async () => {
         if (!confirm('重置此代理服务的凭证？旧连接将失效，弹窗内其他未保存修改会保留。')) return;
-        const j = await post('services/regen', { id: String(svc.id) });
-        if (!j.service) throw new Error('重置响应缺少服务信息');
+        let j;
+        try {
+          j = await post('services/regen', { id: String(svc.id) }, { quiet: true });
+        } catch (e) {
+          if (!e.staleAuth) m.setFeedback(e.message || '重置凭证失败', 'bad');
+          return;
+        }
+        if (!j.service) { m.setFeedback('重置响应缺少服务信息', 'bad'); return; }
         invalidateDashboard();
         const s = j.service;
         if (typeInit === 'ss') {
           inputs.key.value = s.key || s.password || '';
           form.initial.key = inputs.key.value;
+          keyField.setFeedback('SS 密钥已重置并立即生效', 'good');
         } else if (typeInit === 'anytls') {
           inputs.at_pass.value = s.pass || s.password || '';
           form.initial.at_pass = inputs.at_pass.value;
+          atPassField.setFeedback('AnyTLS 密码已重置并立即生效', 'good');
         } else {
           if (s.user !== undefined) { inputs.user.value = s.user || ''; form.initial.user = inputs.user.value; }
           inputs.pass.value = s.pass || s.password || '';
           form.initial.pass = inputs.pass.value;
+          passField.setFeedback('服务凭证已重置并立即生效', 'good');
         }
         updateServiceInState(s);
         form.update();
-        toast('服务凭证已重置');
+        m.setFeedback('服务凭证已重置（弹窗内其他未保存修改已保留）', 'good');
       }), 'secondary'),
       button('修复配置', () => formAction(form, async () => {
         if (!confirm('重新生成配置并重启所属承载进程？')) return;
-        await post('repair', { target: typeInit === 'naive' ? 'caddy' : 'sing-box' });
-        invalidateDashboard();
-        await reloadNodesData();
-        toast('配置已修复');
+        try {
+          await post('repair', { target: typeInit === 'naive' ? 'caddy' : 'sing-box' }, { quiet: true });
+          invalidateDashboard();
+          await reloadNodesData();
+          m.setFeedback('所属承载进程配置已重新生成并生效', 'good');
+        } catch (e) {
+          if (!e.staleAuth) m.setFeedback(e.message || '修复配置失败', 'bad');
+        }
       }), 'quiet')
     );
   }
@@ -2835,10 +3526,10 @@ function openServiceModal(svc, ctx) {
   footRight.append(button(isCreate ? '创建服务' : '保存修改', () => formAction(form, () => submitService()), 'primary'));
   m.foot.append(footLeft, footRight);
   nameField.input.focus?.();
-  return { modal: m, form, inputs, syncProto };
+  return { modal: m, form, inputs, fields, syncProto, failoverSelect, failoverList };
 }
 
-// ===================== 落地服务（卡片 + 弹窗编辑/新建） =====================
+// ===================== 落地节点（纯协议与远端节点定义 + 弹窗编辑/新建） =====================
 
 function normalizeFailoverIDsUI(l) {
   const raw = Array.isArray(l.failover_ids) && l.failover_ids.length
@@ -2867,6 +3558,7 @@ function landingData(l) {
     failover_id: failoverIDs[0] || '',
     failover_chain: Array.isArray(l.failover_chain) ? l.failover_chain : null,
     failover_state: l.failover_state || null,
+    used_by: Array.isArray(l.used_by) ? l.used_by : [],
     remote_ss: { host: '', port: 0, method: '2022-blake3-aes-128-gcm', password: '', ...(l.remote_ss || (type === 'ss' ? { ...legacy, method: l.remote_method || '2022-blake3-aes-128-gcm' } : {})) },
     remote_socks: { host: '', port: 0, user: '', password: '', ...(l.remote_socks || (type === 'socks' ? { ...legacy, user: l.remote_user || '' } : {})) },
   };
@@ -2874,8 +3566,8 @@ function landingData(l) {
 
 function blankLanding() {
   return landingData({
-    id: '', name: '', port: '', enabled: true, password: '',
-    remote_enabled: false, remote_type: 'ss', failover_ids: [],
+    id: '', name: '', port: 0, enabled: false, password: '',
+    remote_enabled: true, remote_type: 'ss', failover_ids: [],
     remote_ss: { host: '', port: 0, method: '2022-blake3-aes-128-gcm', password: '' },
     remote_socks: { host: '', port: 0, user: '', password: '' },
   });
@@ -2886,7 +3578,9 @@ function failoverNodeLabel(fid) {
   const item = (state.landingList || []).find(x => String(x.id) === String(fid));
   if (!item) return '落地 #' + fid + '（已删除）';
   const proto = item.remote_type === 'socks' ? 'SOCKS5' : 'SS';
-  const status = item.remote_enabled ? proto : '未启远端';
+  const r = item.remote_type === 'socks' ? item.remote_socks : item.remote_ss;
+  const addr = r?.host && r?.port ? (' · ' + r.host + ':' + r.port) : '';
+  const status = item.remote_enabled ? (proto + addr) : '未配置远端';
   return (item.name || ('落地 #' + item.id)) + ' (#' + item.id + ' · ' + status + ')';
 }
 
@@ -2903,14 +3597,31 @@ function failoverAddChoices(selfID, selectedIDs = []) {
   return out;
 }
 
+function landingUsedByList(l) {
+  const lid = String(l.id);
+  const refs = [];
+  for (const s of state.serviceList || []) {
+    if (String(s.landing_id || '') === lid) {
+      refs.push(serviceDisplayTitle(s) + '（主出口）');
+    } else if (Array.isArray(s.failover_ids) && s.failover_ids.map(String).includes(lid)) {
+      refs.push(serviceDisplayTitle(s) + '（兜底）');
+    }
+  }
+  if (refs.length) return refs;
+  return (Array.isArray(l.used_by) ? l.used_by : []).map(u => {
+    if (typeof u === 'string') return u;
+    if (!u || typeof u !== 'object') return '';
+    const label = u.name || u.id || '';
+    return label ? (label + (u.role === 'failover' ? '（兜底）' : '（主出口）')) : '';
+  }).filter(Boolean);
+}
+
 function landingExitBadge(l) {
-  if (!l.remote_enabled) return badge('direct 直连', 'warning');
+  if (!l.remote_enabled) return badge('未配置远端', 'warning');
   const st = l.failover_state;
   if (st?.all_down) return badge('出口异常', 'bad');
   if (st?.failed_over) return badge('已转移 → ' + (st.active_name || st.active_id), 'warning');
-  const base = l.remote_type === 'socks' ? 'SOCKS5 远端' : 'SS 远端';
-  const hasFailover = !!((Array.isArray(l.failover_ids) && l.failover_ids.length) || l.failover_id);
-  return badge(hasFailover ? base + ' · 主备' : base, 'good');
+  return badge(l.remote_type === 'socks' ? 'SOCKS5' : 'Shadowsocks', 'good');
 }
 
 function renderFailoverBar(bar, entry, st) {
@@ -2969,19 +3680,19 @@ function syncLandingFailoverUI(entry, st) {
 
 function renderLandingRow(raw, ctx) {
   const l = landingData(raw);
-  const card = el('article', 'item-card' + (l.enabled ? '' : ' is-off'));
+  const card = el('article', 'item-card' + (l.remote_enabled ? '' : ' is-off'));
   card.dataset.landingId = l.id;
 
   const exitBadge = landingExitBadge(l);
   const head = el('div', 'item-head');
   const left = el('div', 'item-id');
-  const dotCls = l.failover_state?.all_down ? 'dot bad' : l.enabled ? 'dot good' : 'dot';
+  const dotCls = l.failover_state?.all_down ? 'dot bad' : l.remote_enabled ? 'dot good' : 'dot';
   left.append(
     el('span', dotCls),
     el('span', 'item-name', l.name || ('落地 #' + l.id)),
-    badge('#' + l.id),
-    l.enabled ? el('span', 'item-port', ':' + l.port) : badge('纯备用')
+    badge('#' + l.id)
   );
+  if (l.enabled && l.port) left.append(el('span', 'item-port', ':' + l.port));
   head.append(left, exitBadge);
 
   const meta = el('div', 'item-meta');
@@ -2991,15 +3702,16 @@ function renderLandingRow(raw, ctx) {
     pair.append(el('span', '', k + '：'), el('code', '', v));
     meta.append(pair);
   };
-  const addr = l.host || ctx.server_ip || ctx.domain;
-  if (l.enabled) addMeta('入站', addr + ':' + l.port);
   if (l.remote_enabled) {
     const r = l.remote_type === 'socks' ? l.remote_socks : l.remote_ss;
-    addMeta('远端出口', (l.remote_type === 'socks' ? 'SOCKS5' : 'SS') + (r?.host ? (' · ' + r.host + ':' + (r.port || '')) : ''));
+    addMeta('远端节点', r?.host ? (r.host + ':' + (r.port || '')) : '未填写');
+    if (l.remote_type === 'ss' && r?.method) addMeta('加密', r.method);
+    if (l.remote_type === 'socks' && r?.user) addMeta('用户', r.user);
   } else {
-    addMeta('远端出口', 'direct 直连');
+    addMeta('远端节点', '尚未配置远端协议信息');
   }
-  if (l.failover_ids?.length) addMeta('兜底', l.failover_ids.length + ' 个备选');
+  const refs = landingUsedByList(l);
+  addMeta('绑定服务', refs.length ? refs.join('、') : '暂未被代理服务引用');
 
   const failoverBar = el('div', 'failover-bar');
   failoverBar.hidden = true;
@@ -3011,6 +3723,7 @@ function renderLandingRow(raw, ctx) {
   const primaryOps = el('div', 'item-ops-group');
   const manageOps = el('div', 'item-ops-group');
 
+  const addr = l.host || ctx.server_ip || ctx.domain;
   if (l.enabled && l.uri) {
     primaryOps.append(
       button('复制 URI', () => copy(l.uri), 'secondary sm', 'copy'),
@@ -3023,14 +3736,13 @@ function renderLandingRow(raw, ctx) {
     );
   }
   primaryOps.append(
-    button('全链路检测', () => openHealthModal('落地 · ' + (l.name || l.id), 'landing-' + l.id, {
+    button('测试连通性', () => openHealthModal('落地 · ' + (l.name || l.id), 'landing-' + l.id, {
       onResult: j => { if (j.failover_state) syncLandingFailoverUI(entry, j.failover_state); },
     }), 'secondary sm'),
     plainButton('编辑', () => openLandingModal(l, ctx), 'primary sm')
   );
 
   manageOps.append(
-    plainButton('日志', () => openServiceLogs('ss'), 'quiet sm'),
     plainButton('删除', () => confirmDeleteLanding(l), 'danger sm')
   );
 
@@ -3041,10 +3753,14 @@ function renderLandingRow(raw, ctx) {
 }
 
 function confirmDeleteLanding(l) {
+  const refs = landingUsedByList(l);
+  const detail = refs.length
+    ? ('当前正被以下代理服务引用：' + refs.join('、') + '。请先在对应代理服务中更换出口或移除兜底后再删除。')
+    : '删除后该落地节点配置将从列表中永久移除；不影响其他代理服务。';
   showConfirmModal({
-    title: '删除落地服务',
+    title: '删除落地节点',
     message: '确定删除「' + (l.name || ('落地 #' + l.id)) + '」？',
-    detail: '该操作会停止对应入站端口监听、清理落地密钥，并在裸金属开启自动清理时移除对应防火墙放行规则。若正被其他落地引用为兜底节点，请先解除关联。',
+    detail,
     confirmLabel: '确认删除',
     danger: true,
     onConfirm: async () => {
@@ -3052,8 +3768,9 @@ function confirmDeleteLanding(l) {
       invalidateDashboard();
       state.landingList = state.landingList.filter(x => String(x.id) !== String(l.id));
       state.renderLandingsList?.();
+      state.renderServicesList?.();
       state.refreshNodesOverviewCounts?.();
-      toast('落地已删除' + fwToastSuffix(j.firewall));
+      toast('落地节点已删除' + fwToastSuffix(j.firewall));
     },
   });
 }
@@ -3062,10 +3779,9 @@ function landingPayload(entry, options = {}) {
   const v = Object.fromEntries(Object.entries(entry.inputs).map(([k, i]) => [k, i.value]));
   const body = {
     name: v.name.trim(),
-    enabled: v.enabled === 'true',
-    remote_enabled: v.remote_enabled === 'true',
+    enabled: false,
+    remote_enabled: true,
     remote_type: entry.type,
-    failover_ids: [...(entry.failoverIDs || [])],
     remote_ss: { host: v.ss_host.trim(), port: Number(v.ss_port) || 0, method: v.ss_method.trim(), password: v.ss_password },
     remote_socks: { host: v.socks_host.trim(), port: Number(v.socks_port) || 0, user: v.socks_user.trim(), password: v.socks_password },
   };
@@ -3073,20 +3789,29 @@ function landingPayload(entry, options = {}) {
     if (entry.id) body.id = entry.id;
     return body;
   }
-  if (options.forCreate) {
-    const rawPort = String(v.port ?? '').trim();
-    if (rawPort !== '') body.port = validPort(rawPort);
-    const rawPass = String(v.password ?? '').trim();
-    if (rawPass !== '') body.password = rawPass;
-    return body;
+  if (!options.forCreate && entry.id) {
+    body.id = entry.id;
   }
-  body.id = entry.id;
-  body.port = validPort(v.port);
-  body.password = v.password;
   return body;
 }
 
-// 弹出式：新建 / 编辑落地服务弹窗（内置子选项卡：入站 | 远端出口 | 故障转移）
+function routeLandingServerError(msg, type, fields, modal) {
+  const m = String(msg || '操作失败');
+  let targetKey = '';
+  if (/名称/.test(m)) targetKey = 'name';
+  else if (/地址|host/i.test(m)) targetKey = type === 'socks' ? 'socks_host' : 'ss_host';
+  else if (/端口/.test(m)) targetKey = type === 'socks' ? 'socks_port' : 'ss_port';
+  else if (/加密方式|method/i.test(m)) targetKey = 'ss_method';
+  else if (/用户名/.test(m)) targetKey = 'socks_user';
+  else if (/密钥|密码|base64|SS2022/i.test(m)) targetKey = type === 'socks' ? 'socks_password' : 'ss_password';
+  if (targetKey && fields[targetKey]) {
+    fields[targetKey].setFeedback(m, 'bad');
+    fields[targetKey].input.focus?.();
+  }
+  modal.setFeedback(m, 'bad');
+}
+
+// 弹出式：新建 / 编辑落地节点弹窗（精简单一配置源：仅填名称、协议与远端节点信息）
 function openLandingModal(raw, ctx) {
   const isCreate = !raw;
   const l = isCreate ? blankLanding() : landingData(raw);
@@ -3094,48 +3819,30 @@ function openLandingModal(raw, ctx) {
   dirtyMark.hidden = true;
 
   let form = null;
-  const m = openModal(isCreate ? '新增落地服务' : ('编辑落地 · ' + (l.name || '#' + l.id)), {
-    size: 'lg',
+  const m = openModal(isCreate ? '新增落地节点' : ('编辑落地节点 · ' + (l.name || '#' + l.id)), {
+    size: 'md',
     badgeNode: dirtyMark,
     guard: () => !form || !form.dirty() || confirm('有未保存修改，确定放弃并关闭弹窗？'),
     onCleanup: () => { if (form) state.forms.delete(form); },
   });
 
   const inputs = {};
+  const fields = {};
   const add = (parent, k, label, val, opts = {}) => {
     const f = field(label, val, opts);
     inputs[k] = f.input;
+    fields[k] = f;
     parent.append(f.wrap);
     return f;
   };
 
-  // --- 子面板 1：入站设置 ---
-  const inboundPanel = el('div', 'stack');
-  const inboundGrid = el('div', 'grid');
-  const ldNameField = add(inboundGrid, 'name', '名称', l.name, { maxLength: 64, placeholder: '例如：节点 A' });
+  const ldNameField = add(m.body, 'name', '落地名称', l.name, { maxLength: 64, placeholder: '例如：香港落地、日本备用（导入 URI 时可自动填入）' });
   ldNameField.input.setAttribute('autofocus', '');
-  randomize(add(inboundGrid, 'port', 'AnyTLS 入站端口', isCreate ? '' : l.port, {
-    type: 'number',
-    placeholder: isCreate ? '留空自动分配不冲突端口' : '1–65535',
-  }), () => randPort());
-  add(inboundGrid, 'enabled', '入站服务', String(!!l.enabled), {
-    choices: [['true', '启用'], ['false', '关闭（仅作纯备用落地）']],
-  });
-  randomize(add(inboundGrid, 'password', 'AnyTLS 密码', isCreate ? '' : l.password, {
-    placeholder: isCreate ? '留空自动随机生成' : '',
-  }), () => randString());
-  inboundPanel.append(inboundGrid, help('纯备用落地无需开放入站端口，仅配置远端出口即可供其他落地作为故障转移备节点。'));
 
-  // --- 子面板 2：远端出口（SS / SOCKS5 双草稿 + URI 导入 + 试测） ---
-  const remotePanel = el('div', 'stack');
   const remoteTop = el('div', 'sub-head');
-  const remoteToggle = field('远端出口', String(!!l.remote_enabled), {
-    choices: [['false', '关闭 · direct 直连'], ['true', '启用远端协议']],
-  });
-  inputs.remote_enabled = remoteToggle.input;
   const segment = el('div', 'segment');
   segment.setAttribute('role', 'group');
-  segment.setAttribute('aria-label', '远端协议');
+  segment.setAttribute('aria-label', '落地协议');
   const ssGrid = el('div', 'grid');
   const socksGrid = el('div', 'grid');
   const probeOut = el('div');
@@ -3145,10 +3852,6 @@ function openLandingModal(raw, ctx) {
   protocolInput.value = l.remote_type;
   inputs.remote_type = protocolInput;
 
-  const failoverIDsInput = el('input');
-  failoverIDsInput.value = JSON.stringify(l.failover_ids || []);
-  inputs.failover_ids = failoverIDsInput;
-
   const entry = {
     id: l.id,
     inputs,
@@ -3156,8 +3859,6 @@ function openLandingModal(raw, ctx) {
     ss: ssGrid,
     socks: socksGrid,
     segment,
-    failoverIDs: [...(l.failover_ids || [])],
-    manualRemoteOff: false,
     draftVersion: 0,
     probeSeq: 0,
     out: probeOut,
@@ -3191,20 +3892,6 @@ function openLandingModal(raw, ctx) {
     segment.append(b);
   }
 
-  const syncRemoteDim = () => {
-    const off = inputs.remote_enabled.value !== 'true';
-    ssGrid.classList.toggle('dimmed', off);
-    socksGrid.classList.toggle('dimmed', off);
-    failoverPanel.classList.toggle('dimmed', off);
-  };
-  const autoEnableRemote = () => {
-    if (isCreate && !entry.manualRemoteOff && inputs.remote_enabled.value !== 'true') {
-      inputs.remote_enabled.value = 'true';
-      syncRemoteDim();
-      form?.update();
-    }
-  };
-
   const mainURI = createURIImport(parsed => {
     if (parsed.type === 'socks') {
       inputs.socks_host.value = parsed.host;
@@ -3221,231 +3908,155 @@ function openLandingModal(raw, ctx) {
       inputs.name.value = parsed.name.slice(0, 64);
     }
     switchRemoteType(parsed.type, true);
-    if (isCreate) autoEnableRemote();
-    else {
-      if (inputs.remote_enabled.value !== 'true') {
-        inputs.remote_enabled.value = 'true';
-        syncRemoteDim();
-      }
-      form?.update();
-    }
     markDraftChanged();
+    form?.update();
   });
   entry.uriImport = mainURI;
   inputs.uri_draft = mainURI.input;
 
+  const validateLandingRemoteFields = () => {
+    m.clearFeedback();
+    for (const f of Object.values(fields)) f.clearFeedback();
+    if (entry.type === 'ss') {
+      if (!inputs.ss_host.value.trim()) { fields.ss_host.setFeedback('请填写远端 Shadowsocks 地址（域名或 IP）', 'bad'); fields.ss_host.input.focus?.(); return false; }
+      try { validPort(inputs.ss_port.value); } catch (e) { fields.ss_port.setFeedback(e.message, 'bad'); fields.ss_port.input.focus?.(); return false; }
+      const method = inputs.ss_method.value.trim() || '2022-blake3-aes-128-gcm';
+      const pw = inputs.ss_password.value;
+      if (!pw.trim()) { fields.ss_password.setFeedback('请填写远端 SS 密钥/密码', 'bad'); fields.ss_password.input.focus?.(); return false; }
+      try { validateCredentials('ss', { method, key: pw }); } catch (e) { fields.ss_password.setFeedback(e.message, 'bad'); fields.ss_password.input.focus?.(); return false; }
+      return true;
+    }
+    if (!inputs.socks_host.value.trim()) { fields.socks_host.setFeedback('请填写远端 SOCKS5 地址（域名或 IP）', 'bad'); fields.socks_host.input.focus?.(); return false; }
+    try { validPort(inputs.socks_port.value); } catch (e) { fields.socks_port.setFeedback(e.message, 'bad'); fields.socks_port.input.focus?.(); return false; }
+    if (!inputs.socks_user.value.trim()) { fields.socks_user.setFeedback('请填写 SOCKS5 用户名', 'bad'); fields.socks_user.input.focus?.(); return false; }
+    if (!inputs.socks_password.value.trim()) { fields.socks_password.setFeedback('请填写 SOCKS5 密码', 'bad'); fields.socks_password.input.focus?.(); return false; }
+    if (/[:\s]/.test(inputs.socks_user.value)) { fields.socks_user.setFeedback('SOCKS5 用户名不能包含冒号或空白', 'bad'); fields.socks_user.input.focus?.(); return false; }
+    if (/[:\s]/.test(inputs.socks_password.value)) { fields.socks_password.setFeedback('SOCKS5 密码不能包含冒号或空白', 'bad'); fields.socks_password.input.focus?.(); return false; }
+    return true;
+  };
+
   const remoteTools = el('div', 'sub-tools');
   remoteTools.append(
-    segment,
     mainURI.toggleBtn,
-    button('试测主/备远端', () => probeLandingDraft(entry, probeOut), 'secondary sm')
+    button('测试连通性', async () => {
+      if (!validateLandingRemoteFields()) return;
+      try {
+        await probeLandingDraft(entry, probeOut);
+      } catch (e) {
+        if (!e.staleAuth) m.setFeedback(e.message || '连通性测试失败', 'bad');
+      }
+    }, 'secondary sm')
   );
-  remoteTop.append(remoteToggle.wrap, remoteTools);
+  remoteTop.append(segment, remoteTools);
 
   for (const [type, parent, obj] of [['ss', ssGrid, l.remote_ss], ['socks', socksGrid, l.remote_socks]]) {
-    add(parent, type + '_host', '远端地址', obj.host, { maxLength: 256, placeholder: 'your-domain.com' });
-    add(parent, type + '_port', '远端端口', obj.port || '', { type: 'number' });
+    add(parent, type + '_host', '远端地址', obj.host, { maxLength: 256, placeholder: '203.0.113.20 或 your-domain.com' });
+    add(parent, type + '_port', '远端端口', obj.port || '', { type: 'number', placeholder: '1–65535' });
     if (type === 'ss') add(parent, 'ss_method', 'SS 加密方式', obj.method, { maxLength: 256 });
     else add(parent, 'socks_user', 'SOCKS5 用户名', obj.user, { maxLength: 256 });
     add(parent, type + '_password', type === 'ss' ? 'SS 密钥' : 'SOCKS5 密码', obj.password, { maxLength: 256 });
   }
-  remotePanel.append(remoteTop, mainURI.bar, ssGrid, socksGrid, probeOut);
+  ssGrid.id = 'sec-remote';
 
-  // --- 子面板 3：故障转移 ---
-  const failoverPanel = el('div', 'failover-sec');
-  const failoverList = el('div', 'failover-list');
-  const failoverPicker = el('div', 'failover-picker');
-  const failoverSelect = el('select');
-  failoverSelect.setAttribute('aria-label', '选择兜底落地节点');
+  for (const k of ['ss_host', 'ss_port', 'ss_method', 'ss_password', 'socks_host', 'socks_port', 'socks_user', 'socks_password']) {
+    inputs[k].addEventListener('input', () => markDraftChanged());
+  }
+  fields.ss_port.input.addEventListener('blur', () => {
+    if (!fields.ss_port.input.value.trim()) return;
+    try { validPort(fields.ss_port.input.value); fields.ss_port.clearFeedback(); } catch (e) { fields.ss_port.setFeedback(e.message, 'bad'); }
+  });
+  fields.socks_port.input.addEventListener('blur', () => {
+    if (!fields.socks_port.input.value.trim()) return;
+    try { validPort(fields.socks_port.input.value); fields.socks_port.clearFeedback(); } catch (e) { fields.socks_port.setFeedback(e.message, 'bad'); }
+  });
 
-  const rebuildSelect = () => {
-    const prev = failoverSelect.value;
-    const choices = failoverAddChoices(entry.id, entry.failoverIDs);
-    failoverSelect.replaceChildren();
-    for (const [v, t] of choices) {
-      const o = el('option', '', t);
-      o.value = v;
-      failoverSelect.append(o);
-    }
-    failoverSelect.value = choices.some(([v]) => v === prev) ? prev : '';
-  };
-
-  const renderFailoverList = (changed = true, focusIntent = null) => {
-    failoverList.replaceChildren();
-    const rowButtons = [];
-    entry.failoverIDs.forEach((fid, idx) => {
-      const row = el('div', 'failover-item');
-      const ops = el('div', 'failover-item-ops');
-      const upBtn = plainButton('↑', () => {
-        if (idx <= 0) return;
-        const [x] = entry.failoverIDs.splice(idx, 1);
-        entry.failoverIDs.splice(idx - 1, 0, x);
-        renderFailoverList(true, { action: 'up', index: idx - 1 });
-      }, 'quiet', '上移');
-      const downBtn = plainButton('↓', () => {
-        if (idx >= entry.failoverIDs.length - 1) return;
-        const [x] = entry.failoverIDs.splice(idx, 1);
-        entry.failoverIDs.splice(idx + 1, 0, x);
-        renderFailoverList(true, { action: 'down', index: idx + 1 });
-      }, 'quiet', '下移');
-      const delBtn = plainButton('移除', () => {
-        entry.failoverIDs.splice(idx, 1);
-        renderFailoverList(true, { action: 'remove', index: idx });
-      }, 'danger', '移除兜底节点');
-      upBtn.disabled = idx === 0;
-      downBtn.disabled = idx === entry.failoverIDs.length - 1;
-      ops.append(upBtn, downBtn, delBtn);
-      row.append(el('span', 'failover-idx', '备 ' + (idx + 1)), el('span', 'failover-label', failoverNodeLabel(fid)), ops);
-      failoverList.append(row);
-      rowButtons.push({ upBtn, downBtn, delBtn });
-    });
-    failoverList.hidden = !entry.failoverIDs.length;
-    inputs.failover_ids.value = JSON.stringify(entry.failoverIDs);
-    rebuildSelect();
-    if (focusIntent) {
-      if (focusIntent.action === 'up' || focusIntent.action === 'down') {
-        const rb = rowButtons[focusIntent.index];
-        if (rb) {
-          const pri = focusIntent.action === 'up' ? rb.upBtn : rb.downBtn;
-          const fb = focusIntent.action === 'up' ? rb.downBtn : rb.upBtn;
-          (!pri.disabled ? pri : !fb.disabled ? fb : rb.delBtn).focus();
-        }
-      } else if (focusIntent.action === 'remove') {
-        if (rowButtons.length) rowButtons[Math.min(focusIntent.index, rowButtons.length - 1)].delBtn.focus();
-        else failoverSelect.focus();
-      }
-    }
-    if (changed) {
-      markDraftChanged();
-      form?.update();
-    }
-  };
-
-  failoverPicker.append(failoverSelect, plainButton('添加兜底', () => {
-    const id = String(failoverSelect.value || '').trim();
-    if (!id || entry.failoverIDs.includes(id)) return;
-    if (entry.failoverIDs.length >= 16) { toast('每个落地最多选择 16 个兜底节点'); return; }
-    entry.failoverIDs.push(id);
-    failoverSelect.value = '';
-    renderFailoverList(true);
-    autoEnableRemote();
-  }, 'secondary'));
-  failoverPanel.append(
-    el('div', 'sub-title', '故障转移顺序（主节点异常时按以下顺序无重启热切）'),
-    failoverList,
-    failoverPicker,
-    help('可选择其他已启用远端的落地节点（含纯备用落地）或本机直连（direct）作为兜底。')
+  m.body.append(
+    remoteTop,
+    mainURI.bar,
+    ssGrid,
+    socksGrid,
+    probeOut,
+    help('保存后，可在「代理服务」编辑任意 AnyTLS / Shadowsocks / SOCKS5 服务时选择此落地作为主出口或兜底出口；切换协议不会丢失另一套草稿。')
   );
 
-  inputs.remote_enabled.addEventListener('change', () => {
-    if (isCreate) entry.manualRemoteOff = inputs.remote_enabled.value !== 'true';
-    syncRemoteDim();
-    markDraftChanged();
-  });
-  for (const k of ['ss_host', 'ss_port', 'ss_method', 'ss_password', 'socks_host', 'socks_port', 'socks_user', 'socks_password']) {
-    inputs[k].addEventListener('input', () => {
-      markDraftChanged();
-      if (isCreate && k !== 'ss_method' && inputs[k].value.trim()) autoEnableRemote();
-    });
-  }
-
-  // 弹窗内部用清爽子选项卡组织，避免表单过长
-  const modalTabs = createSubTabs('落地配置分区', [
-    { key: 'inbound', label: '入站设置', content: inboundPanel },
-    { key: 'remote', label: '远端出口', content: remotePanel },
-    { key: 'failover', label: '故障转移', count: String(entry.failoverIDs.length), content: failoverPanel },
-  ], 'inbound');
-  m.body.append(modalTabs.root);
-
-  renderFailoverList(false);
   switchRemoteType(l.remote_type, false);
-  syncRemoteDim();
-
-  form = watchForm(m.dialog, inputs, dirtyMark, () => {
-    modalTabs.setCount('failover', String(entry.failoverIDs.length));
-  });
+  form = watchForm(m.dialog, inputs, dirtyMark);
 
   const submitLanding = async () => {
     if (mainURI.input.value.trim()) {
-      throw new Error('检测到未解析的节点 URI，请先点击「解析填入」或取消导入栏');
+      mainURI.showMsg('检测到未解析的节点 URI，请先点击「解析填入」或取消导入栏', 'warn');
+      mainURI.input.focus();
+      return;
     }
+    if (!inputs.name.value.trim()) {
+      fields.name.setFeedback('请填写落地名称', 'bad');
+      fields.name.input.focus?.();
+      return;
+    }
+    if (!validateLandingRemoteFields()) return;
+
     if (isCreate) {
       const body = landingPayload(entry, { forCreate: true });
-      if (!body.name) throw new Error('请填写落地名称');
-      const j = await post('landings', body);
-      if (!j.landing) throw new Error('创建响应缺少落地信息，请刷新页面核实');
+      let j;
+      try {
+        j = await post('landings', body, { quiet: true });
+      } catch (e) {
+        if (!e.staleAuth) routeLandingServerError(e.message, entry.type, fields, m);
+        return;
+      }
+      if (!j.landing) { m.setFeedback('创建响应缺少落地信息，请刷新页面核实', 'bad'); return; }
       invalidateDashboard();
       state.landingList.push(landingData(j.landing));
       state.renderLandingsList?.();
+      state.renderServicesList?.();
       state.refreshNodesOverviewCounts?.();
       form.accept();
       closeOverlay(true);
-      toast('落地已创建并生效（:' + j.landing.port + '）' + fwToastSuffix(j.firewall));
+      toast('落地节点已添加（' + (j.landing.name || '#' + j.landing.id) + '）');
       return;
     }
 
     const changed = new Set(Object.keys(inputs).filter(k => k !== 'uri_draft' && inputs[k].value !== form.initial[k]));
-    if (!changed.size) { toast('没有需要保存的修改'); return; }
+    const needEnableRemote = !l.remote_enabled;
+    if (!changed.size && !needEnableRemote) { m.setFeedback('当前没有需要保存的修改', 'info'); return; }
     const body = { id: entry.id };
-    if (changed.has('name')) {
-      const name = inputs.name.value.trim();
-      if (!name) throw new Error('名称不能为空');
-      body.name = name;
-    }
-    if (changed.has('port')) body.port = validPort(inputs.port.value);
-    if (changed.has('enabled')) body.enabled = inputs.enabled.value === 'true';
-    if (changed.has('password')) {
-      if (!inputs.password.value.trim()) throw new Error('入站密码不能为空');
-      body.password = inputs.password.value;
-    }
-    if (changed.has('remote_enabled')) body.remote_enabled = inputs.remote_enabled.value === 'true';
-    if (changed.has('remote_type')) body.remote_type = entry.type;
-    if (changed.has('failover_ids')) body.failover_ids = [...entry.failoverIDs];
+    if (changed.has('name')) body.name = inputs.name.value.trim();
+    if (needEnableRemote) body.remote_enabled = true;
+    if (changed.has('remote_type') || needEnableRemote) body.remote_type = entry.type;
     const ssKeys = ['ss_host', 'ss_port', 'ss_method', 'ss_password'];
     const socksKeys = ['socks_host', 'socks_port', 'socks_user', 'socks_password'];
-    if (ssKeys.some(k => changed.has(k))) {
+    if (ssKeys.some(k => changed.has(k)) || (needEnableRemote && entry.type === 'ss')) {
       body.remote_ss = { host: inputs.ss_host.value.trim(), port: Number(inputs.ss_port.value) || 0, method: inputs.ss_method.value.trim(), password: inputs.ss_password.value };
     }
-    if (socksKeys.some(k => changed.has(k))) {
+    if (socksKeys.some(k => changed.has(k)) || (needEnableRemote && entry.type === 'socks')) {
       body.remote_socks = { host: inputs.socks_host.value.trim(), port: Number(inputs.socks_port.value) || 0, user: inputs.socks_user.value.trim(), password: inputs.socks_password.value };
     }
-    const j = await post('landings/update', body);
-    if (!j.landing) throw new Error('保存响应缺少落地信息，请刷新核实');
+    let j;
+    try {
+      j = await post('landings/update', body, { quiet: true });
+    } catch (e) {
+      if (!e.staleAuth) routeLandingServerError(e.message, entry.type, fields, m);
+      return;
+    }
+    if (!j.landing) { m.setFeedback('保存响应缺少落地信息，请刷新核实', 'bad'); return; }
     invalidateDashboard();
     const idx = state.landingList.findIndex(x => String(x.id) === String(j.landing.id));
     if (idx >= 0) state.landingList[idx] = landingData(j.landing);
     state.renderLandingsList?.();
+    state.renderServicesList?.();
     state.refreshNodesOverviewCounts?.();
     form.accept();
     closeOverlay(true);
-    toast((j.restarted === false ? '落地配置已保存（未重启运行进程）' : '落地配置已保存，服务已应用') + fwToastSuffix(j.firewall));
+    toast((j.restarted === false ? '落地节点已保存' : '落地节点已保存并同步到关联代理服务') + fwToastSuffix(j.firewall));
   };
 
   m.foot.hidden = false;
-  m.foot.classList.add('between');
-  const footLeft = el('div', 'actions');
-  const footRight = el('div', 'actions');
-  if (!isCreate) {
-    footLeft.append(button('重置凭证', () => formAction(form, async () => {
-      if (!confirm('重置此落地的入站凭证？旧密码将失效，其他未保存修改会保留。')) return;
-      const j = await post('landings/regen', { id: entry.id });
-      if (!j.landing) throw new Error('重置响应缺少落地信息');
-      inputs.password.value = j.landing.password || '';
-      form.initial.password = inputs.password.value;
-      const idx = state.landingList.findIndex(x => String(x.id) === String(j.landing.id));
-      if (idx >= 0) state.landingList[idx] = landingData(j.landing);
-      state.renderLandingsList?.();
-      form.update();
-      toast('入站凭证已重置');
-    }), 'secondary'));
-  }
-  footRight.append(
+  m.foot.append(
     plainButton('取消', () => closeOverlay(), 'secondary'),
-    button(isCreate ? '创建落地' : '保存修改', () => formAction(form, submitLanding), 'primary')
+    button(isCreate ? '添加落地节点' : '保存修改', () => formAction(form, submitLanding), 'primary')
   );
-  m.foot.append(footLeft, footRight);
   ldNameField.input.focus?.();
-  return { modal: m, form, inputs, entry, modalTabs, failoverSelect, failoverList };
+  return { modal: m, form, inputs, fields, entry };
 }
 
 // ===================== 页面 2：面板与证书（三子选项卡） =====================
@@ -3464,6 +4075,7 @@ function renderPanelPage(root, { s, c, cfg }, navOpts = {}) {
   accessHead.append(accessTitle, accessMark);
 
   const accessInputs = {};
+  const accessFieldMap = {};
   const accessGrid = el('div', 'grid');
   const accessFields = [
     ['panel_title', '节点信息', 'text', { placeholder: '留空使用 Manage' }],
@@ -3478,6 +4090,7 @@ function renderPanelPage(root, { s, c, cfg }, navOpts = {}) {
   for (const [name, label, type, opts] of accessFields) {
     const f = field(label, name === 'admin_pass' ? '' : s[name], { type, id: 's_' + name, ...opts });
     accessInputs[name] = f.input;
+    accessFieldMap[name] = f;
     accessGrid.append(f.wrap);
   }
   const accessForm = watchForm(accessCard, accessInputs, accessMark);
@@ -3487,17 +4100,40 @@ function renderPanelPage(root, { s, c, cfg }, navOpts = {}) {
     login_lock_threshold: [1, 100, '锁定阈值'],
     login_lock_minutes: [1, 1440, '锁定时长'],
   };
+  accessFieldMap.url_path.input.addEventListener('blur', () => {
+    try { validateClientURLPath(accessFieldMap.url_path.input.value); accessFieldMap.url_path.clearFeedback(); }
+    catch (e) { accessFieldMap.url_path.setFeedback(e.message, 'bad'); }
+  });
+  for (const [k, [min, max, label]] of Object.entries(accessLimits)) {
+    accessFieldMap[k].input.addEventListener('blur', () => {
+      const num = Number(accessFieldMap[k].input.value);
+      if (!Number.isInteger(num) || num < min || num > max) accessFieldMap[k].setFeedback(label + '必须为 ' + min + '–' + max + ' 的整数', 'bad');
+      else accessFieldMap[k].clearFeedback();
+    });
+  }
   const accessOps = el('div', 'actions end');
   accessOps.append(button('保存访问设置', () => formAction(accessForm, async () => {
+    for (const f of Object.values(accessFieldMap)) f.clearFeedback();
     const body = {};
     for (const [k, i] of Object.entries(accessInputs)) {
       if (k === 'admin_pass' && !i.value) continue;
       if (i.value === accessForm.initial[k]) continue;
-      if (k === 'url_path') validateClientURLPath(i.value);
+      if (k === 'url_path') {
+        try { validateClientURLPath(i.value); } catch (e) {
+          accessFieldMap[k].setFeedback(e.message, 'bad');
+          i.focus?.();
+          throw e;
+        }
+      }
       if (i.type === 'number') {
         const num = Number(i.value);
         const [min, max, label] = accessLimits[k] || [1, 65535, k];
-        if (!Number.isInteger(num) || num < min || num > max) throw new Error(label + '必须为 ' + min + '–' + max + ' 的整数');
+        if (!Number.isInteger(num) || num < min || num > max) {
+          const err = new Error(label + '必须为 ' + min + '–' + max + ' 的整数');
+          accessFieldMap[k].setFeedback(err.message, 'bad');
+          i.focus?.();
+          throw err;
+        }
         body[k] = num;
       } else {
         body[k] = i.value;
@@ -4063,7 +4699,44 @@ function renderSystemPage(root, { info, settings, status, notify, overview, fw }
   if (state.upgrading) pollUpgrade();
 }
 
-// ===================== 防火墙管理分区（裸金属管理 + 端口对账 + Docker 宿主机命令） =====================
+// ===================== 防火墙管理分区（裸金属来源控制 + 端口对账 + Docker 宿主机命令） =====================
+
+function isAnySourceUI(src) {
+  const s = String(src || '').trim().toLowerCase();
+  return !s || s === 'any' || s === 'anywhere' || s === 'all' || s === '*' || s === '0.0.0.0/0' || s === '::/0';
+}
+
+function renderSourceSummary(sources, { protectedPort = false, restricted = false, mismatch = false } = {}) {
+  const box = el('div', 'source-chips');
+  if (protectedPort) {
+    box.append(el('span', 'muted', '全部来源'), badge('受保护', 'warning'));
+    return box;
+  }
+  const clean = (Array.isArray(sources) ? sources : []).filter(s => !isAnySourceUI(s));
+  if (restricted && clean.length) {
+    box.append(badge('仅限 IP', 'good'));
+    for (const ip of clean.slice(0, 2)) box.append(el('code', '', ip));
+    if (clean.length > 2) box.append(badge('+' + (clean.length - 2)));
+  } else {
+    box.append(el('span', 'muted', '全部来源 (Any)'));
+  }
+  if (mismatch) box.append(badge('策略待同步', 'warning'));
+  return box;
+}
+
+function currentPortSourcesForModal(snap, port) {
+  const pol = (snap.policies || []).find(p => Number(p.port) === Number(port));
+  if (pol && Array.isArray(pol.sources) && pol.sources.length) return [...pol.sources];
+  const req = (snap.required_ports || []).find(r => Number(r.port) === Number(port));
+  if (req && Array.isArray(req.policy_sources) && req.policy_sources.length) return [...req.policy_sources];
+  if (req && req.source_restricted && Array.isArray(req.allowed_sources)) {
+    return req.allowed_sources.filter(s => !isAnySourceUI(s));
+  }
+  const rules = (snap.rules || []).filter(r => r.action === 'allow' && r.port_start === Number(port) && r.port_end === Number(port));
+  const specific = [...new Set(rules.map(r => r.source).filter(s => !isAnySourceUI(s)))];
+  const hasAny = rules.some(r => isAnySourceUI(r.source));
+  return (!hasAny && specific.length) ? specific : [];
+}
 
 function renderFirewallSection(root, initialSnap) {
   const host = el('div', 'stack');
@@ -4086,7 +4759,7 @@ function renderFirewallSection(root, initialSnap) {
     const reqTotal = (snap.required_ports || []).length;
     const okTotal = Math.max(0, reqTotal - (snap.missing_count || 0));
     const polText = snap.default_policy === 'deny' ? '默认拒绝' : snap.default_policy === 'accept' ? '默认放行' : '宿主机管理';
-    const reconText = !snap.supported ? (reqTotal + ' 个端口') : !snap.enforcing ? '默认全放行' : (snap.missing_count > 0 ? (snap.missing_count + ' 个未放行') : (okTotal + ' / ' + reqTotal + ' 已放行'));
+    const reconText = !snap.supported ? (reqTotal + ' 个端口') : !snap.enforcing ? '默认全放行' : (snap.missing_count > 0 ? (snap.missing_count + ' 个待处理') : (okTotal + ' / ' + reqTotal + ' 已放行'));
     const reconCls = snap.missing_count > 0 ? 'warning' : (snap.supported ? 'good' : '');
     const protText = (snap.protected_ports || []).map(p => ':' + p).join(' · ') || ':22';
 
@@ -4094,7 +4767,7 @@ function renderFirewallSection(root, initialSnap) {
       stat('防火墙引擎', snap.backend_name || snap.backend || '未知', snap.active ? '运行中' : (snap.supported ? '未启用限制' : '容器外管理')),
       stat('入站策略', polText, snap.enforcing ? '需要逐端口放行' : '本机未拦截入站'),
       stat('ANS-GO 端口对账', reconText, '监测 ' + reqTotal + ' 个服务端口', reconCls),
-      stat('受保护端口', protText, 'SSH 与面板禁止删除')
+      stat('受保护端口', protText, 'SSH 与面板禁删禁限')
     );
     host.append(metrics);
 
@@ -4124,7 +4797,7 @@ function renderFirewallSection(root, initialSnap) {
         );
       }
       if (snap.backend !== 'none') {
-        quickOps.append(plainButton('+ 手动放行端口', () => openAllowFirewallModal(snap, paint), 'secondary sm'));
+        quickOps.append(plainButton('+ 手动放行端口', () => openFirewallRuleModal(snap, { mode: 'create' }, paint), 'secondary sm'));
       }
       if (snap.raw_ruleset) {
         quickOps.append(plainButton('查看原始规则', () => openRawRulesetModal(snap), 'quiet sm'));
@@ -4157,15 +4830,20 @@ function renderFirewallSection(root, initialSnap) {
           toast(j.msg || '防火墙策略已保存');
         }), 'primary sm'),
         pMark,
-        help('安全红线：ANS-GO 只管理放行（ALLOW/ACCEPT）规则，绝不添加 DROP 规则或修改默认策略，SSH 与当前面板端口永久受保护。')
+        help('安全红线：ANS-GO 只管理放行（ALLOW/ACCEPT）规则，绝不添加 DROP 规则或修改默认策略；SSH 与当前面板端口永久受保护，禁止删除或限制来源 IP。')
       );
       policyCard.append(head, pGrid, pOps);
       host.append(policyCard);
     }
 
-    // 3. ANS-GO 所需端口对账表
+    // 3. ANS-GO 所需端口对账表（含每端口允许来源 IP 编辑）
     const reconCard = el('div', 'card');
-    reconCard.append(el('h2', '', 'ANS-GO 所需端口对账（监听状态 × 防火墙放行）'));
+    const reconHead = el('div', 'card-head');
+    reconHead.append(el('h2', '', 'ANS-GO 所需端口对账（监听 × 来源控制 × 放行状态）'));
+    if (!snap.supported) {
+      reconHead.append(plainButton('+ 添加自定义端口策略', () => openFirewallRuleModal(snap, { mode: 'create' }, paint), 'secondary sm'));
+    }
+    reconCard.append(reconHead);
     const reqs = snap.required_ports || [];
     if (!reqs.length) {
       reconCard.append(el('div', 'empty', '当前暂无需要监听的端口'));
@@ -4178,10 +4856,12 @@ function renderFirewallSection(root, initialSnap) {
       table.append(el('caption', '', 'ANS-GO 所需端口对账'));
       const thead = el('thead');
       const hr = el('tr');
-      for (const h of ['服务 / 用途', '端口', '协议', '本机监听', '防火墙放行', '操作']) hr.append(el('th', '', h));
+      for (const h of ['服务 / 用途', '端口', '协议', '本机监听', '允许来源', '防火墙放行', '操作']) hr.append(el('th', '', h));
       thead.append(hr);
       const tbody = el('tbody');
+      const protSet = new Set(snap.protected_ports || []);
       for (const req of reqs) {
+        const isProt = Boolean(req.protected || protSet.has(req.port));
         const tr = el('tr');
         tr.append(el('th', '', req.name));
         const tdPort = el('td', 'mono', ':' + req.port);
@@ -4198,32 +4878,63 @@ function renderFirewallSection(root, initialSnap) {
           : '未监听';
         tdListen.append(badge(listenText, listenOK ? 'good' : (req.tcp_listening ? 'warning' : 'bad')));
 
+        const tdSrc = el('td');
+        tdSrc.dataset.label = '允许来源';
+        const displaySources = (req.policy_sources && req.policy_sources.length) ? req.policy_sources : (req.allowed_sources || []);
+        tdSrc.append(renderSourceSummary(displaySources, {
+          protectedPort: isProt,
+          restricted: Boolean(req.source_restricted || (req.policy_sources && req.policy_sources.length)),
+          mismatch: Boolean(req.policy_mismatch),
+        }));
+
         const tdFW = el('td');
         tdFW.dataset.label = '防火墙放行';
-        const fwLabel = req.firewall_allowed === 'yes' ? '已放行'
+        const fwLabel = req.firewall_allowed === 'yes' ? (req.policy_mismatch ? '来源不一致' : '已放行')
           : req.firewall_allowed === 'partial' ? ('缺少 ' + (req.missing_protocols || []).join('/').toUpperCase())
           : req.firewall_allowed === 'no' ? '未放行'
           : req.firewall_allowed === 'unrestricted' ? '默认全放行'
           : '请查宿主机';
-        const fwCls = req.firewall_allowed === 'yes' ? 'good'
+        const fwCls = req.firewall_allowed === 'yes' ? (req.policy_mismatch ? 'warning' : 'good')
           : req.firewall_allowed === 'partial' ? 'warning'
           : req.firewall_allowed === 'no' ? 'bad' : '';
         tdFW.append(badge(fwLabel, fwCls));
 
         const tdOp = el('td');
         tdOp.dataset.label = '操作';
-        if (snap.supported && snap.enforcing && (req.firewall_allowed === 'no' || req.firewall_allowed === 'partial')) {
+        const opRow = el('div', 'actions');
+        const fullProto = (req.protocols || []).length >= 2 ? 'both' : ((req.protocols || [])[0] || 'tcp');
+        if (snap.supported && snap.enforcing && (req.firewall_allowed === 'no' || req.firewall_allowed === 'partial' || req.policy_mismatch)) {
+          const hasPol = !isProt && Array.isArray(req.policy_sources) && req.policy_sources.length > 0;
           const miss = req.missing_protocols || req.protocols || ['tcp'];
-          const protoArg = miss.length >= 2 ? 'both' : miss[0];
-          tdOp.append(button('立即放行', async () => {
-            const j = await post('firewall/rule', { action: 'allow', port: req.port, proto: protoArg, comment: 'ansgo' });
+          const protoArg = hasPol ? fullProto : (miss.length >= 2 ? 'both' : miss[0]);
+          opRow.append(button(hasPol ? '按策略同步' : '立即放行', async () => {
+            const payload = hasPol
+              ? { action: 'set', port: req.port, proto: fullProto, sources: req.policy_sources, comment: req.comment || 'ansgo' }
+              : { action: 'allow', port: req.port, proto: protoArg, comment: 'ansgo' };
+            const j = await post('firewall/rule', payload);
             if (j.firewall) paint(j.firewall);
             toast(j.msg || ('已放行 :' + req.port));
           }, 'primary sm'));
-        } else {
-          tdOp.append(el('span', 'muted', '—'));
         }
-        tr.append(tdPort, tdProto, tdListen, tdFW, tdOp);
+        if (isProt) {
+          const lockBtn = plainButton('受保护', () => {}, 'quiet sm', 'SSH 与当前管理面板端口禁止限制来源 IP 或删除');
+          lockBtn.disabled = true;
+          opRow.append(lockBtn);
+        } else if (!snap.supported || snap.backend !== 'none') {
+          opRow.append(plainButton('编辑来源', () => openFirewallRuleModal(snap, {
+            mode: 'edit',
+            port: req.port,
+            proto: fullProto,
+            sources: currentPortSourcesForModal(snap, req.port),
+            comment: req.comment || 'ansgo',
+            portLabel: req.name,
+            lockPort: true,
+          }, paint), 'secondary sm'));
+        } else if (!opRow.children.length) {
+          opRow.append(el('span', 'muted', '—'));
+        }
+        tdOp.append(opRow);
+        tr.append(tdPort, tdProto, tdListen, tdSrc, tdFW, tdOp);
         tbody.append(tr);
       }
       table.append(thead, tbody);
@@ -4232,20 +4943,53 @@ function renderFirewallSection(root, initialSnap) {
     }
     host.append(reconCard);
 
-    // 4. 系统已放行规则表（裸金属）或 宿主机放行命令（Docker）
-    if (!snap.supported && Array.isArray(snap.host_commands) && snap.host_commands.length) {
-      const cmdCard = el('div', 'card');
-      cmdCard.append(el('h2', '', '宿主机防火墙放行命令'));
-      const cmdTabs = createSubTabs('宿主机防火墙工具', snap.host_commands.map(g => {
-        const inner = el('div', 'stack-sm');
-        inner.append(commandBlock(g.commands));
-        return { key: g.tool, label: g.label, content: inner };
-      }), snap.host_commands[0].tool);
-      cmdCard.append(cmdTabs.root);
-      host.append(cmdCard);
+    // 4. Docker 模式：展示自定义端口策略与宿主机放行命令（4 种防火墙工具）
+    if (!snap.supported) {
+      const reqPorts = new Set((snap.required_ports || []).map(r => Number(r.port)));
+      const customPolicies = (snap.policies || []).filter(p => !reqPorts.has(Number(p.port)));
+      if (customPolicies.length) {
+        const custCard = el('div', 'card');
+        custCard.append(el('h2', '', '自定义端口与来源策略（已同步至下方宿主机命令）'));
+        const list = el('div', 'stack-sm');
+        for (const p of customPolicies) {
+          const row = el('div', 'failover-item');
+          const lbl = el('div', 'failover-label');
+          lbl.append(
+            el('strong', 'mono', ':' + p.port + '/' + String(p.proto || 'tcp').toUpperCase() + ' '),
+            renderSourceSummary(p.sources, { restricted: Array.isArray(p.sources) && p.sources.length > 0 })
+          );
+          const ops = el('div', 'failover-item-ops');
+          ops.append(
+            plainButton('编辑', () => openFirewallRuleModal(snap, {
+              mode: 'edit', port: p.port, proto: p.proto || 'tcp', sources: p.sources || [], comment: p.comment || 'ansgo', lockPort: true,
+            }, paint), 'secondary sm'),
+            button('移除', async () => {
+              const j = await post('firewall/rule', { action: 'delete', port: p.port, proto: p.proto || 'both' });
+              if (j.firewall) paint(j.firewall);
+              toast(j.msg || '已移除自定义端口策略');
+            }, 'danger sm')
+          );
+          row.append(lbl, ops);
+          list.append(row);
+        }
+        custCard.append(list);
+        host.append(custCard);
+      }
+      if (Array.isArray(snap.host_commands) && snap.host_commands.length) {
+        const cmdCard = el('div', 'card');
+        cmdCard.append(el('h2', '', '宿主机防火墙放行命令'));
+        const cmdTabs = createSubTabs('宿主机防火墙工具', snap.host_commands.map(g => {
+          const inner = el('div', 'stack-sm');
+          inner.append(commandBlock(g.commands));
+          return { key: g.tool, label: g.label, content: inner };
+        }), snap.host_commands[0].tool);
+        cmdCard.append(cmdTabs.root);
+        host.append(cmdCard);
+      }
       return;
     }
 
+    // 5. 裸金属：当前系统已放行规则表（支持按来源筛选、按端口编辑来源、按单条规则移除）
     const rulesCard = el('div', 'card');
     const rulesHead = el('div', 'card-head');
     const rulesTitle = el('div', 'card-title-wrap');
@@ -4253,7 +4997,7 @@ function renderFirewallSection(root, initialSnap) {
     rulesTitle.append(el('h2', '', '当前系统防火墙规则'), el('small', '', rules.length + ' 条已解析规则'));
     const searchInput = el('input', 'search-input');
     searchInput.type = 'search';
-    searchInput.placeholder = '按端口、协议或备注筛选…';
+    searchInput.placeholder = '按端口、协议、来源 IP 或备注筛选…';
     searchInput.setAttribute('aria-label', '筛选防火墙规则');
     rulesHead.append(rulesTitle, searchInput);
     rulesCard.append(rulesHead);
@@ -4261,7 +5005,12 @@ function renderFirewallSection(root, initialSnap) {
     const rulesBody = el('div');
     const renderRulesTable = () => {
       const q = searchInput.value.trim().toLowerCase();
-      const filtered = rules.filter(r => !q || String(r.port).toLowerCase().includes(q) || String(r.proto).toLowerCase().includes(q) || String(r.comment || '').toLowerCase().includes(q) || String(r.raw || '').toLowerCase().includes(q));
+      const filtered = rules.filter(r => !q
+        || String(r.port).toLowerCase().includes(q)
+        || String(r.proto).toLowerCase().includes(q)
+        || String(r.source || '').toLowerCase().includes(q)
+        || String(r.comment || '').toLowerCase().includes(q)
+        || String(r.raw || '').toLowerCase().includes(q));
       if (!filtered.length) {
         rulesBody.replaceChildren(el('div', 'empty', rules.length ? '没有匹配的防火墙规则' : (snap.enforcing ? '未解析到独立放行规则（可点击「查看原始规则」核实）' : '本机未配置限制性防火墙规则，入站默认全放行')));
         return;
@@ -4274,7 +5023,7 @@ function renderFirewallSection(root, initialSnap) {
       table.append(el('caption', '', '系统当前防火墙规则'));
       const thead = el('thead');
       const hr = el('tr');
-      for (const h of ['端口', '协议', '动作 / 方向', '来源', '备注与标记', '操作']) hr.append(el('th', '', h));
+      for (const h of ['端口', '协议', '动作 / 方向', '允许来源', '备注与标记', '操作']) hr.append(el('th', '', h));
       thead.append(hr);
       const tbody = el('tbody');
       for (const r of filtered) {
@@ -4285,8 +5034,15 @@ function renderFirewallSection(root, initialSnap) {
         const tdAct = el('td');
         tdAct.dataset.label = '动作';
         tdAct.append(badge((r.action || 'allow').toUpperCase() + (r.direction ? ' · ' + r.direction.toUpperCase() : ''), r.action === 'allow' ? 'good' : 'warning'));
-        const tdSrc = el('td', 'mono', r.source || 'Anywhere');
-        tdSrc.dataset.label = '来源';
+        const tdSrc = el('td');
+        tdSrc.dataset.label = '允许来源';
+        if (isAnySourceUI(r.source)) {
+          tdSrc.append(el('span', 'muted', '全部来源 (Anywhere)'));
+        } else {
+          const chip = el('div', 'source-chips');
+          chip.append(badge('限 IP', 'good'), el('code', '', r.source));
+          tdSrc.append(chip);
+        }
         const tdNote = el('td');
         tdNote.dataset.label = '标记';
         const noteRow = el('div', 'row');
@@ -4298,27 +5054,43 @@ function renderFirewallSection(root, initialSnap) {
 
         const tdOp = el('td');
         tdOp.dataset.label = '操作';
-        const canDelete = r.action === 'allow' && !r.protected && r.port_start > 0 && r.port_start === r.port_end && !String(r.comment || '').startsWith('service:');
+        const canEditOrDelete = r.action === 'allow' && !r.protected && r.port_start > 0 && r.port_start === r.port_end && !String(r.comment || '').startsWith('service:');
         if (r.protected) {
-          const b = plainButton('受保护', () => {}, 'quiet sm', 'SSH 或当前面板端口禁止移除');
+          const b = plainButton('受保护', () => {}, 'quiet sm', 'SSH 或当前面板端口禁止限制来源或移除');
           b.disabled = true;
           tdOp.append(b);
-        } else if (canDelete) {
+        } else if (canEditOrDelete) {
+          const opRow = el('div', 'actions');
           const delProto = (r.proto === 'tcp' || r.proto === 'udp') ? r.proto : 'both';
-          tdOp.append(plainButton('移除放行', () => {
-            showConfirmModal({
-              title: '移除防火墙放行规则',
-              message: '确定移除端口 ' + r.port + '/' + delProto.toUpperCase() + ' 的放行规则？',
-              detail: '仅移除该条放行规则，不会添加 DROP 规则或改变默认策略。',
-              confirmLabel: '确认移除',
-              danger: true,
-              onConfirm: async () => {
-                const j = await post('firewall/rule', { action: 'delete', port: r.port_start, proto: delProto });
-                if (j.firewall) paint(j.firewall);
-                toast(j.msg || '放行规则已移除');
-              },
-            });
-          }, 'danger sm'));
+          opRow.append(
+            plainButton('编辑来源', () => openFirewallRuleModal(snap, {
+              mode: 'edit',
+              port: r.port_start,
+              proto: delProto,
+              sources: currentPortSourcesForModal(snap, r.port_start),
+              comment: r.comment || 'ansgo',
+              lockPort: true,
+            }, paint), 'secondary sm'),
+            plainButton('移除', () => {
+              const srcText = isAnySourceUI(r.source) ? '全部来源' : ('来源 ' + r.source);
+              showConfirmModal({
+                title: '移除防火墙放行规则',
+                message: '确定移除端口 ' + r.port + '/' + delProto.toUpperCase() + '（' + srcText + '）的放行规则？',
+                detail: '仅精确移除当前这一条放行规则，不会添加 DROP 规则或改变默认策略。',
+                confirmLabel: '确认移除',
+                danger: true,
+                onConfirm: async () => {
+                  const payload = { action: 'delete', port: r.port_start, proto: delProto };
+                  if (r.id) payload.rule_id = r.id;
+                  if (!isAnySourceUI(r.source)) payload.source = r.source;
+                  const j = await post('firewall/rule', payload);
+                  if (j.firewall) paint(j.firewall);
+                  toast(j.msg || '放行规则已移除');
+                },
+              });
+            }, 'danger sm')
+          );
+          tdOp.append(opRow);
         } else {
           tdOp.append(el('span', 'muted', '只读'));
         }
@@ -4338,31 +5110,195 @@ function renderFirewallSection(root, initialSnap) {
   paint(initialSnap);
 }
 
-function openAllowFirewallModal(snap, onUpdated) {
-  const m = openModal('手动放行防火墙端口（' + (snap.backend_name || snap.backend) + '）', { size: 'sm' });
-  const portField = field('端口号', '', { type: 'number', min: 1, max: 65535, placeholder: '1–65535' });
-  const protoField = field('协议', 'tcp', {
+// 统一弹窗：新增自定义端口放行规则 / 编辑非受保护端口的允许来源 IP 白名单
+function openFirewallRuleModal(snap, opts = {}, onUpdated = null) {
+  const isEdit = opts.mode === 'edit';
+  const protSet = new Set(snap.protected_ports || []);
+  const initSources = Array.isArray(opts.sources) ? opts.sources.filter(s => !isAnySourceUI(s)) : [];
+  const title = isEdit
+    ? ('编辑端口来源策略 · :' + opts.port + (opts.portLabel ? ' (' + opts.portLabel + ')' : ''))
+    : (snap.supported ? ('手动放行防火墙端口（' + (snap.backend_name || snap.backend) + '）') : '添加宿主机自定义端口策略');
+
+  const m = openModal(title, { size: 'md' });
+  const topGrid = el('div', 'grid');
+  const portField = field('端口号', opts.port ? String(opts.port) : '', {
+    type: 'number', min: 1, max: 65535, placeholder: '1–65535',
+  });
+  if (opts.lockPort) portField.input.disabled = true;
+  const protoField = field('协议', opts.proto || 'tcp', {
     choices: [['tcp', 'TCP'], ['udp', 'UDP'], ['both', 'TCP + UDP']],
   });
-  const commentField = field('备注（可选）', 'ansgo', { maxLength: 32, placeholder: '仅字母数字与 - _ .' });
-  m.body.append(portField.wrap, protoField.wrap, commentField.wrap, help('只添加放行（ALLOW/ACCEPT）规则，绝不修改默认策略。'));
+  topGrid.append(portField.wrap, protoField.wrap);
+
+  const sourceModeField = field('允许访问来源', initSources.length ? 'custom' : 'any', {
+    choices: [
+      ['any', '全部来源（Any · 不限制访问 IP）'],
+      ['custom', '仅允许指定 IP / CIDR 白名单'],
+    ],
+  });
+
+  const sourcesField = field('允许来源 IP / CIDR（每行或逗号分隔，最多 32 条）', initSources.join('\n'), {
+    textarea: true,
+    rows: 4,
+    placeholder: '示例：\n203.0.113.10\n198.51.100.0/24\n2001:db8::/32',
+    help: '仅写入放行（ALLOW/ACCEPT）规则，支持 IPv4、IPv6 单个地址及 CIDR 网段；保存时先添加新规则再清理旧规则，避免瞬断。',
+  });
+
+  const srcTools = el('div', 'sub-tools');
+  if (snap.client_ip && !isAnySourceUI(snap.client_ip)) {
+    srcTools.append(plainButton('填入当前访问 IP (' + snap.client_ip + ')', () => {
+      const existing = sourcesField.input.value.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
+      if (existing.includes(snap.client_ip)) {
+        sourcesField.setFeedback('当前 IP ' + snap.client_ip + ' 已在列表中', 'info');
+        return;
+      }
+      existing.push(snap.client_ip);
+      sourcesField.input.value = existing.join('\n');
+      sourcesField.input.dispatchEvent(new Event('input', { bubbles: true }));
+      sourcesField.setFeedback('已填入当前访问 IP：' + snap.client_ip, 'good');
+      sourcesField.input.focus();
+    }, 'secondary sm'));
+  }
+  srcTools.append(plainButton('清空列表', () => {
+    sourcesField.input.value = '';
+    sourcesField.clearFeedback();
+    sourcesField.input.focus();
+  }, 'quiet sm'));
+
+  const customSrcBox = el('div', 'stack-sm');
+  customSrcBox.append(sourcesField.wrap, srcTools);
+
+  const commentField = field('备注（可选）', opts.comment || 'ansgo', {
+    maxLength: 32,
+    placeholder: '仅字母数字与 - _ .',
+  });
+
+  const syncSourceBox = () => {
+    customSrcBox.hidden = sourceModeField.input.value !== 'custom';
+    if (customSrcBox.hidden) sourcesField.clearFeedback();
+    checkProtectedInline();
+  };
+
+  const checkProtectedInline = () => {
+    const p = Number(portField.input.value);
+    if (protSet.has(p) && sourceModeField.input.value === 'custom') {
+      portField.setFeedback('端口 ' + p + ' 为受保护端口（SSH 或管理面板），禁止限制来源 IP，以防误锁连接', 'bad');
+      return false;
+    }
+    return true;
+  };
+
+  portField.input.addEventListener('blur', () => {
+    if (opts.lockPort) return;
+    try {
+      const p = validPort(portField.input.value);
+      portField.clearFeedback();
+      if (protSet.has(p) && sourceModeField.input.value === 'custom') checkProtectedInline();
+    } catch (e) {
+      portField.setFeedback(e.message, 'bad');
+    }
+  });
+  sourcesField.input.addEventListener('blur', () => {
+    if (sourceModeField.input.value !== 'custom') return;
+    const raw = sourcesField.input.value.trim();
+    if (!raw) return;
+    try {
+      parseFirewallSourcesClient(raw);
+      sourcesField.clearFeedback();
+    } catch (e) {
+      sourcesField.setFeedback(e.message, 'bad');
+    }
+  });
+  sourceModeField.input.addEventListener('change', syncSourceBox);
+  syncSourceBox();
+
+  m.body.append(
+    topGrid,
+    sourceModeField.wrap,
+    customSrcBox,
+    commentField.wrap,
+    help(snap.supported
+      ? '安全红线：只操作放行（ALLOW/ACCEPT）规则，绝不添加 DROP 规则或修改默认策略。'
+      : 'Docker 模式下保存后会即时更新下方 UFW / firewalld / nftables / iptables 宿主机放行命令，方便复制执行。')
+  );
+
+  const submitRule = async () => {
+    m.clearFeedback();
+    portField.clearFeedback();
+    sourcesField.clearFeedback();
+    let port;
+    try {
+      port = validPort(portField.input.value);
+    } catch (e) {
+      portField.setFeedback(e.message, 'bad');
+      portField.input.focus?.();
+      return;
+    }
+    const restricted = sourceModeField.input.value === 'custom';
+    if (restricted && protSet.has(port)) {
+      portField.setFeedback('端口 ' + port + ' 为受保护端口（SSH 或管理面板），禁止限制来源 IP', 'bad');
+      portField.input.focus?.();
+      return;
+    }
+    let sources = [];
+    if (restricted) {
+      const raw = sourcesField.input.value.trim();
+      if (!raw) {
+        sourcesField.setFeedback('请至少填写 1 个允许访问的 IP 或 CIDR 网段（或切回「全部来源」）', 'bad');
+        sourcesField.input.focus?.();
+        return;
+      }
+      try {
+        sources = parseFirewallSourcesClient(raw);
+      } catch (e) {
+        sourcesField.setFeedback(e.message, 'bad');
+        sourcesField.input.focus?.();
+        return;
+      }
+    }
+    const comment = commentField.input.value.trim();
+    const payload = {
+      action: isEdit ? 'set' : 'allow',
+      port,
+      proto: protoField.input.value,
+      comment,
+    };
+    if (isEdit || sources.length) {
+      payload.sources = sources;
+    }
+    let j;
+    try {
+      j = await post('firewall/rule', payload, { quiet: true });
+    } catch (e) {
+      if (!e.staleAuth) {
+        const msg = e.message || '保存防火墙规则失败';
+        if (/来源|IP|网段|IPv6|IPv4/i.test(msg)) {
+          sourcesField.setFeedback(msg, 'bad');
+          sourcesField.input.focus?.();
+        } else if (/端口|受保护/.test(msg)) {
+          portField.setFeedback(msg, 'bad');
+          portField.input.focus?.();
+        }
+        m.setFeedback(msg, 'bad');
+      }
+      return;
+    }
+    closeOverlay(true);
+    if (j.firewall) onUpdated?.(j.firewall);
+    toast(j.msg || ('已更新端口 :' + port));
+  };
+
   m.foot.hidden = false;
   m.foot.append(
     plainButton('取消', () => closeOverlay(true), 'secondary'),
-    button('立即放行', async () => {
-      const port = validPort(portField.input.value);
-      const j = await post('firewall/rule', {
-        action: 'allow',
-        port,
-        proto: protoField.input.value,
-        comment: commentField.input.value.trim(),
-      });
-      closeOverlay(true);
-      if (j.firewall) onUpdated(j.firewall);
-      toast(j.msg || ('已放行端口 :' + port));
-    }, 'primary')
+    button(isEdit ? '保存来源策略' : '立即放行', submitRule, 'primary')
   );
-  portField.input.focus?.();
+  if (opts.lockPort) sourceModeField.input.focus?.();
+  else portField.input.focus?.();
+}
+
+function openAllowFirewallModal(snap, onUpdated) {
+  return openFirewallRuleModal(snap, { mode: 'create' }, onUpdated);
 }
 
 function openRawRulesetModal(snap) {

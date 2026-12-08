@@ -403,27 +403,34 @@ func (m *notifyManager) enqueue(event, title, body string) bool {
 	}
 }
 
+func failoverSubjectLabel(l LandingService) string {
+	if strings.HasPrefix(l.ID, "svc-") {
+		return fmt.Sprintf("代理服务：%s（端口 %d）", l.Name, l.Port)
+	}
+	return fmt.Sprintf("落地服务：%s（#%s，端口 %d）", l.Name, l.ID, l.Port)
+}
+
 func (m *notifyManager) EmitFailoverSwitch(l LandingService, fromName, toName, reason string) {
 	c := configGet()
 	title := fmt.Sprintf("%s 落地故障已自动转移", m.nodePrefix(c))
-	body := fmt.Sprintf("落地服务：%s（#%s，端口 %d）\n切换方向：%s -> %s\n故障原因：%s\n时间：%s",
-		l.Name, l.ID, l.Port, fromName, toName, reason, time.Now().Format("2006-01-02 15:04:05"))
+	body := fmt.Sprintf("%s\n切换方向：%s -> %s\n故障原因：%s\n时间：%s",
+		failoverSubjectLabel(l), fromName, toName, reason, time.Now().Format("2006-01-02 15:04:05"))
 	m.enqueue("failover", title, body)
 }
 
 func (m *notifyManager) EmitFailoverRecover(l LandingService, fromName, toName string, delayMS int64) {
 	c := configGet()
 	title := fmt.Sprintf("%s 落地节点已恢复回切", m.nodePrefix(c))
-	body := fmt.Sprintf("落地服务：%s（#%s，端口 %d）\n回切方向：%s -> %s（延迟 %d ms）\n时间：%s",
-		l.Name, l.ID, l.Port, fromName, toName, delayMS, time.Now().Format("2006-01-02 15:04:05"))
+	body := fmt.Sprintf("%s\n回切方向：%s -> %s（延迟 %d ms）\n时间：%s",
+		failoverSubjectLabel(l), fromName, toName, delayMS, time.Now().Format("2006-01-02 15:04:05"))
 	m.enqueue("failover", title, body)
 }
 
 func (m *notifyManager) EmitFailoverAllDown(l LandingService, reason string) {
 	c := configGet()
 	title := fmt.Sprintf("%s 落地全部出口不可用", m.nodePrefix(c))
-	body := fmt.Sprintf("落地服务：%s（#%s，端口 %d）\n状态：主节点与全部备用落地均探测失败\n最近错误：%s\n时间：%s",
-		l.Name, l.ID, l.Port, reason, time.Now().Format("2006-01-02 15:04:05"))
+	body := fmt.Sprintf("%s\n状态：主节点与全部备用落地均探测失败\n最近错误：%s\n时间：%s",
+		failoverSubjectLabel(l), reason, time.Now().Format("2006-01-02 15:04:05"))
 	m.enqueue("failover", title, body)
 }
 

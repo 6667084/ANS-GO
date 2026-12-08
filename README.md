@@ -2,9 +2,9 @@
 
 在低配 VPS 上部署 Shadowsocks、AnyTLS、SOCKS5、NaiveProxy 与 Go Web 管理面板。支持裸金属 systemd 与 Docker 一体化部署，共享一张证书，并提供可恢复升级、离线管理和多落地服务。
 
-![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.11.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
+![status](https://img.shields.io/badge/status-已部署验证-brightgreen) ![version](https://img.shields.io/badge/latest_release-v1.12.0-blue) ![license](https://img.shields.io/badge/license-MIT-blue)
 
-> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.11.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.11.0` / `latest` 多架构镜像。
+> 所有命令默认以 `root` 执行；非 root 用户请加 `sudo`。`<...>` 是需替换的占位符。当前稳定版为 **v1.12.0**（内置 `sing-box 1.14.6`、`caddy-naive`、`Go 1.27`），Release 提供 6 项资产、`SHA256SUMS` 与 `ghcr.io/6667084/ansgo:v1.12.0` / `latest` 多架构镜像。
 
 ## 🚀 一键安装
 
@@ -121,11 +121,11 @@ curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.
 
 ```bash
 # 裸金属（已安装升级器）：指定部署形态或版本
-/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.11.0
+/usr/local/bin/ansgo-upgrade --metal --yes --ver v1.12.0
 
 # Docker（宿主机）：指定部署形态或版本
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
-  | bash -s -- --docker --yes --ver v1.11.0
+  | bash -s -- --docker --yes --ver v1.12.0
 
 # 查询并升级至最新稳定版（含同版本修复重装）
 curl -fsSL https://raw.githubusercontent.com/6667084/ANS-GO/main/deploy/upgrade.sh \
@@ -411,6 +411,19 @@ ANS-GO/
 
 <details>
 <summary>版本历史</summary>
+
+### v1.12.0
+
+- **节点服务编辑就近提示（绝不被弹窗遮挡）**：
+  - 修复原生 `<dialog>` 顶层弹窗遮挡右下角全局 Toast 的问题；全部输入校验、随机生成（🎲）、URI 解析、端口冲突、SS2022 密钥长度及服务端报错提示统一直接显示在对应输入框下方（附非颜色图标与无障碍 `aria-invalid` / `aria-describedby` 关联，失败自动聚焦首个错误项），弹窗底部同步内置顶层提示条。
+- **防火墙非受保护端口自定义来源 IP 控制**：
+  - 保留 SSH（解析 `sshd_config`）与当前 `panel_port` 永久受保护（禁止删除与禁止限制来源 IP）；其余代理端口与自定义端口均支持配置 **IPv4 / IPv6 单地址与 CIDR 网段白名单**，全量适配 `ufw`、`firewalld`（rich rules）、`nftables`（`ip`/`ip6 saddr`）与 `iptables`/`ip6tables`（`-s`）。
+  - 规则替换严格执行「先增新规则 → 再删旧规则」防瞬断，支持按 `rule_id` 精确删除单条来源规则、一键填入当前管理员 IP 及改端口自动迁移白名单；Docker 形态同步支持编辑端口来源策略并实时生成 4 套带来源 IP 的宿主机放行命令。
+- **标准服务与落地节点单一配置源重构（去重）**：
+  - 「落地节点」（`landings_schema: 4`）精简为纯协议（Shadowsocks / SOCKS5）与远端节点定义（含双草稿、URI 一键解析与连通性试测），移除重复的入站端口/密码与冗余故障转移配置；列表展示实时绑定引用关系，被引用落地禁止误删。
+  - `sing-box` 承载的 `AnyTLS` / `Shadowsocks` / `SOCKS5` 代理服务支持在编辑弹窗内直接选择主出口落地与有序兜底落地（含 `direct`），服务卡片直接呈现出口状态与故障转移热切条（`/api/services/failover-switch`）；`NaiveProxy`（Caddy 承载）保持直连说明无冗余控件；存量升级自动将旧版启用入站的独立落地无损迁入 `services[]`。
+
+详见 [v1.12.0 release notes](docs/release-v1.12.0.md)。
 
 ### v1.11.0
 

@@ -108,16 +108,275 @@ func normalizeProxyService(s *ProxyService) {
 	if s.Name == "" {
 		s.Name = defaultServiceName(s.Type)
 	}
+	s.LandingID = strings.TrimSpace(s.LandingID)
+	if strings.EqualFold(s.LandingID, "direct") {
+		s.LandingID = ""
+	}
+	s.FailoverIDs = normalizeFailoverIDs(s.FailoverIDs)
 	if s.Type == "ss" {
 		s.Method = ssMethodOrDefault(s.Method)
 		s.Disguise = ""
 	} else if s.Type == "naive" {
 		s.Method = ""
 		s.Disguise = strings.TrimSpace(s.Disguise)
+		s.LandingID = ""
+		s.FailoverIDs = nil
 	} else {
 		s.Method = ""
 		s.Disguise = ""
 	}
+	if s.LandingID == "" {
+		s.FailoverIDs = nil
+	} else if len(s.FailoverIDs) > 0 {
+		filtered := make([]string, 0, len(s.FailoverIDs))
+		for _, fid := range s.FailoverIDs {
+			if fid != s.LandingID {
+				filtered = append(filtered, fid)
+			}
+		}
+		if len(filtered) == 0 {
+			s.FailoverIDs = nil
+		} else {
+			s.FailoverIDs = filtered
+		}
+	}
+}
+
+func proxyServiceEqual(a, b ProxyService) bool {
+	return a.ID == b.ID &&
+		a.Type == b.Type &&
+		a.Name == b.Name &&
+		a.Enabled == b.Enabled &&
+		a.Port == b.Port &&
+		a.Method == b.Method &&
+		a.Disguise == b.Disguise &&
+		a.LandingID == b.LandingID &&
+		stringSliceEqual(a.FailoverIDs, b.FailoverIDs)
+}
+
+func serviceReferencesLanding(s ProxyService, landingID string) bool {
+	if s.Type == "naive" || landingID == "" {
+		return false
+	}
+	if strings.TrimSpace(s.LandingID) == landingID {
+		return true
+	}
+	for _, fid := range s.FailoverIDs {
+		if strings.TrimSpace(fid) == landingID {
+			return true
+		}
+	}
+	return false
+}
+
+func landingUsedByServices(c Config, landingID string) []map[string]any {
+	out := []map[string]any{}
+	if landingID == "" {
+		return out
+	}
+	for _, s := range effectiveServices(c) {
+		if s.Type == "naive" {
+			continue
+		}
+		role := ""
+		if s.LandingID == landingID {
+			role = "primary"
+		} else {
+			for _, fid := range s.FailoverIDs {
+				if fid == landingID {
+					role = "failover"
+					break
+				}
+			}
+		}
+		if role != "" {
+			out = append(out, map[string]any{
+				"id":      s.ID,
+				"name":    s.Name,
+				"type":    s.Type,
+				"port":    s.Port,
+				"enabled": s.Enabled,
+				"role":    role,
+			})
+		}
+	}
+	return out
+}
+
+func validateServiceLanding(c Config, s ProxyService) string {
+	svcType := strings.ToLower(strings.TrimSpace(s.Type))
+	lid := strings.TrimSpace(s.LandingID)
+	if strings.EqualFold(lid, "direct") {
+		lid = ""
+	}
+	fids := normalizeFailoverIDs(s.FailoverIDs)
+	if svcType == "naive" {
+		if lid != "" || len(fids) > 0 {
+			return "NaiveProxy 由 Caddy 承载，仅支持本机直连，不能绑定 sing-box 落地节点"
+		}
+		return ""
+	}
+	if lid == "" {
+		if len(fids) > 0 {
+			return "请先选择主落地节点后再配置兜底落地"
+		}
+		return ""
+	}
+	byID := make(map[string]LandingService, len(c.Landings))
+	for _, item := range c.Landings {
+		normalizeLanding(&item)
+		byID[item.ID] = item
+	}
+	primary, ok := byID[lid]
+	if !ok {
+		return fmt.Sprintf("代理服务「%s」指定的主落地节点 #%s 不存在", s.Name, lid)
+	}
+	if !primary.RemoteEnabled {
+		return fmt.Sprintf("代理服务「%s」指定的主落地节点「%s」未启用远端出口，请先完善该落地节点的协议与连接信息", s.Name, primary.Name)
+	}
+	trialPrimary := primary
+	if msg := validateLandingRemote(&trialPrimary); msg != "" {
+		return fmt.Sprintf("代理服务「%s」的主落地节点「%s」配置无效：%s", s.Name, primary.Name, msg)
+	}
+	if len(fids) > maxFailoverIDs {
+		return fmt.Sprintf("每个代理服务最多选择 %d 个兜底落地节点", maxFailoverIDs)
+	}
+	for _, fid := range fids {
+		if fid == lid {
+			return fmt.Sprintf("代理服务「%s」的兜底落地节点不能与主落地节点相同", s.Name)
+		}
+		if fid == "direct" {
+			continue
+		}
+		target, exists := byID[fid]
+		if !exists {
+			return fmt.Sprintf("代理服务「%s」指定的兜底落地节点 #%s 不存在", s.Name, fid)
+		}
+		if !target.RemoteEnabled {
+			return fmt.Sprintf("代理服务「%s」的兜底落地节点「%s」未启用远端出口", s.Name, target.Name)
+		}
+		trial := target
+		if msg := validateLandingRemote(&trial); msg != "" {
+			return fmt.Sprintf("代理服务「%s」的兜底落地节点「%s」配置无效：%s", s.Name, target.Name, msg)
+		}
+	}
+	return ""
+}
+
+func validateAllServicesFailover(c Config) string {
+	for _, s := range effectiveServices(c) {
+		if msg := validateServiceLanding(c, s); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// migrateLegacyLandingInbounds 将历史版本中开启了独立 AnyTLS 入站的落地服务（landings_schema < 4）
+// 平滑迁移为标准代理服务（services[]），原样保留端口、AnyTLS 密码/UUID 与主备出口链路，
+// 同时把 landings[] 精简为纯远端出口节点（enabled=false, port=0）。
+func migrateLegacyLandingInbounds(c *Config) ([]string, error) {
+	if c == nil || c.LandingsSchema >= 4 {
+		return nil, nil
+	}
+	migrateServices(c)
+	// 先展开每条启用落地的完整级联故障转移链，再统一改写，避免后续清空影响上游展开。
+	chains := make(map[string][]string, len(c.Landings))
+	for _, l := range c.Landings {
+		if !l.Enabled || !validPort(l.Port) {
+			continue
+		}
+		if ch := resolveLandingFailoverChain(*c, l); len(ch) >= 2 {
+			backups := make([]string, 0, len(ch)-1)
+			for _, cand := range ch[1:] {
+				if cand.ID != "" && cand.ID != l.ID {
+					backups = append(backups, cand.ID)
+				}
+			}
+			chains[l.ID] = backups
+		}
+	}
+
+	secMap := readAllSecretsMap()
+	usedNames := map[string]bool{}
+	for _, s := range c.Services {
+		usedNames[s.Name] = true
+	}
+	var promoted []string
+	var secretOps []secretKV
+	for i := range c.Landings {
+		l := &c.Landings[i]
+		normalizeLanding(l)
+		if l.Enabled && validPort(l.Port) && len(c.Services) < maxServices {
+			newID := strconv.Itoa(c.ServiceNextID)
+			c.ServiceNextID++
+			name := strings.TrimSpace(l.Name)
+			if name == "" {
+				name = "落地-" + l.ID
+			}
+			if usedNames[name] {
+				cand := name + " (AnyTLS)"
+				if !usedNames[cand] {
+					name = cand
+				} else {
+					name = fmt.Sprintf("%s-%s", name, newID)
+				}
+			}
+			usedNames[name] = true
+			svc := ProxyService{
+				ID:      newID,
+				Type:    "anytls",
+				Name:    truncateRunes(name, 64),
+				Enabled: true,
+				Port:    l.Port,
+			}
+			if l.RemoteEnabled {
+				trial := *l
+				if validateLandingRemote(&trial) == "" {
+					svc.LandingID = l.ID
+					if backups := chains[l.ID]; len(backups) > 0 {
+						svc.FailoverIDs = backups
+					}
+				}
+			}
+			normalizeProxyService(&svc)
+
+			pass := strings.TrimSpace(secMap["LANDING_"+l.ID+"_PASS"])
+			uuidStr := strings.TrimSpace(secMap["LANDING_"+l.ID+"_UUID"])
+			if pass == "" {
+				var err error
+				pass, err = randomHexBytes(12)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if uuidStr == "" {
+				var err error
+				uuidStr, err = randomUUIDv4()
+				if err != nil {
+					return nil, err
+				}
+			}
+			secretOps = append(secretOps,
+				secretKV{k: "SVC_" + newID + "_PASS", v: pass},
+				secretKV{k: "SVC_" + newID + "_UUID", v: uuidStr},
+			)
+			c.Services = append(c.Services, svc)
+			promoted = append(promoted, newID)
+		}
+		l.Enabled = false
+		l.Port = 0
+		l.FailoverIDs = nil
+		l.FailoverID = ""
+	}
+	if len(secretOps) > 0 {
+		if err := writeSecretsBatch(nil, nil, secretOps); err != nil {
+			return nil, err
+		}
+	}
+	syncLegacyServiceFields(c)
+	c.LandingsSchema = 4
+	return promoted, nil
 }
 
 // effectiveServices 返回配置中生效的代理服务列表。
@@ -831,17 +1090,55 @@ func serviceToMap(c Config, s ProxyService, secMap map[string]string, sbActive, 
 	if s.Type == "naive" {
 		host = c.Domain
 	}
+	fids := normalizeFailoverIDs(s.FailoverIDs)
+	if fids == nil {
+		fids = []string{}
+	}
+	remoteVia := "direct"
+	landingName := ""
+	landingRemoteType := ""
+	landingRemoteAddr := ""
+	if s.Type != "naive" && s.LandingID != "" {
+		for _, l := range c.Landings {
+			if l.ID == s.LandingID {
+				normalizeLanding(&l)
+				landingName = l.Name
+				if l.RemoteEnabled {
+					landingRemoteType = l.RemoteType
+					if l.RemoteType == "socks" {
+						remoteVia = "socks5-landing"
+					} else {
+						remoteVia = "ss-landing"
+					}
+					if strings.TrimSpace(l.RemoteHost) != "" && validPort(l.RemotePort) {
+						landingRemoteAddr = fmt.Sprintf("%s:%d", strings.TrimSpace(l.RemoteHost), l.RemotePort)
+					}
+				}
+				break
+			}
+		}
+	}
 	m := map[string]any{
-		"id":         s.ID,
-		"type":       s.Type,
-		"name":       s.Name,
-		"enabled":    s.Enabled,
-		"port":       s.Port,
-		"unit":       unit,
-		"active":     active,
-		"host":       host,
-		"uri":        uri,
-		"is_default": isDefaultServiceID(s.ID),
+		"id":                  s.ID,
+		"type":                s.Type,
+		"name":                s.Name,
+		"enabled":             s.Enabled,
+		"port":                s.Port,
+		"unit":                unit,
+		"active":              active,
+		"host":                host,
+		"uri":                 uri,
+		"is_default":          isDefaultServiceID(s.ID),
+		"landing_id":          s.LandingID,
+		"landing_name":        landingName,
+		"landing_remote_type": landingRemoteType,
+		"landing_remote_addr": landingRemoteAddr,
+		"failover_ids":        fids,
+		"remote_via":          remoteVia,
+	}
+	if chain := resolveServiceFailoverChain(c, s); len(chain) >= 2 {
+		m["failover_chain"] = chain
+		m["failover_state"] = failoverMgr.SnapshotForService(c, s)
 	}
 	switch s.Type {
 	case "ss":
@@ -893,6 +1190,9 @@ func serviceRuntimeChanged(oldSvc, newSvc ProxyService, oldCreds, newCreds servi
 		// 停用态修改未生效参数不会影响运行中的代理配置
 		return false
 	}
+	if oldSvc.LandingID != newSvc.LandingID || !stringSliceEqual(oldSvc.FailoverIDs, newSvc.FailoverIDs) {
+		return true
+	}
 	switch newSvc.Type {
 	case "ss":
 		return ssMethodOrDefault(oldCreds.Method) != ssMethodOrDefault(newCreds.Method) || oldCreds.Key != newCreds.Key
@@ -919,17 +1219,19 @@ func serviceGeneratedPaths(svcType string) []string {
 }
 
 type servicePatch struct {
-	ID       string  `json:"id"`
-	Type     *string `json:"type"`
-	Name     *string `json:"name"`
-	Port     *int    `json:"port"`
-	Enabled  *bool   `json:"enabled"`
-	Method   *string `json:"method"`
-	Key      *string `json:"key"`
-	User     *string `json:"user"`
-	Pass     *string `json:"pass"`
-	Password *string `json:"password"`
-	Disguise *string `json:"disguise"`
+	ID          string    `json:"id"`
+	Type        *string   `json:"type"`
+	Name        *string   `json:"name"`
+	Port        *int      `json:"port"`
+	Enabled     *bool     `json:"enabled"`
+	Method      *string   `json:"method"`
+	Key         *string   `json:"key"`
+	User        *string   `json:"user"`
+	Pass        *string   `json:"pass"`
+	Password    *string   `json:"password"`
+	Disguise    *string   `json:"disguise"`
+	LandingID   *string   `json:"landing_id"`
+	FailoverIDs *[]string `json:"failover_ids"`
 }
 
 func (p servicePatch) passOrPassword() *string {
@@ -1080,20 +1382,44 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			Method:   creds.Method,
 			Disguise: disguise,
 		}
+		if p.LandingID != nil {
+			svc.LandingID = strings.TrimSpace(*p.LandingID)
+		}
+		if p.FailoverIDs != nil {
+			svc.FailoverIDs = normalizeFailoverIDs(*p.FailoverIDs)
+		}
+		if msg := validateServiceLanding(next, svc); msg != "" {
+			jerr(w, 400, msg)
+			return
+		}
 		normalizeProxyService(&svc)
 		next.Services = append(next.Services, svc)
 		syncLegacyServiceFields(&next)
+		needAPISecret := false
+		if len(resolveServiceFailoverChain(next, svc)) >= 2 {
+			ensureSingBoxAPIPort(&next)
+			needAPISecret = true
+		}
 		if msg := portConflicts(next); msg != "" {
 			jerr(w, 400, "端口冲突: "+msg)
 			return
 		}
 		if err := applyConfigTransaction(next, func() error {
-			return writeServiceCreds(svc, creds)
+			if err := writeServiceCreds(svc, creds); err != nil {
+				return err
+			}
+			if needAPISecret {
+				return ensureSingBoxAPISecret()
+			}
+			return nil
 		}, func() error {
 			return applyServiceProcessForCurrentConfig(svc.Type)
 		}, serviceGeneratedPaths(svc.Type)); err != nil {
 			jerr(w, 500, err.Error())
 			return
+		}
+		if svc.Type != "naive" {
+			failoverMgr.NotifyConfigChanged()
 		}
 		cur := configGet()
 		fwSync := syncFirewallForConfigChange(oldCfg, cur)
@@ -1181,6 +1507,24 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			}
 			svc.Disguise = d
 		}
+		if p.LandingID != nil {
+			lid := strings.TrimSpace(*p.LandingID)
+			if strings.EqualFold(lid, "direct") {
+				lid = ""
+			}
+			svc.LandingID = lid
+			if lid == "" && p.FailoverIDs == nil {
+				svc.FailoverIDs = nil
+			}
+		}
+		if p.FailoverIDs != nil {
+			svc.FailoverIDs = normalizeFailoverIDs(*p.FailoverIDs)
+		}
+		if msg := validateServiceLanding(next, svc); msg != "" {
+			jerr(w, 400, msg)
+			return
+		}
+		normalizeProxyService(&svc)
 		// 若启用时尚未初始化凭证，且本次未显式传空凭证，自动生成一套强密钥
 		if svc.Enabled && !credsChanged {
 			missing := (svc.Type == "ss" && creds.Key == "") ||
@@ -1212,13 +1556,21 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}
 		next.Services[idx] = svc
 		syncLegacyServiceFields(&next)
+		needAPISecret := false
+		if len(resolveServiceFailoverChain(next, svc)) >= 2 {
+			ensureSingBoxAPIPort(&next)
+			needAPISecret = true
+		}
 		if msg := portConflicts(next); msg != "" {
 			jerr(w, 400, "端口冲突: "+msg)
 			return
 		}
+		if oldSvc.Port != svc.Port && validPort(oldSvc.Port) && validPort(svc.Port) {
+			migrateFirewallPolicyPort(&next, oldSvc.Port, svc.Port)
+		}
 		credsActuallyChanged := credsChanged && creds != oldCreds
-		runtimeChanged := serviceRuntimeChanged(oldSvc, svc, oldCreds, creds)
-		metaChanged := oldSvc != svc || credsActuallyChanged
+		runtimeChanged := serviceRuntimeChanged(oldSvc, svc, oldCreds, creds) || next.SingBoxAPIPort != oldCfg.SingBoxAPIPort
+		metaChanged := !proxyServiceEqual(oldSvc, svc) || credsActuallyChanged || next.SingBoxAPIPort != oldCfg.SingBoxAPIPort
 		if metaChanged {
 			applyFn := func() error {
 				if !runtimeChanged {
@@ -1232,13 +1584,21 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			}
 			if err := applyConfigTransaction(next, func() error {
 				if credsActuallyChanged {
-					return writeServiceCreds(svc, creds)
+					if err := writeServiceCreds(svc, creds); err != nil {
+						return err
+					}
+				}
+				if needAPISecret {
+					return ensureSingBoxAPISecret()
 				}
 				return nil
 			}, applyFn, genPaths); err != nil {
 				jerr(w, 500, err.Error())
 				return
 			}
+		}
+		if runtimeChanged && svc.Type != "naive" {
+			failoverMgr.NotifyConfigChanged()
 		}
 		cur, freshSec := configAndSecretsSnapshot()
 		var fwSync *fwSyncSummary
@@ -1320,6 +1680,9 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 			next.Services = []ProxyService{}
 		}
 		syncLegacyServiceFields(&next)
+		if firewallAutoCleanupEnabled(next) && validPort(removed.Port) && !isRequiredPort(next, removed.Port) {
+			removeFirewallPolicy(&next, removed.Port)
+		}
 		applyFn := func() error {
 			if !removed.Enabled {
 				return nil
@@ -1336,6 +1699,9 @@ func serviceMutation(w http.ResponseWriter, r *http.Request, action string) {
 		}, applyFn, genPaths); err != nil {
 			jerr(w, 500, err.Error())
 			return
+		}
+		if removed.Type != "naive" {
+			failoverMgr.NotifyConfigChanged()
 		}
 		fwSync := syncFirewallForConfigChange(oldCfg, configGet())
 		resp := map[string]any{

@@ -82,6 +82,7 @@ type Config struct {
 	BackupKeep          int              `json:"backup_keep"`
 	FirewallAutoSync    string           `json:"firewall_auto_sync,omitempty"`
 	FirewallAutoCleanup string           `json:"firewall_auto_cleanup,omitempty"`
+	FirewallPolicies    []FirewallPolicy `json:"firewall_policies,omitempty"`
 	// 证书来源：cert_mode="acme"(默认) 走 cert_dir/fullchain.pem+privkey.pem；
 	// "manual" 用 cert_fullchain/cert_privkey 两个绝对路径（与 acme 二选一）
 	CertMode          string `json:"cert_mode"`
@@ -98,17 +99,28 @@ type Config struct {
 	DBPath     string `json:"db_path"`
 }
 
-// ProxyService 描述单个代理服务监听实例（支持同协议多端口）。
+// FirewallPolicy 记录单个非受保护端口的自定义来源 IP 放行策略。
+// Sources 为空表示放行全部来源（Any）；非空时仅放行所列 IPv4/IPv6 地址或 CIDR 网段。
+type FirewallPolicy struct {
+	Port    int      `json:"port"`
+	Proto   string   `json:"proto"` // "tcp" | "udp" | "both"
+	Sources []string `json:"sources,omitempty"`
+	Comment string   `json:"comment,omitempty"`
+}
+
+// ProxyService 描述单个代理服务监听实例（支持同协议多端口，sing-box 协议支持绑定主落地与兜底落地）。
 // 默认 4 个基础槽位沿用固定 ID（"anytls"|"naive"|"ss"|"socks"）以兼容历史 secrets.env 键名；
 // 用户新增的多端口实例使用单调递增数字 ID（"1","2",...），凭证以 SVC_<id>_* 存放。
 type ProxyService struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Enabled  bool   `json:"enabled"`
-	Port     int    `json:"port"`
-	Method   string `json:"method,omitempty"`
-	Disguise string `json:"disguise,omitempty"`
+	ID          string   `json:"id"`
+	Type        string   `json:"type"`
+	Name        string   `json:"name"`
+	Enabled     bool     `json:"enabled"`
+	Port        int      `json:"port"`
+	Method      string   `json:"method,omitempty"`
+	Disguise    string   `json:"disguise,omitempty"`
+	LandingID   string   `json:"landing_id,omitempty"`
+	FailoverIDs []string `json:"failover_ids,omitempty"`
 }
 
 // 两套远端配置按值保存；兼容镜像只供旧调用方读取，不落盘。
@@ -161,7 +173,7 @@ var (
 	txInFlight         bool
 	txCommittedSecrets map[string]string
 	db                 *sql.DB
-	version            = "1.11.0"
+	version            = "1.12.0"
 	configChangeMu     sync.Mutex
 	loginSlots         = make(chan struct{}, 4)
 	credEpoch          atomic.Int64
@@ -775,9 +787,30 @@ func main() {
 		needSave = true
 		log.Printf("代理服务已迁移至多端口模型（共 %d 项）", len(c.Services))
 	}
+	migratedLandingSvcs := 0
+	if promoted, err := migrateLegacyLandingInbounds(&c); err != nil {
+		log.Printf("警告: 历史落地入站迁移至代理服务失败: %v", err)
+	} else if len(promoted) > 0 {
+		migratedLandingSvcs = len(promoted)
+		needSave = true
+		log.Printf("已将 %d 个历史落地入站平滑迁移至代理服务并保留原端口与凭证", len(promoted))
+	} else if c.LandingsSchema < 4 {
+		c.LandingsSchema = 4
+		needSave = true
+	}
 	if needSave {
 		if err := saveConfig(c); err != nil {
 			log.Fatalf("配置迁移写盘失败: %v", err)
+		}
+		if migratedLandingSvcs > 0 {
+			if hasActiveFailover(c) {
+				ensureSingBoxAPIPort(&c)
+				_ = ensureSingBoxAPISecret()
+				_ = saveConfig(c)
+			}
+			if _, err := applySingBoxState(needSingBox(c)); err != nil {
+				log.Printf("警告: 落地迁移后重新应用 sing-box 配置失败: %v", err)
+			}
 		}
 	}
 	cfg = c
